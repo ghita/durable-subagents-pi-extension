@@ -1,9 +1,17 @@
-import { resolve } from "node:path";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { aggregateUsage, orderStatsRows } from "../src/agent-service.ts";
 import { parseAgentsCommand } from "../src/command-parser.ts";
 import { uniqueAgentName, validateAgentName } from "../src/names.ts";
-import { durableDatabasePath, requireSessionFile } from "../src/storage-path.ts";
+import {
+	durableDatabaseExists,
+	durableDatabasePath,
+	legacyDurableDatabasePath,
+	requireSessionFile,
+	resolveDurableDatabasePath,
+} from "../src/storage-path.ts";
 
 const usage = (input: number, output: number, cost: number) => ({
 	input,
@@ -15,10 +23,36 @@ const usage = (input: number, output: number, cost: number) => ({
 });
 
 describe("durable subagent domain helpers", () => {
-	it("derives a deterministic adjacent sidecar from a persisted transcript", () => {
+	it("derives a deterministic grouped sidecar from a persisted transcript", () => {
 		const directory = resolve("sessions", "work");
-		expect(durableDatabasePath(resolve(directory, "session-abc.jsonl"))).toBe(resolve(directory, "session-abc.durable.sqlite"));
-		expect(durableDatabasePath(resolve(directory, "pi-session"))).toBe(resolve(directory, "pi-session.durable.sqlite"));
+		expect(durableDatabasePath(resolve(directory, "session-abc.jsonl"))).toBe(
+			resolve(directory, "durable-subagents-extension", "session-abc.durable.sqlite"),
+		);
+		expect(durableDatabasePath(resolve(directory, "pi-session"))).toBe(
+			resolve(directory, "durable-subagents-extension", "pi-session.durable.sqlite"),
+		);
+		expect(legacyDurableDatabasePath(resolve(directory, "session-abc.jsonl"))).toBe(resolve(directory, "session-abc.durable.sqlite"));
+	});
+
+	it("reuses legacy sidecars in place and prefers the grouped location when both exist", async () => {
+		const directory = await mkdtemp(join(tmpdir(), "durable-subagents-storage-path-"));
+		try {
+			const sessionFile = join(directory, "session.jsonl");
+			const groupedPath = durableDatabasePath(sessionFile);
+			const legacyPath = legacyDurableDatabasePath(sessionFile);
+			expect(await durableDatabaseExists(sessionFile)).toBe(false);
+			expect(await resolveDurableDatabasePath(sessionFile)).toBe(groupedPath);
+
+			await writeFile(legacyPath, "legacy");
+			expect(await durableDatabaseExists(sessionFile)).toBe(true);
+			expect(await resolveDurableDatabasePath(sessionFile)).toBe(legacyPath);
+
+			await mkdir(resolve(directory, "durable-subagents-extension"), { recursive: true });
+			await writeFile(groupedPath, "grouped");
+			expect(await resolveDurableDatabasePath(sessionFile)).toBe(groupedPath);
+		} finally {
+			await rm(directory, { recursive: true, force: true });
+		}
 	});
 
 	it("requires a persisted Pi session instead of falling back to temporary storage", () => {

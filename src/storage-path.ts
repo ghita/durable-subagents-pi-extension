@@ -8,21 +8,43 @@ export function requireSessionFile(sessionFile: string | undefined): string {
 	return resolve(sessionFile);
 }
 
-/** Stable adjacent sidecar name, derived solely from the transcript being resumed. */
+/** Canonical sidecar path, grouped under the transcript's directory. */
 export function durableDatabasePath(sessionFile: string | undefined): string {
+	const transcript = requireSessionFile(sessionFile);
+	const name = basename(transcript, extname(transcript));
+	return resolve(dirname(transcript), "durable-subagents-extension", `${name}.durable.sqlite`);
+}
+
+/** Previous adjacent path, retained for sessions created before sidecars were grouped. */
+export function legacyDurableDatabasePath(sessionFile: string | undefined): string {
 	const transcript = requireSessionFile(sessionFile);
 	const name = basename(transcript, extname(transcript));
 	return resolve(dirname(transcript), `${name}.durable.sqlite`);
 }
 
-/** Check for a sidecar without creating it; used to decide whether startup should resume Durable. */
-export async function durableDatabaseExists(sessionFile: string | undefined): Promise<boolean> {
+async function pathExists(path: string): Promise<boolean> {
 	try {
-		await access(durableDatabasePath(sessionFile));
+		await access(path);
 		return true;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return false;
 		throw error;
 	}
+}
+
+/** Prefer the grouped path, but keep using an existing legacy database in place. */
+export async function resolveDurableDatabasePath(sessionFile: string | undefined): Promise<string> {
+	const groupedPath = durableDatabasePath(sessionFile);
+	if (await pathExists(groupedPath)) return groupedPath;
+	const legacyPath = legacyDurableDatabasePath(sessionFile);
+	if (await pathExists(legacyPath)) return legacyPath;
+	return groupedPath;
+}
+
+/** Check either supported location without creating a database or its directory. */
+export async function durableDatabaseExists(sessionFile: string | undefined): Promise<boolean> {
+	const groupedPath = durableDatabasePath(sessionFile);
+	if (await pathExists(groupedPath)) return true;
+	return pathExists(legacyDurableDatabasePath(sessionFile));
 }
 

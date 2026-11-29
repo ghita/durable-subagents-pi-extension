@@ -92,7 +92,7 @@ export interface HerdrTarget {
 	paneId: string;
 }
 
-export interface HerdrDisplayAgent {
+export interface ManagedAgentActivitySummary {
 	name: string;
 	conversationId: ConversationId;
 	active: boolean;
@@ -101,6 +101,9 @@ export interface HerdrDisplayAgent {
 	workStart?: EntryId;
 	workKey?: string;
 }
+
+/** @deprecated Use ManagedAgentActivitySummary; retained for Herdr API compatibility. */
+export type HerdrDisplayAgent = ManagedAgentActivitySummary;
 
 export interface AgentServiceOptions {
 	harness: Harness;
@@ -524,11 +527,11 @@ export class AgentService {
 			.map(([name, agent]) => ({ name, conversationId: agent.conversationId }));
 	}
 
-	/** All registered agents, whether or not they have ever owned a display pane. */
-	async herdrDisplayAgents(): Promise<HerdrDisplayAgent[]> {
+	/** Activity state for all agents, independent of any particular display observer. */
+	async activityAgents(): Promise<ManagedAgentActivitySummary[]> {
 		return this.root.commit(async (tx) => {
 			const state = ensureStateShape(await tx.doc(SubagentsDoc, this.root.id));
-			const summaries: HerdrDisplayAgent[] = [];
+			const summaries: ManagedAgentActivitySummary[] = [];
 			for (const [name, agent] of Object.entries(state.agents)) {
 				const active = await refreshWork(tx, agent);
 				summaries.push({ name, conversationId: agent.conversationId, active,
@@ -539,6 +542,11 @@ export class AgentService {
 			}
 			return summaries;
 		}, BACKGROUND_CONTEXT);
+	}
+
+	/** Compatibility wrapper for the original Herdr pane monitor. */
+	async herdrDisplayAgents(): Promise<HerdrDisplayAgent[]> {
+		return this.activityAgents();
 	}
 
 	async setHerdrTarget(name: string, target: HerdrTarget | undefined, completePaneCreation = false): Promise<void> {

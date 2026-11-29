@@ -117,7 +117,7 @@ Names containing spaces can be quoted. If a spawn name matches a preset ID, that
 
 ### Durable conversations and reports
 
-Each managed agent is stored in a SQLite sidecar beside its Pi transcript, named `<transcript-base>.durable.sqlite`. Resuming that transcript reopens its agents, work, and pending reports. A deleted Pi transcript can leave an orphan sidecar; automatic cleanup is intentionally not implemented.
+Each managed agent is stored in a SQLite sidecar under a `durable-subagents-extension` subfolder beside its Pi transcript, named `<transcript-base>.durable.sqlite`. Resuming that transcript reopens its agents, work, and pending reports. For compatibility, an existing sidecar in the transcript folder is reused in place; it is not moved automatically. A deleted Pi transcript can leave an orphan sidecar; automatic cleanup is intentionally not implemented.
 
 Reports are extension-authored custom steering messages, not user commands. When Pi is busy, a report is queued for the next model call after the current tool batch; when Pi is idle, it triggers a turn immediately. Steering can redirect the main agent's current task, but does not interrupt a tool already running. Each report includes a stable ID; the extension acknowledges it only after the entry is visible in Pi's session. Pi's transcript and the Durable sidecar cannot be committed atomically, so a crash or storage divergence at that boundary can still produce at-least-once delivery. Message counters are stored with the managed-agent registry and updated idempotently around stable report/request IDs.
 
@@ -173,6 +173,8 @@ The display refreshes about once a second while agents are running. Context usag
 ### Herdr live agent panes
 
 In Herdr-managed terminals, the extension can display agent activity in a bounded pool of panes. The default budget is three; it limits displays, not agent execution. Configure the budget with `/agents panes`. See the [Herdr live agent panes guide](docs/herdr.md) for requirements, assignment behavior, and recovery details.
+
+When Pi runs in an HC-managed terminal, active agents are also shown in dedicated child renderer terminals. This observer uses local IPC, does not create workspace panes, and closes each renderer when its agent becomes idle. Existing owned renderers are reused after extension reload; they end with the parent Pi terminal.
 
 ### Opt-in OpenTelemetry
 

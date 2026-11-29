@@ -11,6 +11,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { expect, it, vi } from "vitest";
 import { AgentService } from "../src/agent-service.ts";
+import { ManagedAgentActivityFeed } from "../src/activity-feed.ts";
 import { SubagentsDoc } from "../src/agent-state.ts";
 import { HerdrAgentMonitor, type HerdrApi } from "../src/herdr-monitor.ts";
 import { SubagentTasksExtension } from "../src/tasks.ts";
@@ -30,6 +31,7 @@ it("real Durable work yields its display while its completed report is still pen
 		env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? cwd }),
 	}, BACKGROUND_CONTEXT);
 	let monitor: HerdrAgentMonitor | undefined;
+	let feed: ManagedAgentActivityFeed | undefined;
 	let detach: (() => void) | undefined;
 	try {
 		const model = faux.getModel();
@@ -42,6 +44,22 @@ it("real Durable work yields its display while its completed report is still pen
 			modelRegistry: { find: () => model, hasConfiguredAuth: () => true } as unknown as ModelRegistry,
 			parentModel, parentThinking: "off",
 		});
+		feed = new ManagedAgentActivityFeed(harness, service);
+		await feed.start();
+		const initial = feed.subscribe(() => undefined);
+		expect(initial.snapshot).toMatchObject({ type: "snapshot", agents: [] });
+		initial.unsubscribe();
+		let releaseSlow!: () => void;
+		const slowGate = new Promise<void>((resolve) => { releaseSlow = resolve; });
+		const fastEvents: string[] = [];
+		let seeActive!: () => void;
+		const activeSeen = new Promise<void>((resolve) => { seeActive = resolve; });
+		feed.subscribe(async (event) => { await slowGate; });
+		feed.subscribe((event) => {
+			fastEvents.push(event.type);
+			if (event.type === "state" && event.active) seeActive();
+		});
+		feed.subscribe(() => { throw new Error("observer failure"); });
 		const target = { tabId: "w1:t1", paneId: "w1:p2" };
 		const api: HerdrApi = {
 			createPane: vi.fn(async () => target), getPane: vi.fn(async () => target),
@@ -52,14 +70,27 @@ it("real Durable work yields its display while its completed report is still pen
 		};
 		const onError = vi.fn();
 		monitor = new HerdrAgentMonitor({ api, service, harness, cwd, paneLimit: 1, onError,
+			activityView: (name, conversationId) => feed!.currentView(name, conversationId),
 			currentPane: { tabId: "w1:t1", paneId: "w1:p1" },
 		});
 		// Hold execution until the first active agent is allocated a pane.
 		const first = await service.spawn("first", undefined, "Finish this short task.");
+		await feed.refresh();
+		await activeSeen;
+		expect(fastEvents).toContain("state");
+		releaseSlow();
 		await monitor.trackAgent(first.name, first.conversationId);
 		expect(api.createPane).toHaveBeenCalledOnce();
 		harness.resume();
 		await harness.waitForTask(first.reporterTaskId, BACKGROUND_CONTEXT);
+		await feed.refresh();
+		const reconnected = feed.subscribe(() => undefined).snapshot;
+		expect(reconnected.type).toBe("snapshot");
+		if (reconnected.type === "snapshot") {
+			const firstActivity = reconnected.agents.find((agent) => agent.name === "first");
+			expect(firstActivity?.lines.join("\n")).toContain("Finish this short task.");
+			expect(firstActivity?.lines.join("\n")).toContain("Done.");
+		}
 		expect((await service.pendingReports()).map((report) => report.agentName)).toContain("first");
 		const second = await service.spawn("second", undefined, "Keep working on the next task.");
 		await monitor.trackAgent(second.name, second.conversationId);
@@ -77,6 +108,7 @@ it("real Durable work yields its display while its completed report is still pen
 		await monitor.setPaneLimit(0);
 	} finally {
 		detach?.();
+		await feed?.close();
 		await monitor?.close();
 		await harness.close(BACKGROUND_CONTEXT);
 		await rm(directory, { recursive: true, force: true });

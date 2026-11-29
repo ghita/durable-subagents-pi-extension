@@ -14,13 +14,17 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { mkdir } from "node:fs/promises";
+import { dirname } from "node:path";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { AgentService } from "./agent-service.ts";
+import { ManagedAgentActivityFeed } from "./activity-feed.ts";
+import { HcActivityObserver } from "./hc-activity-observer.ts";
 import { HerdrAgentMonitor, herdrApiFromEnvironment } from "./herdr-monitor.ts";
 import { SubagentsDoc } from "./agent-state.ts";
 import { createPiModelBridge, modelReference } from "./model-bridge.ts";
 import { loadPresetCatalog } from "./presets.ts";
-import { durableDatabasePath, requireSessionFile } from "./storage-path.ts";
+import { requireSessionFile, resolveDurableDatabasePath } from "./storage-path.ts";
 import { SubagentTasksExtension } from "./tasks.ts";
 import { deliverPiReportWithTelemetry, hasPiReportEntry, type ReportEntryLike } from "./report-delivery.ts";
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
@@ -33,6 +37,8 @@ export interface ManagedSessionRuntime {
 	databasePath: string;
 	service: AgentService;
 	herdrMonitor?: HerdrAgentMonitor;
+	activityFeed: ManagedAgentActivityFeed;
+	hcObserver?: HcActivityObserver;
 	telemetry?: TelemetryContext;
 	reportDisplayError(error: unknown): void;
 	close(): Promise<void>;
@@ -70,9 +76,10 @@ async function initializeManagedSessionRuntime(
 ): Promise<ManagedSessionRuntime> {
 	const telemetry = optInTelemetry?.context;
 	const sessionFile = requireSessionFile(context.sessionManager.getSessionFile());
-	const databasePath = durableDatabasePath(sessionFile);
+	const databasePath = await resolveDurableDatabasePath(sessionFile);
 	const cwd = context.cwd;
 	const presets = await loadPresetCatalog(getAgentDir());
+	await mkdir(dirname(databasePath), { recursive: true });
 	const storage = await openNodeSqliteStorage(databasePath);
 	const codemodeSandbox = new CodemodeSandbox();
 	const codemodeExtension = createCodemodeExtension({ sandbox: codemodeSandbox, models: false });
@@ -118,6 +125,10 @@ async function initializeManagedSessionRuntime(
 		codemodeExtension,
 	});
 	await service.updateInherited(parentModel, parentThinking);
+	const activityFeed = new ManagedAgentActivityFeed(harness, service);
+	try { await activityFeed.start(); }
+	catch (error) { console.error("[durable-subagents] Could not initialize the activity feed:", error); }
+	const hcObserver = await HcActivityObserver.attach(activityFeed);
 
 	let lastDisplayWarning = -Infinity;
 	const reportDisplayError = (error: unknown): void => {
@@ -143,6 +154,7 @@ async function initializeManagedSessionRuntime(
 			cwd,
 			harness,
 			service,
+			activityView: (name, conversationId) => activityFeed.currentView(name, conversationId),
 			paneLimit,
 			onError: reportDisplayError,
 		});
@@ -153,6 +165,11 @@ async function initializeManagedSessionRuntime(
 			reportDisplayError(error);
 		}
 	}
+	// Herdr pane reconciliation and HC renderer terminals are independent observers
+	// of the same feed; callbacks only schedule/coalesce optional display work.
+	const herdrFeedSubscription = herdrMonitor === undefined ? undefined : activityFeed.subscribe(() => {
+		void herdrMonitor.refresh().catch(reportDisplayError);
+	});
 	let drainTail: Promise<void> = Promise.resolve();
 	let isClosed = false;
 	let refreshInFlight: Promise<void> | undefined;
@@ -204,8 +221,11 @@ async function initializeManagedSessionRuntime(
 	);
 	if (observation === undefined) throw new Error("Unable to observe the managed-agent registry document.");
 
-	const displayTimer = herdrMonitor === undefined ? undefined : setInterval(refreshDisplay, 1_000);
-	displayTimer?.unref();
+	const displayTimer = setInterval(() => {
+		void activityFeed.refresh();
+		refreshDisplay();
+	}, 1_000);
+	displayTimer.unref();
 	harness.resume();
 	drainReports();
 
@@ -214,6 +234,8 @@ async function initializeManagedSessionRuntime(
 		databasePath,
 		service,
 		herdrMonitor,
+		activityFeed,
+		hcObserver,
 		telemetry,
 		reportDisplayError,
 		async close() {
@@ -221,7 +243,18 @@ async function initializeManagedSessionRuntime(
 			isClosed = true;
 			clearInterval(displayTimer);
 			observation.detach();
+			herdrFeedSubscription?.unsubscribe();
 			await refreshInFlight;
+			try {
+				await hcObserver?.close();
+			} catch (error) {
+				reportDisplayError(error);
+			}
+			try {
+				await activityFeed.close();
+			} catch (error) {
+				reportDisplayError(error);
+			}
 			try {
 				await herdrMonitor?.close();
 			} catch (error) {

@@ -145,11 +145,14 @@ describe("Pi extension integration", () => {
 		await handlers.get("session_start")?.[0]?.({ type: "session_start", reason: "startup" }, context);
 		expect(commands.has("agents")).toBe(true);
 		expect(tools.has("durable_subagent")).toBe(true);
-		const databasePath = join(directory, "transcript.durable.sqlite");
+		const databaseDirectory = join(directory, "durable-subagents-extension");
+		const databasePath = join(databaseDirectory, "transcript.durable.sqlite");
+		expect(existsSync(databaseDirectory)).toBe(false);
 		expect(existsSync(databasePath)).toBe(false);
 		expect(display.attach).not.toHaveBeenCalled();
 		await commands.get("agents")!.handler("help", commandContext);
 		await commands.get("agents")!.handler("presets", commandContext);
+		expect(existsSync(databaseDirectory)).toBe(false);
 		expect(existsSync(databasePath)).toBe(false);
 		expect(notifications.at(-1)).toContain("Packaged defaults missing: review, scout. Run /agents install");
 		await commands.get("agents")!.handler("install", commandContext);

@@ -448,7 +448,7 @@ type WatchedAgent = {
 	name: string;
 	conversationId: ConversationId;
 	conversation: Conversation;
-	watch: ConversationWatch;
+	watch?: ConversationWatch;
 	view: ConversationView;
 	identity: AgentIdentity;
 	active: boolean;
@@ -483,6 +483,7 @@ export interface HerdrAgentMonitorOptions {
 	cwd: string;
 	harness: Harness;
 	service: AgentService;
+	activityView?: (name: string, conversationId: ConversationId) => ConversationView | undefined;
 	paneLimit?: number;
 	onError?: (error: unknown, agentName: string) => void;
 }
@@ -494,6 +495,7 @@ export class HerdrAgentMonitor {
 	readonly #cwd: string;
 	readonly #harness: Harness;
 	readonly #service: AgentService;
+	readonly #activityView?: (name: string, conversationId: ConversationId) => ConversationView | undefined;
 	readonly #onError: (error: unknown, agentName: string) => void;
 	readonly #agents = new Map<string, WatchedAgent>();
 	readonly #slots: DisplaySlot[] = [];
@@ -515,6 +517,7 @@ export class HerdrAgentMonitor {
 		this.#cwd = options.cwd;
 		this.#harness = options.harness;
 		this.#service = options.service;
+		this.#activityView = options.activityView;
 		this.#paneLimit = options.paneLimit ?? 3;
 		this.#validateLimit(this.#paneLimit);
 		this.#onError = options.onError ?? ((error, name) => console.error(`[durable-subagents] Herdr update failed for ${name}:`, error));
@@ -587,10 +590,12 @@ export class HerdrAgentMonitor {
 			this.#service.herdrTarget(name),
 			this.#service.herdrOutputVersion(name),
 		]);
-		const watch = await conversation.watch(BACKGROUND_CONTEXT);
-		const identity = identityFromView(watch.value, { model: configured.model, thinking: configured.thinkingLevel });
+		const activityView = this.#activityView?.(name, conversationId);
+		const watch = activityView === undefined ? await conversation.watch(BACKGROUND_CONTEXT) : undefined;
+		const view = activityView ?? watch!.value;
+		const identity = identityFromView(view, { model: configured.model, thinking: configured.thinkingLevel });
 		const agent: WatchedAgent = {
-			name, conversationId, conversation, watch, view: watch.value, identity,
+			name, conversationId, conversation, watch, view, identity,
 			active: false, order: ++this.#clock, idleSince: this.#clock,
 		};
 		this.#agents.set(name, agent);
@@ -604,7 +609,7 @@ export class HerdrAgentMonitor {
 				this.#slots.push({
 					target: stored, agent, assignedAt: ++this.#clock, relocate: true,
 					headerWritten: version === HERDR_OUTPUT_VERSION,
-					lastEntryId: latestEntryId(watch.value), identity,
+					lastEntryId: latestEntryId(view), identity,
 					toolCalls: new Map(), reset: version !== HERDR_OUTPUT_VERSION, awaitingReplay: version !== HERDR_OUTPUT_VERSION,
 					restoreCalls: version === HERDR_OUTPUT_VERSION,
 				});
@@ -615,9 +620,10 @@ export class HerdrAgentMonitor {
 				catch (error) { this.#error(error, name); }
 			}
 		}
-		watch.start(async (call) => {
+		watch?.start(async (call) => {
 			if (call.kind !== "value" || this.#closed) return;
-			// Keep the newest view without blocking the Durable watch on slow pane I/O.
+			// Compatibility fallback for standalone monitor users. Runtime observers
+			// read the shared activity feed instead of installing a second watch.
 			agent.view = call.value;
 			void this.refresh();
 		});
@@ -636,6 +642,8 @@ export class HerdrAgentMonitor {
 		// are included in the budget even if their agent is idle.
 		for (const summary of summaries) {
 			let agent = this.#agents.get(summary.name);
+			const sharedView = this.#activityView?.(summary.name, summary.conversationId);
+			if (agent !== undefined && sharedView !== undefined) agent.view = sharedView;
 			if (agent === undefined) {
 				try { agent = await this.#addAgent(summary.name, summary.conversationId); }
 				catch (error) { importFailed = true; this.#error(error, summary.name); continue; }
@@ -914,7 +922,7 @@ export class HerdrAgentMonitor {
 		if (this.#closed) return;
 		this.#closed = true;
 		await this.#tail;
-		await Promise.allSettled([...this.#agents.values()].map((agent) => agent.watch.stop()));
+		await Promise.allSettled([...this.#agents.values()].flatMap((agent) => agent.watch === undefined ? [] : [agent.watch.stop()]));
 		this.#agents.clear();
 		// Panes are retained for resume. Budget changes, not runtime shutdown, close them.
 	}
