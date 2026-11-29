@@ -57,6 +57,16 @@ A managed agent with executing or queued instructions, whether or not it current
 **Agent work period**:
 An uninterrupted period during which a managed agent has executing or queued instructions. Additional steering instructions belong to that period until the agent has no work remaining.
 
+**Agent activity observer**:
+A destination that presents activity from managed agents without participating in or controlling their work.
+
+**Renderer terminal**:
+An HC-managed terminal used to present managed-agent activity rather than execute the managed agent's work.
+_Avoid_: Sub-agent terminal
+
+**Retained renderer terminal**:
+A renderer terminal associated with a registered but idle managed agent and kept as part of its recent display history. Its presence does not mean the agent is display-eligible.
+
 ## Agent diagnostics
 
 **Managed-agent telemetry**:

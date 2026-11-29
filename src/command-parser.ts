@@ -1,7 +1,7 @@
 export type AgentsCommand =
 	| { action: "help" | "presets" | "list" | "stats" | "install" }
 	| { action: "footer"; alwaysOn: boolean }
-	| { action: "panes"; limit?: number }
+	| { action: "herdr-panes"; limit?: number }
 	| { action: "status"; name: string }
 	| { action: "send"; name: string; message: string }
 	| { action: "stop"; name: string }
@@ -113,13 +113,14 @@ export function parseAgentsCommand(source: string): AgentsCommand {
 		if (tail.length !== 0) throw new Error(`Unexpected arguments after "${action}".`);
 		return { action };
 	}
-	if (action === "panes") {
-		if (tail.length === 0) return { action };
-		const limit = Number(tail[0]);
-		if (tail.length !== 1 || !/^\d+$/.test(tail[0]!) || !Number.isSafeInteger(limit)) {
-			throw new Error("Usage: /agents panes [K] - K must be a nonnegative safe integer.");
+	if (action === "herdr") {
+		if (tail[0] !== "panes") throw new Error("Usage: /agents herdr panes [K]");
+		if (tail.length === 1) return { action: "herdr-panes" };
+		const limit = Number(tail[1]);
+		if (tail.length !== 2 || !/^\d+$/.test(tail[1]!) || !Number.isSafeInteger(limit)) {
+			throw new Error("Usage: /agents herdr panes [K] - K must be a nonnegative safe integer.");
 		}
-		return { action, limit };
+		return { action: "herdr-panes", limit };
 	}
 	if (action === "footer") {
 		if (tail.length !== 1 || (tail[0] !== "alwaysOn" && tail[0] !== "activity")) {

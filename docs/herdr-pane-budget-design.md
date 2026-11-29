@@ -15,7 +15,7 @@ Status: design agreed with the user and implemented locally for GitHub issue #6.
 - Default K is 3. K is a configurable nonnegative integer; 0 disables agent-display panes without disabling managed agents.
 - An undisplayed agent receiving more work joins the back of the display queue; prior pane ownership gives no priority. Skip agents that become idle before receiving a slot.
 - Initial scope is automatic assignment only; no manual selection or pinning commands.
-- `/agents panes K` changes the current tab's budget; `/agents panes` reports it. The setting is runtime-only and resets to 3 on extension reload or Pi restart.
+- `/agents herdr panes K` changes the current tab's budget; `/agents herdr panes` reports it. The setting is runtime-only and resets to 3 on extension reload or Pi restart.
 - Budget changes apply immediately. When shrinking, remove idle display panes first, then the most recently assigned active displays. Displaced agents continue working and retain their original waiting priority ahead of newer arrivals. Increasing K immediately admits waiting agents.
 - An agent yields when it has neither executing nor queued instructions. Pending report delivery alone does not make an agent eligible for a live display.
 - Manually closing a display pane does not change K or suppress automatic assignment; a pane can be recreated while active agents need display. Use the budget command to reduce the footprint.
@@ -63,7 +63,7 @@ These details must preserve the agreed behavior above; they are not additional u
 - [x] Active displays are stable. Waiting agents are admitted FIFO, skipping agents that have become idle. Returning undisplayed agents join the back of the queue.
 - [x] Idle displays remain when there is no demand; the longest-idle display yields first when demand arrives. Pending report delivery alone does not retain eligibility.
 - [x] Reassignment reuses a pane, clears screen and scrollback, shows the new identity, replays current work, and continues live output without stale cross-agent writes.
-- [x] `/agents panes` reports K; `/agents panes K` validates a nonnegative integer and applies it immediately. K defaults to 3 after reload/restart; K = 0 removes owned display panes without stopping agents.
+- [x] `/agents herdr panes` reports K; `/agents herdr panes K` validates a nonnegative integer and applies it immediately. K defaults to 3 after reload/restart; K = 0 removes owned display panes without stopping agents.
 - [x] Shrinking closes idle panes first, then the most recently assigned active displays, preserving displaced agents' original waiting priority. Growing admits waiting agents immediately.
 - [x] Separate tabs have independent budgets. The main Pi pane and unrelated terminals are not counted or modified.
 - [x] Resume/upgrade reconciles tracked legacy displays to K, preferring active displays, and closes excess owned panes without deleting agent state or conversations.

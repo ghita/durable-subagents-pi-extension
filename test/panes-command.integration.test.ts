@@ -66,26 +66,28 @@ beforeEach(() => {
 describe("pane budget command integration", () => {
 	it("reports default without opening a runtime, validates and completes", async () => {
 		const ext = await extension();
-		await ext.run("panes");
+		await ext.run("herdr panes");
 		expect(ext.notify).toHaveBeenLastCalledWith(expect.stringContaining("budget: 3"), "info");
 		expect(mocks.open).not.toHaveBeenCalled();
-		await ext.run("panes -1");
+		await ext.run("herdr panes -1");
 		expect(ext.notify).toHaveBeenLastCalledWith(expect.stringContaining("nonnegative safe integer"), "error");
 		expect(mocks.open).not.toHaveBeenCalled();
-		expect(await ext.complete("pan")).toEqual([{ value: "panes", label: "panes" }]);
-		expect(await ext.complete("panes ")).toContainEqual({ value: "panes 0", label: "0" });
-		expect(await ext.complete("panes 3")).toEqual([{ value: "panes 3", label: "3" }]);
-		expect(await ext.complete("panes 3 ")).toBeNull();
+		expect(await ext.complete("her")).toEqual([{ value: "herdr", label: "herdr" }]);
+		expect(await ext.complete("herdr panes ")).toContainEqual({ value: "herdr panes 0", label: "0" });
+		expect(await ext.complete("herdr panes 3")).toEqual([{ value: "herdr panes 3", label: "3" }]);
+		expect(await ext.complete("herdr panes 3 ")).toBeNull();
+		await ext.run("panes");
+		expect(ext.notify).toHaveBeenLastCalledWith(expect.stringContaining("Unknown /agents action"), "error");
 		await ext.run("help");
-		expect(ext.notify).toHaveBeenLastCalledWith(expect.stringContaining("/agents panes [K]"), "info");
+		expect(ext.notify).toHaveBeenLastCalledWith(expect.stringContaining("/agents herdr panes [K]"), "info");
 	});
 
 	it("passes zero before opening and retains the setting across session runtime recreation", async () => {
 		const ext = await extension();
-		await ext.run("panes 0");
+		await ext.run("herdr panes 0");
 		expect(mocks.open.mock.calls.at(-1)?.[2]).toBe(0);
 		expect(mocks.setLimit).toHaveBeenLastCalledWith(0);
-		await ext.run("panes 5");
+		await ext.run("herdr panes 5");
 		expect(mocks.setLimit).toHaveBeenLastCalledWith(5);
 		await ext.stop();
 		ext.switchSession();
@@ -104,7 +106,7 @@ describe("pane budget command integration", () => {
 
 	it("reconciles an existing monitor when startup resets the runtime preference", async () => {
 		const ext = await extension();
-		await ext.run("panes 5");
+		await ext.run("herdr panes 5");
 		await ext.start("startup");
 		expect(mocks.setLimit).toHaveBeenLastCalledWith(3);
 		expect(mocks.open).toHaveBeenCalledOnce();
@@ -133,7 +135,7 @@ describe("pane budget command integration", () => {
 		mocks.open.mockImplementationOnce(() => new Promise((resolve) => { resolveOpen = resolve; }));
 		const starting = ext.start();
 		await vi.waitFor(() => expect(mocks.open).toHaveBeenCalledOnce());
-		const resizing = ext.run("panes 0");
+		const resizing = ext.run("herdr panes 0");
 		const monitor = { paneLimit: 3, async setPaneLimit(limit: number) {
 			await mocks.setLimit(limit); monitor.paneLimit = limit;
 		} };
@@ -147,10 +149,10 @@ describe("pane budget command integration", () => {
 	it("surfaces display reconciliation errors without claiming success", async () => {
 		const ext = await extension();
 		mocks.setLimit.mockRejectedValueOnce(new Error("Herdr unavailable"));
-		await ext.run("panes 0");
+		await ext.run("herdr panes 0");
 		expect(mocks.reportError).toHaveBeenCalledWith(expect.objectContaining({ message: "Herdr unavailable" }));
 		expect(ext.notify).toHaveBeenLastCalledWith(expect.stringContaining("reconciliation failed"), "info");
-		await ext.run("panes");
+		await ext.run("herdr panes");
 		expect(ext.notify).toHaveBeenLastCalledWith(expect.stringContaining("budget: 0"), "info");
 		await ext.stop();
 	});

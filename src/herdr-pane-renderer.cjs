@@ -1,7 +1,7 @@
 /**
- * Persistent output bridge launched inside a Herdr pane by HerdrCliApi.
+ * Persistent output bridge launched inside a Herdr pane or HC renderer terminal.
  *
- * It listens on the per-pane Unix socket or Windows named pipe passed as argv[2].
+ * It listens on the local Unix socket or Windows named pipe passed as argv[2].
  * The extension sends newline-delimited JSON: `ping` probes the bridge, while
  * `append` writes its text to stdout (inherited from the pane) before acknowledging.
  * `reset` clears scrollback and the screen before a display slot changes occupants.

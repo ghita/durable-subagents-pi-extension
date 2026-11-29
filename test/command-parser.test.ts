@@ -7,15 +7,16 @@ describe("/agents command parsing", () => {
 		expect(() => parseAgentsCommand("install now")).toThrow(/Unexpected arguments/);
 	});
 
-	it("reports or sets a nonnegative safe integer budget", () => {
-		expect(parseAgentsCommand("panes")).toEqual({ action: "panes" });
+	it("reports or sets the Herdr pane budget using an explicit command path", () => {
+		expect(parseAgentsCommand("herdr panes")).toEqual({ action: "herdr-panes" });
 		for (const limit of [0, 3, 100, Number.MAX_SAFE_INTEGER]) {
-			expect(parseAgentsCommand(` panes ${limit} `)).toEqual({ action: "panes", limit });
+			expect(parseAgentsCommand(` herdr panes ${limit} `)).toEqual({ action: "herdr-panes", limit });
 		}
+		expect(() => parseAgentsCommand("panes")).toThrow(/Unknown \/agents action/);
 	});
 
 	it.each(["-1", "+1", "1.5", "NaN", "Infinity", "1e2", "0x10", "9007199254740992", "1 2", '""'])
 	("rejects invalid budget %s", (argument) => {
-		expect(() => parseAgentsCommand(`panes ${argument}`)).toThrow(/nonnegative safe integer/);
+		expect(() => parseAgentsCommand(`herdr panes ${argument}`)).toThrow(/nonnegative safe integer/);
 	});
 });

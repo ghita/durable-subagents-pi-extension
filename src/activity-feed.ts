@@ -1,0 +1,224 @@
+import { UserEntry, AssistantEntry, ToolResultEntry, type ConversationId, type ConversationView, type EntryId, type Cursor, type Harness, type Conversation, type ConversationWatch } from "@earendil-works/pi-durable";
+import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { AgentService } from "./agent-service.ts";
+
+export interface AgentActivity {
+	name: string;
+	conversationId: ConversationId;
+	active: boolean;
+	sequence: number;
+	lines: string[];
+}
+
+export type ActivityEvent =
+	| { type: "snapshot"; sequence: number; agents: AgentActivity[] }
+	| { type: "activity"; sequence: number; name: string; conversationId: ConversationId; line: string }
+	| { type: "state"; sequence: number; name: string; conversationId: ConversationId; active: boolean; lines: string[] }
+	| { type: "removed"; sequence: number; name: string; conversationId: ConversationId };
+
+export type ActivityObserver = (event: ActivityEvent) => void | Promise<void>;
+
+function safeText(value: string): string {
+	return value.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "");
+}
+
+function projectEntries(entries: ConversationView["entries"], calls = new Map<string, ToolCall>()): string[] {
+	for (const entry of entries) {
+		if (!AssistantEntry.is(entry)) continue;
+		const message = entry.model?.[0] as AssistantMessage | undefined;
+		for (const part of message?.content ?? []) if (part.type === "toolCall") calls.set(part.id, part);
+	}
+	const lines: string[] = [];
+	for (const entry of entries) {
+		if (UserEntry.is(entry)) {
+			const message = entry.model?.[0] as UserMessage | undefined;
+			if (message?.role !== "user") continue;
+			const text = typeof message.content === "string" ? message.content : message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
+			if (text.trim()) lines.push(`[user input]\n${safeText(text)}`);
+		} else if (AssistantEntry.is(entry)) {
+			const message = entry.model?.[0] as AssistantMessage | undefined;
+			const text = message?.role === "assistant" ? safeText(message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("")) : "";
+			if (text.trim()) lines.push(`[assistant]\n${text}`);
+		} else if (ToolResultEntry.is(entry)) {
+			const result = entry.model?.[0] as ToolResultMessage | undefined;
+			if (result?.role !== "toolResult") continue;
+			const call = calls.get(result.toolCallId);
+			let args = "{}";
+			try { args = JSON.stringify(call?.arguments ?? {}) ?? "{}"; } catch { /* use empty args */ }
+			args = safeText(args).replace(/\s+/g, " ");
+			if (args.length > 500) args = `${args.slice(0, 499)}…`;
+			lines.push(`[tool] ${call?.name ?? result.toolName} ${args} — ${result.isError ? "failed" : "finished"}`);
+			calls.delete(result.toolCallId);
+		}
+	}
+	return lines;
+}
+
+type TrackedAgent = { name: string; id: ConversationId; conversation: Conversation; watch: ConversationWatch; view: ConversationView; active: boolean; hydrated: boolean; awaitingWorkStart: boolean; lastEntry?: EntryId; workKey?: string; lines: string[]; toolCalls: Map<string, ToolCall> };
+type Subscriber = { callback: ActivityObserver; tail: Promise<void>; closed: boolean; queued: number };
+
+/** Ordered, replayable-in-the-small activity stream. Each observer begins with a complete snapshot. */
+export class ManagedAgentActivityFeed {
+	readonly #harness: Harness;
+	readonly #service: AgentService;
+	readonly #agents = new Map<string, TrackedAgent>();
+	readonly #subscribers = new Set<Subscriber>();
+	#sequence = 0;
+	#tail: Promise<void> = Promise.resolve();
+	#closed = false;
+
+	constructor(harness: Harness, service: AgentService) { this.#harness = harness; this.#service = service; }
+
+	async start(): Promise<void> { await this.refresh(); }
+
+	subscribe(callback: ActivityObserver): { snapshot: ActivityEvent; unsubscribe(): void } {
+		if (this.#closed) throw new Error("Activity feed is closed.");
+		const subscriber: Subscriber = { callback, tail: Promise.resolve(), closed: false, queued: 0 };
+		this.#subscribers.add(subscriber);
+		const snapshot: ActivityEvent = { type: "snapshot", sequence: this.#sequence,
+			agents: [...this.#agents.values()].map((agent) => ({ name: agent.name, conversationId: agent.id, active: agent.active, sequence: this.#sequence, lines: [...agent.lines] })) };
+		return { snapshot, unsubscribe: () => { subscriber.closed = true; this.#subscribers.delete(subscriber); } };
+	}
+
+	refresh(): Promise<void> {
+		const next = this.#tail.then(() => this.#refresh());
+		this.#tail = next.catch((error) => { try { console.error("[durable-subagents] activity feed refresh failed:", error); } catch { /* optional diagnostics */ } });
+		return this.#tail;
+	}
+
+	currentView(name: string, conversationId?: ConversationId): ConversationView | undefined {
+		const agent = this.#agents.get(name);
+		return agent !== undefined && (conversationId === undefined || agent.id === conversationId) ? agent.view : undefined;
+	}
+
+	#emit(event: { type: "activity"; name: string; conversationId: ConversationId; line: string }
+		| { type: "state"; name: string; conversationId: ConversationId; active: boolean; lines: string[] }
+		| { type: "removed"; name: string; conversationId: ConversationId }): void {
+		const ordered = { ...event, sequence: ++this.#sequence } as ActivityEvent;
+		for (const subscriber of this.#subscribers) {
+			// Bound each independent queue. A permanently slow consumer is detached rather
+			// than blocking work, peers, or consuming unbounded memory.
+			if (subscriber.queued >= 256) {
+				subscriber.closed = true;
+				this.#subscribers.delete(subscriber);
+				continue;
+			}
+			subscriber.queued++;
+			subscriber.tail = subscriber.tail.then(async () => {
+				if (!subscriber.closed) await subscriber.callback(structuredClone(ordered));
+			}).catch(() => {
+				// A failed observer is detached; its failure must never affect agent work.
+				subscriber.closed = true;
+				this.#subscribers.delete(subscriber);
+			}).finally(() => { subscriber.queued--; });
+		}
+	}
+
+	async #attach(name: string, id: ConversationId): Promise<TrackedAgent> {
+		const conversation = await this.#harness.conversation(id, BACKGROUND_CONTEXT);
+		if (conversation === undefined) throw new Error(`Managed agent "${name}" has no conversation.`);
+		const watch = await conversation.watch(BACKGROUND_CONTEXT);
+		const agent: TrackedAgent = { name, id, conversation, watch, view: watch.value, active: false, hydrated: false, awaitingWorkStart: false, lines: [], toolCalls: new Map() };
+		this.#agents.set(name, agent);
+		watch.start(async (call) => {
+			if (call.kind !== "value" || this.#closed) return;
+			const next = this.#tail.then(async () => this.#update(agent, call.value));
+			this.#tail = next.catch(() => undefined);
+			await this.#tail;
+		});
+		return agent;
+	}
+
+	async #readEntries(agent: TrackedAgent, start?: EntryId): Promise<ConversationView["entries"]> {
+		const entries: ConversationView["entries"][number][] = [];
+		let cursor: Cursor | undefined;
+		do {
+			const page = await agent.conversation.entries({ order: "ascending", ...(start === undefined ? {} : { minEntryId: start }) }, 256, cursor, BACKGROUND_CONTEXT);
+			entries.push(...page.items);
+			cursor = page.next;
+		} while (cursor !== undefined);
+		return entries;
+	}
+
+	async #update(agent: TrackedAgent, view: ConversationView): Promise<void> {
+		agent.view = view;
+		const lastEntry = agent.lastEntry;
+		let fresh = view.entries.filter((entry) => lastEntry === undefined || entry.id > lastEntry);
+		if (lastEntry !== undefined && view.before !== undefined && view.before > lastEntry) {
+			fresh = (await this.#readEntries(agent, lastEntry)).filter((entry) => entry.id > lastEntry);
+		}
+		if (!agent.awaitingWorkStart) {
+			for (const line of projectEntries(fresh, agent.toolCalls)) {
+				agent.lines.push(line);
+				this.#emit({ type: "activity", name: agent.name, conversationId: agent.id, line });
+			}
+		}
+		const last = fresh.at(-1)?.id ?? view.entries.at(-1)?.id ?? view.before;
+		if (last !== undefined) agent.lastEntry = last;
+	}
+
+	async #refresh(): Promise<void> {
+		if (this.#closed) return;
+		const summaries = await this.#service.activityAgents();
+		const names = new Set(summaries.map((item) => item.name));
+		for (const [name, agent] of this.#agents) {
+			if (names.has(name)) continue;
+			await agent.watch.stop();
+			this.#agents.delete(name);
+			this.#emit({ type: "removed", name, conversationId: agent.id });
+		}
+		for (const summary of summaries) {
+			let agent = this.#agents.get(summary.name);
+			if (agent === undefined || agent.id !== summary.conversationId) {
+				if (agent !== undefined) await agent.watch.stop();
+				agent = await this.#attach(summary.name, summary.conversationId);
+			}
+			if (!agent.hydrated) {
+				const all = await this.#readEntries(agent);
+				const waitingForBoundary = summary.workKey !== undefined && summary.workStart === undefined;
+				if (!waitingForBoundary) {
+					const relevant = summary.workStart === undefined ? all : all.filter((entry) => entry.id >= summary.workStart!);
+					for (const line of projectEntries(relevant, agent.toolCalls)) agent.lines.push(line);
+				}
+				agent.lastEntry = all.at(-1)?.id;
+				agent.workKey = summary.workKey;
+				agent.awaitingWorkStart = waitingForBoundary;
+				agent.hydrated = true;
+			}
+			const newWorkPeriod = summary.workKey !== undefined && agent.workKey !== summary.workKey;
+			const workBoundaryArrived = agent.awaitingWorkStart && summary.workKey === agent.workKey && summary.workStart !== undefined;
+			if (newWorkPeriod) {
+				agent.lines = [];
+				agent.toolCalls.clear();
+				agent.awaitingWorkStart = summary.workStart === undefined;
+				if (summary.workStart !== undefined) {
+					const all = await this.#readEntries(agent, summary.workStart);
+					for (const line of projectEntries(all, agent.toolCalls)) agent.lines.push(line);
+					agent.lastEntry = all.at(-1)?.id ?? agent.lastEntry;
+				}
+			} else if (workBoundaryArrived) {
+				agent.lines = [];
+				agent.toolCalls.clear();
+				const all = await this.#readEntries(agent, summary.workStart);
+				for (const line of projectEntries(all, agent.toolCalls)) agent.lines.push(line);
+				agent.lastEntry = all.at(-1)?.id ?? agent.lastEntry;
+				agent.awaitingWorkStart = false;
+			}
+			agent.workKey = summary.workKey;
+			if (agent.active !== summary.active || (newWorkPeriod && summary.active) || workBoundaryArrived) {
+				agent.active = summary.active;
+				this.#emit({ type: "state", name: agent.name, conversationId: agent.id, active: agent.active, lines: [...agent.lines] });
+			}
+		}
+	}
+
+	async close(): Promise<void> {
+		if (this.#closed) return;
+		this.#closed = true;
+		this.#subscribers.clear();
+		await this.#tail;
+		await Promise.allSettled([...this.#agents.values()].map((agent) => agent.watch.stop()));
+		this.#agents.clear();
+	}
+}
