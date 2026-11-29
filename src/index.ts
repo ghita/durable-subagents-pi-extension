@@ -186,24 +186,26 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 	pi.registerCommand("agents", {
 		description: `Manage persistent named background agents. ${presetGuidance}`,
 		getArgumentCompletions: async (prefix) => {
-			if (/^panes\s/.test(prefix)) {
-				const match = prefix.match(/^(panes\s+)(\d*)$/);
+			if (/^herdr\s+panes\s/.test(prefix)) {
+				const match = prefix.match(/^(herdr\s+panes\s+)(\d*)$/);
 				if (match === null) return null;
 				return ["0", "1", "2", "3", "4", "5"].filter((value) => value.startsWith(match[2]!))
 					.map((value) => ({ value: match[1] + value, label: value }));
 			}
 			const names = await agentNames();
 			const items = getAgentCompletions(prefix, presetIds, names);
-			if (!/\s/.test(prefix) && "panes".startsWith(prefix.toLowerCase())) {
-				return [...(items ?? []), { value: "panes", label: "panes" }];
+			if (!/\s/.test(prefix) && "herdr".startsWith(prefix.toLowerCase())) {
+				return [...(items ?? []), { value: "herdr", label: "herdr" }];
 			}
+			if (/^herdr\s+$/.test(prefix)) return [{ value: `${prefix}panes`, label: "panes" }];
+			if (/^herdr\s+panes$/.test(prefix)) return [{ value: "herdr panes", label: "panes" }];
 			return items;
 		},
 		handler: async (args, context) => {
 			await notifyCommand(context, async () => {
 				const command = parseAgentsCommand(args);
 				if (command.action === "help") return `${formatHelp(presetCatalog)}
-/agents panes [K] - show or set the current tab's agent-display budget (default 3; 0 disables displays).`;
+/agents herdr panes [K] - show or set the current tab's agent-display budget (default 3; 0 disables displays).`;
 				if (command.action === "presets") return formatPresets(presetCatalog, packagedPresets);
 				if (command.action === "install") {
 					const result = await installPackagedPresets(agentDir, packagedPresets);
@@ -215,7 +217,7 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 						: ` Skipped existing preset IDs without overwriting them: ${result.skipped.join(", ")}.`;
 					return `${installed}${skipped}`;
 				}
-				if (command.action === "panes") {
+				if (command.action === "herdr-panes") {
 					if (command.limit !== undefined) {
 						// Set before opening a runtime: K=0 must never transiently restore panes.
 						paneLimit = command.limit;

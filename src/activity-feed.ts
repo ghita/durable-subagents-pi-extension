@@ -55,7 +55,7 @@ function projectEntries(entries: ConversationView["entries"], calls = new Map<st
 	return lines;
 }
 
-type TrackedAgent = { name: string; id: ConversationId; conversation: Conversation; watch: ConversationWatch; view: ConversationView; active: boolean; hydrated: boolean; lastEntry?: EntryId; workKey?: string; lines: string[]; toolCalls: Map<string, ToolCall> };
+type TrackedAgent = { name: string; id: ConversationId; conversation: Conversation; watch: ConversationWatch; view: ConversationView; active: boolean; hydrated: boolean; awaitingWorkStart: boolean; lastEntry?: EntryId; workKey?: string; lines: string[]; toolCalls: Map<string, ToolCall> };
 type Subscriber = { callback: ActivityObserver; tail: Promise<void>; closed: boolean; queued: number };
 
 /** Ordered, replayable-in-the-small activity stream. Each observer begins with a complete snapshot. */
@@ -119,7 +119,7 @@ export class ManagedAgentActivityFeed {
 		const conversation = await this.#harness.conversation(id, BACKGROUND_CONTEXT);
 		if (conversation === undefined) throw new Error(`Managed agent "${name}" has no conversation.`);
 		const watch = await conversation.watch(BACKGROUND_CONTEXT);
-		const agent: TrackedAgent = { name, id, conversation, watch, view: watch.value, active: false, hydrated: false, lines: [], toolCalls: new Map() };
+		const agent: TrackedAgent = { name, id, conversation, watch, view: watch.value, active: false, hydrated: false, awaitingWorkStart: false, lines: [], toolCalls: new Map() };
 		this.#agents.set(name, agent);
 		watch.start(async (call) => {
 			if (call.kind !== "value" || this.#closed) return;
@@ -174,22 +174,37 @@ export class ManagedAgentActivityFeed {
 			}
 			if (!agent.hydrated) {
 				const all = await this.#readEntries(agent);
-				const relevant = summary.workStart === undefined ? all : all.filter((entry) => entry.id >= summary.workStart!);
-				for (const line of projectEntries(relevant, agent.toolCalls)) agent.lines.push(line);
+				const waitingForBoundary = summary.workKey !== undefined && summary.workStart === undefined;
+				if (!waitingForBoundary) {
+					const relevant = summary.workStart === undefined ? all : all.filter((entry) => entry.id >= summary.workStart!);
+					for (const line of projectEntries(relevant, agent.toolCalls)) agent.lines.push(line);
+				}
 				agent.lastEntry = all.at(-1)?.id;
 				agent.workKey = summary.workKey;
+				agent.awaitingWorkStart = waitingForBoundary;
 				agent.hydrated = true;
 			}
 			const newWorkPeriod = summary.workKey !== undefined && agent.workKey !== summary.workKey;
+			const workBoundaryArrived = agent.awaitingWorkStart && summary.workKey === agent.workKey && summary.workStart !== undefined;
 			if (newWorkPeriod) {
+				agent.lines = [];
+				agent.toolCalls.clear();
+				agent.awaitingWorkStart = summary.workStart === undefined;
+				if (summary.workStart !== undefined) {
+					const all = await this.#readEntries(agent, summary.workStart);
+					for (const line of projectEntries(all, agent.toolCalls)) agent.lines.push(line);
+					agent.lastEntry = all.at(-1)?.id ?? agent.lastEntry;
+				}
+			} else if (workBoundaryArrived) {
 				agent.lines = [];
 				agent.toolCalls.clear();
 				const all = await this.#readEntries(agent, summary.workStart);
 				for (const line of projectEntries(all, agent.toolCalls)) agent.lines.push(line);
 				agent.lastEntry = all.at(-1)?.id ?? agent.lastEntry;
+				agent.awaitingWorkStart = false;
 			}
 			agent.workKey = summary.workKey;
-			if (agent.active !== summary.active || (newWorkPeriod && summary.active)) {
+			if (agent.active !== summary.active || (newWorkPeriod && summary.active) || workBoundaryArrived) {
 				agent.active = summary.active;
 				this.#emit({ type: "state", name: agent.name, conversationId: agent.id, active: agent.active, lines: [...agent.lines] });
 			}

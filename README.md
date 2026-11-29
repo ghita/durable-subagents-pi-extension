@@ -107,8 +107,8 @@ Pi's agent tool supports `spawn`, `send`, `list`, `status`, `stop`, `stop-all`, 
 /agents stop --all
 /agents stats
 /agents footer alwaysOn|activity
-/agents panes
-/agents panes <K>
+/agents herdr panes
+/agents herdr panes <K>
 ```
 
 Names containing spaces can be quoted. If a spawn name matches a preset ID, that preset is used by default; `--preset` can select a different preset while retaining the chosen instance name. A missing preset is an unconfigured, all-tools agent. Name collisions—including with idle agents—receive a numeric suffix. Agents remain registered after completing or stopping work, and later `send` operations reuse their conversation. A send to busy work is steered into the existing agent. `stop --all` affects managed work only, never the main Pi agent.
@@ -172,9 +172,9 @@ The display refreshes about once a second while agents are running. Context usag
 
 ### Herdr live agent panes
 
-In Herdr-managed terminals, the extension can display agent activity in a bounded pool of panes. The default budget is three; it limits displays, not agent execution. Configure the budget with `/agents panes`. See the [Herdr live agent panes guide](docs/herdr.md) for requirements, assignment behavior, and recovery details.
+In Herdr-managed terminals, the extension can display agent activity in a bounded pool of panes. The default budget is three; it limits displays, not agent execution. Configure the budget with `/agents herdr panes`. See the [Herdr live agent panes guide](docs/herdr.md) for requirements, assignment behavior, and recovery details.
 
-When Pi runs in an HC-managed terminal, active agents are also shown in dedicated child renderer terminals. This observer uses local IPC, does not create workspace panes, and closes each renderer when its agent becomes idle. Existing owned renderers are reused after extension reload; they end with the parent Pi terminal.
+When Pi runs in an HC-managed terminal, active agents are also shown in dedicated child renderer terminals. This observer uses local IPC and does not create workspace panes. It keeps up to three idle renderers as recent display history, evicting the longest-idle renderer when needed; active renderers are not capped. Idle times survive extension reload through HC labels, and reactivated agents reuse their renderer with a clean replay. Active renderers are pinged about once per second and recreated after two failures only after ownership is verified. Renderers are named `dsa-<sanitized-agent-name>-<hash>` and end with the parent Pi terminal.
 
 ### Opt-in OpenTelemetry
 

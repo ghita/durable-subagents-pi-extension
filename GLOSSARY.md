@@ -64,6 +64,9 @@ A destination that presents activity from managed agents without participating i
 An HC-managed terminal used to present managed-agent activity rather than execute the managed agent's work.
 _Avoid_: Sub-agent terminal
 
+**Retained renderer terminal**:
+A renderer terminal associated with a registered but idle managed agent and kept as part of its recent display history. Its presence does not mean the agent is display-eligible.
+
 ## Agent diagnostics
 
 **Managed-agent telemetry**:
