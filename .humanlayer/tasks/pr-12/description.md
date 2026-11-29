@@ -6,7 +6,7 @@ Issues #10 and #11 need observer-independent activity delivery and bounded HC re
 ## Special things to note
 - `/agents panes [K]` is intentionally removed; the Herdr budget command is `/agents herdr panes [K]`.
 - Existing hash-named HC renderers and adjacent legacy SQLite sidecars are recognized and reused; new renderers use readable names and new databases use the grouped location.
-- Idle renderers have no age-based expiry: retain at most three, evicting the longest-idle first; active renderer count is uncapped.
+- Idle renderers have no age-based expiry: retain at most three, evicting the longest-idle first; active renderer count is uncapped. Sessions without display observers skip periodic feed polling.
 
 ## Change outline
 
