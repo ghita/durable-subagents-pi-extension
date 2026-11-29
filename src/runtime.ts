@@ -221,11 +221,13 @@ async function initializeManagedSessionRuntime(
 	);
 	if (observation === undefined) throw new Error("Unable to observe the managed-agent registry document.");
 
-	const displayTimer = setInterval(() => {
-		void activityFeed.refresh();
-		refreshDisplay();
-	}, 1_000);
-	displayTimer.unref();
+	const displayTimer = herdrMonitor === undefined && hcObserver === undefined
+		? undefined
+		: setInterval(() => {
+			void activityFeed.refresh();
+			refreshDisplay();
+		}, 1_000);
+	displayTimer?.unref();
 	harness.resume();
 	drainReports();
 
@@ -241,7 +243,7 @@ async function initializeManagedSessionRuntime(
 		async close() {
 			if (isClosed) return;
 			isClosed = true;
-			clearInterval(displayTimer);
+			if (displayTimer !== undefined) clearInterval(displayTimer);
 			observation.detach();
 			herdrFeedSubscription?.unsubscribe();
 			await refreshInFlight;
