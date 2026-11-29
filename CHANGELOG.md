@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.0] - 2026-12-01
+
+- Add managed-agent activity observers for Terminal Herdr workspace panes and herdr.app child renderer terminals.
+- Gate activity until work starts and poll only while display observers are active.
+
 ## [0.3.0] - 2026-11-28
 
 - Discover and validate recursive agent preset definitions.

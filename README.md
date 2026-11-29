@@ -31,7 +31,9 @@ flowchart LR
     Service -->|spawn or send task| Child[Named durable sub-agents]
     Child -->|completed report| Service
     Service -->|steering message| Main
-    Child -. optional activity view .-> Herdr[Herdr pane]
+    Child -. activity panes .-> TerminalHerdr[Terminal Herdr observer opens workspace panes]
+    Main -. child renderer terminals .-> HerdrApp[herdr.app observer opens child terminals under coding agent]
+    Child -. activity updates .-> HerdrApp
 ```
 
 The main-agent/sub-agent communication design was inspired by [Pi's background subagent example](https://github.com/earendil-works/pi/blob/main/packages/durable/test/examples/22-subagent-background.ts).
