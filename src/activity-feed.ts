@@ -148,9 +148,11 @@ export class ManagedAgentActivityFeed {
 		if (lastEntry !== undefined && view.before !== undefined && view.before > lastEntry) {
 			fresh = (await this.#readEntries(agent, lastEntry)).filter((entry) => entry.id > lastEntry);
 		}
-		for (const line of projectEntries(fresh, agent.toolCalls)) {
-			agent.lines.push(line);
-			this.#emit({ type: "activity", name: agent.name, conversationId: agent.id, line });
+		if (!agent.awaitingWorkStart) {
+			for (const line of projectEntries(fresh, agent.toolCalls)) {
+				agent.lines.push(line);
+				this.#emit({ type: "activity", name: agent.name, conversationId: agent.id, line });
+			}
 		}
 		const last = fresh.at(-1)?.id ?? view.entries.at(-1)?.id ?? view.before;
 		if (last !== undefined) agent.lastEntry = last;

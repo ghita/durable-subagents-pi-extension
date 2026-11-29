@@ -53,6 +53,7 @@ describe("managed-agent activity feed", () => {
 		entries = [user(1, "old prompt"), assistant(2, "old response"), user(3, "new prompt"), assistant(4, "new response")];
 		(view as any).entries = entries;
 		await onWatch?.({ kind: "value", value: view });
+		expect(events.some((event) => event.type === "activity")).toBe(false);
 		summary.workStart = 3 as EntryId;
 		await feed.refresh();
 		const currentState = await boundaryState;
