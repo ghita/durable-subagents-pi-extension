@@ -72,6 +72,8 @@ export class ActivityEventState {
 			this.#agents.set(event.name, next);
 			return true;
 		}
+		if (knownId !== undefined && knownId !== event.conversationId
+			&& this.#removedConversationIds.get(event.name) !== knownId) return false;
 		this.#removedConversationIds.delete(event.name);
 		const previous = this.#agents.get(event.name);
 		const unchangedLines = previous !== undefined && previous.conversationId === event.conversationId
@@ -255,9 +257,15 @@ export class ManagedAgentActivityFeed {
 		}
 		for (const summary of summaries) {
 			let agent = this.#agents.get(summary.name);
+			let attached = false;
 			if (agent === undefined || agent.id !== summary.conversationId) {
-				if (agent !== undefined) await agent.watch.stop();
+				if (agent !== undefined) {
+					await agent.watch.stop();
+					this.#agents.delete(summary.name);
+					this.#emit({ type: "removed", name: summary.name, conversationId: agent.id });
+				}
 				agent = await this.#attach(summary.name, summary.conversationId);
+				attached = true;
 			}
 			if (!agent.hydrated) {
 				const all = await this.#readEntries(agent);
@@ -291,7 +299,7 @@ export class ManagedAgentActivityFeed {
 				agent.awaitingWorkStart = false;
 			}
 			agent.workKey = summary.workKey;
-			if (agent.active !== summary.active || (newWorkPeriod && summary.active) || workBoundaryArrived) {
+			if (attached || agent.active !== summary.active || (newWorkPeriod && summary.active) || workBoundaryArrived) {
 				agent.active = summary.active;
 				this.#emit({ type: "state", name: agent.name, conversationId: agent.id, active: agent.active, lines: [...agent.lines] });
 			}

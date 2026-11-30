@@ -32,11 +32,13 @@ describe("shared activity event transitions", () => {
 		state.apply({ type: "snapshot", sequence: 5, agents: [
 			{ name: "worker", conversationId: id, active: true, sequence: 5, lines: ["current"] },
 		] });
-		state.apply({ type: "state", sequence: 6, name: "worker", conversationId: replacement, active: true, lines: ["new conversation"] });
+		state.apply({ type: "removed", sequence: 6, name: "worker", conversationId: id });
+		state.apply({ type: "state", sequence: 7, name: "worker", conversationId: replacement, active: true, lines: ["new conversation"] });
 		const current = state.get("worker");
 		expect(current).toMatchObject({ conversationId: replacement, lines: ["new conversation"] });
-		expect(state.apply({ type: "activity", sequence: 7, name: "worker", conversationId: id, line: "late old line" })).toBe(false);
-		expect(state.apply({ type: "removed", sequence: 8, name: "worker", conversationId: id })).toBe(false);
+		expect(state.apply({ type: "state", sequence: 8, name: "worker", conversationId: id, active: false, lines: ["late old state"] })).toBe(false);
+		expect(state.apply({ type: "activity", sequence: 9, name: "worker", conversationId: id, line: "late old line" })).toBe(false);
+		expect(state.apply({ type: "removed", sequence: 10, name: "worker", conversationId: id })).toBe(false);
 		expect(state.apply({ type: "activity", sequence: 6, name: "worker", conversationId: replacement, line: "stale sequence" })).toBe(false);
 		expect(state.get("worker")?.lines).toEqual(["new conversation"]);
 	});

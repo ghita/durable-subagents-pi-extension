@@ -37,6 +37,30 @@ describe("managed-agent activity feed", () => {
 		await feed.close();
 	});
 
+	it("emits removal before state when a managed name adopts a new conversation identity", async () => {
+		const makeConversation = () => {
+			const view = { entries: [], before: undefined, docs: {} } as unknown as ConversationView;
+			const watch = { value: view, start: () => undefined, stop: vi.fn(async () => undefined) };
+			return {
+				watch: vi.fn(async () => watch),
+				entries: vi.fn(async () => ({ items: [], next: undefined })),
+			};
+		};
+		const conversations = new Map([[7, makeConversation()], [8, makeConversation()]]);
+		const summary: any = { name: "worker", conversationId: 7, active: true };
+		const service = { activityAgents: vi.fn(async () => [summary]) } as any;
+		const feed = new ManagedAgentActivityFeed({ conversation: vi.fn(async (id: number) => conversations.get(id)) } as any, service);
+		await feed.start();
+		const events: ActivityEvent[] = [];
+		feed.subscribe((event) => { events.push(event); });
+		summary.conversationId = 8;
+		await feed.refresh();
+		expect(events.map((event) => event.type)).toEqual(["removed", "state"]);
+		expect(events[0]).toMatchObject({ type: "removed", conversationId: 7 });
+		expect(events[1]).toMatchObject({ type: "state", conversationId: 8, active: true });
+		await feed.close();
+	});
+
 	it("holds the previous idle projection until a new work boundary is known, then snapshots only the new period", async () => {
 		let entries = [user(1, "old prompt"), assistant(2, "old response")];
 		const view = { entries, before: undefined } as unknown as ConversationView;
