@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ConversationId, ConversationView, ConversationWatch, EntryId } from "@earendil-works/pi-durable";
 import { HerdrAgentMonitor, HerdrPaneMissingError, HerdrPaneCreationRejectedError, type HerdrApi } from "../src/herdr-monitor.ts";
+import { type ActivityEvent } from "../src/activity-feed.ts";
 import type { HerdrTarget } from "../src/agent-service.ts";
 
 function user(id: number, text: string) { return { kind: "pi.user", id, model: [{ role: "user", content: text }] }; }
@@ -16,7 +17,9 @@ function setup(limit = 3) {
 	const panes = new Map<string, HerdrTarget>();
 	const views = new Map<string, ConversationView>();
 	const history = new Map<string, ConversationView["entries"]>();
-	const listeners = new Map<string, (call: any) => Promise<void>>();
+	const feedSeen = new Map<string, { conversationId: ConversationId; active: boolean; workKey?: string; workStart?: EntryId; view: ConversationView; lines: string[] }>();
+	let eventSequence = 0;
+	let initialSnapshotSent = false;
 	const stops: ReturnType<typeof vi.fn>[] = [];
 	const output = new Map<string, string>();
 	const state = { creationPending: false };
@@ -56,14 +59,17 @@ function setup(limit = 3) {
 		appendText: vi.fn(async (id, text) => { output.set(id, (output.get(id) ?? "") + text + "\n"); }),
 		resetText: vi.fn(async (id) => { output.set(id, ""); }),
 	};
-	const makeMonitor = () => new HerdrAgentMonitor({
+	const makeMonitor = () => {
+		feedSeen.clear(); eventSequence = 0; initialSnapshotSent = false;
+		const instance = new HerdrAgentMonitor({
 		api, currentPane: { tabId: "w1:t1", paneId: "w1:p1" }, paneLimit: limit,
 		cwd: "C:/project", service: service as never, onError: vi.fn(),
+		activityView: (_name, id) => views.get(String(id)),
 		harness: { conversation: async (id: string) => ({
 			agent: async () => ({ model: { provider: "test", modelId: "model" }, thinkingLevel: "high" }),
 			watch: async () => {
 				const stop = vi.fn(async () => ({ kind: "stopped" })); stops.push(stop);
-				return { value: views.get(id), start: (fn: any) => listeners.set(id, fn), stop } as unknown as ConversationWatch;
+				return { value: views.get(id), start: () => undefined, stop } as unknown as ConversationWatch;
 			},
 			entries: async (query: { minEntryId: number; maxEntryId: number }, size: number, cursor?: string) => {
 				const all = (history.get(id) ?? []).filter((entry) => entry.id >= query.minEntryId && entry.id <= query.maxEntryId);
@@ -71,7 +77,73 @@ function setup(limit = 3) {
 				return { items: all.slice(offset, offset + size), next: offset + size < all.length ? String(offset + size) : undefined };
 			},
 		}) } as never,
-	});
+		});
+		const rawRefresh = instance.refresh.bind(instance);
+		instance.refresh = async () => { await syncActivity(instance); return rawRefresh(); };
+		return instance;
+	};
+	async function syncActivity(targetMonitor: HerdrAgentMonitor): Promise<void> {
+		const summaries = [...records.values()];
+		const lineSet = (name: string, start?: number) => {
+			const record = records.get(name);
+			if (start === undefined && record?.workKey !== undefined) return [];
+			const allEntries = history.get(name) ?? views.get(name)?.entries ?? [];
+			const calls = new Map<string, { name: string; arguments: unknown }>();
+			for (const entry of allEntries) {
+				if (entry.kind !== "pi.assistant") continue;
+				const content = entry.model?.[0]?.content;
+				if (Array.isArray(content)) for (const part of content) if (part.type === "toolCall") calls.set(part.id, part);
+			}
+			const entries = allEntries.filter((entry) => start === undefined || entry.id >= start);
+			return entries.flatMap((entry) => {
+				if (entry.kind === "pi.user") {
+					const content = entry.model?.[0]?.content;
+					const text = typeof content === "string" ? content : Array.isArray(content) ? content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("") : "";
+					return text.trim() ? [`[user input]\n${text}`] : [];
+				}
+				if (entry.kind === "pi.assistant") {
+					const content = entry.model?.[0]?.content;
+					const text = Array.isArray(content) ? content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("") : "";
+					return text.trim() ? [`[assistant]\n${text}`] : [];
+				}
+				if (entry.kind === "pi.tool-result") {
+					const result = entry.model?.[0];
+					if (result?.role !== "toolResult") return [];
+					const call = calls.get(result.toolCallId);
+					return [`[tool] ${call?.name ?? result.toolName} ${JSON.stringify(call?.arguments ?? {})} — ${result.isError ? "failed" : "finished"}`];
+				}
+				return [];
+			});
+		};
+		if (!initialSnapshotSent) {
+			initialSnapshotSent = true;
+			const event: ActivityEvent = { type: "snapshot", sequence: ++eventSequence, agents: summaries.map((record) => ({
+				name: record.name, conversationId: record.conversationId, active: record.active,
+				sequence: eventSequence, lines: lineSet(record.name, record.workStart),
+			})) };
+			for (const record of summaries) feedSeen.set(record.name, { ...record, view: views.get(record.name)!, lines: lineSet(record.name, record.workStart) });
+			await targetMonitor.applyActivity(event);
+			return;
+		}
+		for (const record of summaries) {
+			const viewNow = views.get(record.name)!;
+			const previous = feedSeen.get(record.name);
+			if (previous?.conversationId === record.conversationId && previous.active === record.active && previous.workKey === record.workKey && previous.workStart === record.workStart && previous.view === viewNow) continue;
+			const lines = lineSet(record.name, record.workStart);
+			const sameWork = previous?.conversationId === record.conversationId && previous.active === record.active && previous.workKey === record.workKey && previous.workStart === record.workStart;
+			if (sameWork && previous !== undefined && lines.length >= previous.lines.length && previous.lines.every((line, index) => line === lines[index])) {
+				for (const line of lines.slice(previous.lines.length)) {
+					eventSequence++;
+					await targetMonitor.applyActivity({ type: "activity", sequence: eventSequence, name: record.name, conversationId: record.conversationId, line });
+				}
+			} else {
+				eventSequence++;
+				await targetMonitor.applyActivity({ type: "state", sequence: eventSequence, name: record.name, conversationId: record.conversationId,
+					active: record.active, lines });
+			}
+			feedSeen.set(record.name, { ...record, view: viewNow, lines });
+		}
+	}
 	const monitor = makeMonitor();
 	function add(name: string, active = true, entries: unknown[] = [user(1, `${name} request`), assistant(2, `${name} result`)]) {
 		records.set(name, { name, conversationId: name as unknown as ConversationId, active, workStart: 1 as EntryId, workKey: `${name}-1` });
@@ -80,7 +152,6 @@ function setup(limit = 3) {
 	async function update(name: string, entries: unknown[], before?: number) {
 		views.set(name, view(entries, before));
 		if (before === undefined) history.set(name, entries as never);
-		await listeners.get(name)?.({ kind: "value", value: views.get(name) });
 		await monitor.refresh();
 	}
 	function shown() { return [...targets.keys()].sort(); }
@@ -94,12 +165,12 @@ describe("bounded Herdr display slots", () => {
 		await Promise.all([...f.records.values()].map((agent) => f.monitor.trackAgent(agent.name, agent.conversationId)));
 		expect(f.panes.size).toBe(3);
 		expect(f.api.createPane).toHaveBeenCalledTimes(3);
-		expect(f.stops).toHaveLength(20);
+		expect(f.stops).toHaveLength(0);
 		expect(f.shown()).toEqual(["agent-0", "agent-1", "agent-2"]);
 		expect(f.api.createPane).toHaveBeenNthCalledWith(1, "C:/project", "agent-0", "w1:p1", "right");
 		expect(f.api.createPane).toHaveBeenNthCalledWith(2, "C:/project", "agent-1", "w1:p2", "down");
 		await f.monitor.close();
-		expect(f.stops.every((stop) => stop.mock.calls.length === 1)).toBe(true);
+		expect(f.stops).toHaveLength(0);
 	});
 
 	it("retains active slots, skips finished overflow, and replaces idle output with FIFO current-work replay", async () => {
@@ -371,7 +442,7 @@ describe("bounded Herdr display slots", () => {
 		const pane = { tabId: "w1:t1", paneId: "stored-a" }; f.targets.set("a", pane); f.panes.set(pane.paneId, pane);
 		vi.mocked(f.service.herdrTarget).mockRejectedValueOnce(new Error("association read failed"));
 		await f.monitor.refresh();
-		expect(f.api.createPane).not.toHaveBeenCalled(); expect(f.stops).toHaveLength(1);
+		expect(f.api.createPane).not.toHaveBeenCalled(); expect(f.stops).toHaveLength(0);
 		await f.monitor.refresh();
 		expect(f.panes.size).toBe(2); expect(f.api.createPane).toHaveBeenCalledTimes(1);
 		await f.monitor.close();

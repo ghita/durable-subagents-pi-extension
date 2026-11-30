@@ -33,6 +33,8 @@ it("real Durable work yields its display while its completed report is still pen
 	let monitor: HerdrAgentMonitor | undefined;
 	let feed: ManagedAgentActivityFeed | undefined;
 	let detach: (() => void) | undefined;
+	let unsubscribeHerdr: (() => void) | undefined;
+	let herdrFeedTail: Promise<void> = Promise.resolve();
 	try {
 		const model = faux.getModel();
 		const parentModel = { provider: model.provider, modelId: model.id };
@@ -73,10 +75,17 @@ it("real Durable work yields its display while its completed report is still pen
 			activityView: (name, conversationId) => feed!.currentView(name, conversationId),
 			currentPane: { tabId: "w1:t1", paneId: "w1:p1" },
 		});
+		const herdrSubscription = feed.subscribe((event) => {
+			herdrFeedTail = herdrFeedTail.then(() => monitor!.applyActivity(event));
+			return herdrFeedTail;
+		});
+		unsubscribeHerdr = herdrSubscription.unsubscribe;
+		await monitor.applyActivity(herdrSubscription.snapshot);
 		// Hold execution until the first active agent is allocated a pane.
 		const first = await service.spawn("first", undefined, "Finish this short task.");
 		await feed.refresh();
 		await activeSeen;
+		await herdrFeedTail;
 		expect(fastEvents).toContain("state");
 		releaseSlow();
 		await monitor.trackAgent(first.name, first.conversationId);
@@ -84,6 +93,7 @@ it("real Durable work yields its display while its completed report is still pen
 		harness.resume();
 		await harness.waitForTask(first.reporterTaskId, BACKGROUND_CONTEXT);
 		await feed.refresh();
+		await herdrFeedTail;
 		const reconnected = feed.subscribe(() => undefined).snapshot;
 		expect(reconnected.type).toBe("snapshot");
 		if (reconnected.type === "snapshot") {
@@ -93,6 +103,8 @@ it("real Durable work yields its display while its completed report is still pen
 		}
 		expect((await service.pendingReports()).map((report) => report.agentName)).toContain("first");
 		const second = await service.spawn("second", undefined, "Keep working on the next task.");
+		await feed.refresh();
+		await herdrFeedTail;
 		await monitor.trackAgent(second.name, second.conversationId);
 		expect(api.createPane).toHaveBeenCalledOnce();
 		expect(api.resetText).toHaveBeenCalledWith(target.paneId);
@@ -108,6 +120,7 @@ it("real Durable work yields its display while its completed report is still pen
 		await monitor.setPaneLimit(0);
 	} finally {
 		detach?.();
+		unsubscribeHerdr?.();
 		await feed?.close();
 		await monitor?.close();
 		await harness.close(BACKGROUND_CONTEXT);

@@ -38,8 +38,8 @@ These details must preserve the agreed behavior above; they are not additional u
 
 ## Implementation notes
 
-- A single serialized scheduler allocates, reconciles, reassigns, and publishes bounded display slots. Durable watches trigger coalesced refreshes; a one-second runtime poll catches activity changes and manually closed panes.
-- Durable submission state distinguishes executing/queued instructions from report-only work. Persisted work-period identities and input-entry boundaries preserve FIFO acceptance order and replay all current work, including steers and content outside the watch's rolling window.
+- A single serialized scheduler allocates, reconciles, reassigns, and publishes bounded display slots. It consumes the shared ordered activity feed for current activity state and projection; a one-second runtime poll catches manually closed panes and scheduling metadata changes.
+- Durable submission state distinguishes executing/queued instructions from report-only work. `AgentService` supplies work-period identities, input-entry boundaries, and acceptance order for pane scheduling; the activity feed supplies the replayable current-work lines, including steered inputs and entries outside a watch window.
 - An observed new work-period identity releases the prior period's display priority even if polling missed the brief idle interval.
 - Pane handoff resets both screen and scrollback; restoration of an unconfirmed occupant resets/replays too. Already-running legacy append-only renderers can clear through a trusted append operation without launching a second renderer.
 - A durable creation reservation is written before a split and cleared atomically with the returned pane association. An unresolved split pauses further creation across reloads until explicitly resolved after inspection; restart does not implicitly discard uncertainty. A confirmed inability to start the CLI can safely release the reservation. Association-persistence failures retain the physical slot and retry its known target.

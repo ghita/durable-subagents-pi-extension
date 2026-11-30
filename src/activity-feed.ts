@@ -19,6 +19,72 @@ export type ActivityEvent =
 
 export type ActivityObserver = (event: ActivityEvent) => void | Promise<void>;
 
+export interface ActivityState extends AgentActivity {
+	/** Sequence of the snapshot/state event that most recently replaced `lines`. */
+	resetSequence: number;
+}
+
+/** Shared event transition logic used by each independent activity observer. */
+export class ActivityEventState {
+	readonly #agents = new Map<string, ActivityState>();
+	readonly #conversationIds = new Map<string, ConversationId>();
+	readonly #removedConversationIds = new Map<string, ConversationId>();
+	#sequence = -1;
+
+	get(name: string, conversationId?: ConversationId): ActivityState | undefined {
+		const agent = this.#agents.get(name);
+		return agent !== undefined && (conversationId === undefined || agent.conversationId === conversationId)
+			? structuredClone(agent)
+			: undefined;
+	}
+
+	values(): ActivityState[] { return [...this.#agents.values()].map((agent) => structuredClone(agent)); }
+
+	apply(event: ActivityEvent): boolean {
+		if (event.sequence <= this.#sequence) return false;
+		this.#sequence = event.sequence;
+		if (event.type === "snapshot") {
+			this.#agents.clear();
+			this.#conversationIds.clear();
+			this.#removedConversationIds.clear();
+			for (const agent of event.agents) {
+				this.#conversationIds.set(agent.name, agent.conversationId);
+				this.#agents.set(agent.name, { ...structuredClone(agent), resetSequence: event.sequence });
+			}
+			return true;
+		}
+		const knownId = this.#conversationIds.get(event.name);
+		if (event.type === "removed") {
+			if (knownId !== undefined && knownId !== event.conversationId) return false;
+			this.#agents.delete(event.name);
+			this.#conversationIds.set(event.name, event.conversationId);
+			this.#removedConversationIds.set(event.name, event.conversationId);
+			return true;
+		}
+		if (event.type === "activity") {
+			if (knownId !== undefined && knownId !== event.conversationId) return false;
+			if (this.#removedConversationIds.get(event.name) === event.conversationId) return false;
+			const current = this.#agents.get(event.name);
+			const next = current ?? { name: event.name, conversationId: event.conversationId, active: true, sequence: event.sequence, lines: [], resetSequence: event.sequence };
+			next.sequence = event.sequence;
+			next.lines.push(event.line);
+			this.#conversationIds.set(event.name, event.conversationId);
+			this.#agents.set(event.name, next);
+			return true;
+		}
+		this.#removedConversationIds.delete(event.name);
+		const previous = this.#agents.get(event.name);
+		const unchangedLines = previous !== undefined && previous.conversationId === event.conversationId
+			&& previous.lines.length === event.lines.length && previous.lines.every((line, index) => line === event.lines[index]);
+		this.#conversationIds.set(event.name, event.conversationId);
+		this.#agents.set(event.name, {
+			name: event.name, conversationId: event.conversationId, active: event.active,
+			sequence: event.sequence, lines: [...event.lines], resetSequence: unchangedLines ? previous.resetSequence : event.sequence,
+		});
+		return true;
+	}
+}
+
 function safeText(value: string): string {
 	return value.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "");
 }

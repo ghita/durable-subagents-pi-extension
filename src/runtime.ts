@@ -158,18 +158,22 @@ async function initializeManagedSessionRuntime(
 			paneLimit,
 			onError: reportDisplayError,
 		});
-	if (herdrMonitor !== undefined) {
+	// Herdr pane reconciliation and HC renderer terminals are independent observers
+	// of the same feed; Herdr applies the same ordered state transitions as HC.
+	const herdrFeedSubscription = herdrMonitor === undefined ? undefined : activityFeed.subscribe(async (event) => {
 		try {
+			await herdrMonitor.applyActivity(event);
+			await herdrMonitor.refresh();
+		} catch (error) { reportDisplayError(error); }
+	});
+	if (herdrMonitor !== undefined && herdrFeedSubscription !== undefined) {
+		try {
+			await herdrMonitor.applyActivity(herdrFeedSubscription.snapshot);
 			await herdrMonitor.attachPersistedAgents();
 		} catch (error) {
 			reportDisplayError(error);
 		}
 	}
-	// Herdr pane reconciliation and HC renderer terminals are independent observers
-	// of the same feed; callbacks only schedule/coalesce optional display work.
-	const herdrFeedSubscription = herdrMonitor === undefined ? undefined : activityFeed.subscribe(() => {
-		void herdrMonitor.refresh().catch(reportDisplayError);
-	});
 	let drainTail: Promise<void> = Promise.resolve();
 	let isClosed = false;
 	let refreshInFlight: Promise<void> | undefined;

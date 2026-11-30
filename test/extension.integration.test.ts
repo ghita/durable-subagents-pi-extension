@@ -13,6 +13,7 @@ import durableSubagents from "../src/index.ts";
 const display = vi.hoisted(() => ({
 	options: undefined as any,
 	refresh: vi.fn(async (): Promise<void> => undefined),
+	activity: vi.fn(async () => undefined),
 	attach: vi.fn(async () => undefined),
 	track: vi.fn(async () => undefined),
 	close: vi.fn(async () => undefined),
@@ -22,6 +23,7 @@ vi.mock("../src/herdr-monitor.ts", () => ({
 	herdrApiFromEnvironment: () => ({ api: {}, currentPane: "main" }),
 	HerdrAgentMonitor: class {
 		constructor(options: any) { display.options = options; }
+		applyActivity = display.activity;
 		attachPersistedAgents = display.attach;
 		trackAgent = display.track;
 		refresh = display.refresh;
@@ -173,6 +175,7 @@ describe("Pi extension integration", () => {
 		)) as AgentToolResult;
 		expect(existsSync(databasePath)).toBe(true);
 		expect(display.options.paneLimit).toBe(3);
+		expect(display.activity).toHaveBeenCalledOnce();
 		expect(display.attach).toHaveBeenCalledOnce();
 		// Display errors are visible but rate-limited independently of durable work.
 		contextState.hasUI = true;

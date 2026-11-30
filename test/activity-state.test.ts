@@ -1,0 +1,43 @@
+import { describe, expect, it } from "vitest";
+import { ActivityEventState, type AgentActivity } from "../src/activity-feed.ts";
+
+const id = "conversation-1" as unknown as AgentActivity["conversationId"];
+
+describe("shared activity event transitions", () => {
+	it("replaces state from snapshots, appends activity, replaces lines on state, and removes agents", () => {
+		const state = new ActivityEventState();
+		state.apply({ type: "snapshot", sequence: 10, agents: [
+			{ name: "worker", conversationId: id, active: true, sequence: 10, lines: ["from snapshot"] },
+		] });
+		expect(state.values()).toMatchObject([{ name: "worker", active: true, lines: ["from snapshot"], resetSequence: 10 }]);
+
+		state.apply({ type: "activity", sequence: 11, name: "worker", conversationId: id, line: "live line" });
+		expect(state.get("worker")?.lines).toEqual(["from snapshot", "live line"]);
+		expect(state.get("worker")?.resetSequence).toBe(10);
+
+		state.apply({ type: "state", sequence: 12, name: "worker", conversationId: id, active: false, lines: ["replacement state"] });
+		expect(state.get("worker")).toMatchObject({ active: false, sequence: 12, lines: ["replacement state"], resetSequence: 12 });
+
+		state.apply({ type: "removed", sequence: 13, name: "worker", conversationId: id });
+		expect(state.get("worker")).toBeUndefined();
+		expect(state.apply({ type: "activity", sequence: 14, name: "worker", conversationId: id, line: "stale after removal" })).toBe(false);
+
+		state.apply({ type: "snapshot", sequence: 15, agents: [] });
+		expect(state.values()).toEqual([]);
+	});
+
+	it("ignores stale sequences and events from a replaced conversation identity", () => {
+		const state = new ActivityEventState();
+		const replacement = "conversation-2" as unknown as AgentActivity["conversationId"];
+		state.apply({ type: "snapshot", sequence: 5, agents: [
+			{ name: "worker", conversationId: id, active: true, sequence: 5, lines: ["current"] },
+		] });
+		state.apply({ type: "state", sequence: 6, name: "worker", conversationId: replacement, active: true, lines: ["new conversation"] });
+		const current = state.get("worker");
+		expect(current).toMatchObject({ conversationId: replacement, lines: ["new conversation"] });
+		expect(state.apply({ type: "activity", sequence: 7, name: "worker", conversationId: id, line: "late old line" })).toBe(false);
+		expect(state.apply({ type: "removed", sequence: 8, name: "worker", conversationId: id })).toBe(false);
+		expect(state.apply({ type: "activity", sequence: 6, name: "worker", conversationId: replacement, line: "stale sequence" })).toBe(false);
+		expect(state.get("worker")?.lines).toEqual(["new conversation"]);
+	});
+});
