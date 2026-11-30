@@ -160,11 +160,9 @@ async function initializeManagedSessionRuntime(
 		});
 	// Herdr pane reconciliation and HC renderer terminals are independent observers
 	// of the same feed; Herdr applies the same ordered state transitions as HC.
-	const herdrFeedSubscription = herdrMonitor === undefined ? undefined : activityFeed.subscribe(async (event) => {
-		try {
-			await herdrMonitor.applyActivity(event);
-			await herdrMonitor.refresh();
-		} catch (error) { reportDisplayError(error); }
+	const herdrFeedSubscription = herdrMonitor === undefined ? undefined : activityFeed.subscribe((event) => {
+		herdrMonitor.applyActivity(event);
+		void herdrMonitor.refresh().catch(reportDisplayError);
 	});
 	if (herdrMonitor !== undefined && herdrFeedSubscription !== undefined) {
 		try {

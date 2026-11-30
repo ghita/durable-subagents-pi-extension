@@ -163,6 +163,26 @@ export class ManagedAgentActivityFeed {
 		| { type: "removed"; name: string; conversationId: ConversationId }): void {
 		const ordered = { ...event, sequence: ++this.#sequence } as ActivityEvent;
 		for (const subscriber of this.#subscribers) {
+			// Run synchronous observers inline so large, fast event bursts do not fill
+			// a microtask queue before the observer can apply them. Async consumers keep
+			// their own bounded, ordered queue and are detached if they fall behind.
+			if (subscriber.queued === 0) {
+				try {
+					const result = subscriber.callback(structuredClone(ordered));
+					if (result === undefined) continue;
+					subscriber.queued++;
+					subscriber.tail = Promise.resolve(result).catch(() => {
+						// A failed observer is detached; its failure must never affect agent work.
+						subscriber.closed = true;
+						this.#subscribers.delete(subscriber);
+					}).finally(() => { subscriber.queued--; });
+					continue;
+				} catch {
+					subscriber.closed = true;
+					this.#subscribers.delete(subscriber);
+					continue;
+				}
+			}
 			// Bound each independent queue. A permanently slow consumer is detached rather
 			// than blocking work, peers, or consuming unbounded memory.
 			if (subscriber.queued >= 256) {
@@ -174,7 +194,6 @@ export class ManagedAgentActivityFeed {
 			subscriber.tail = subscriber.tail.then(async () => {
 				if (!subscriber.closed) await subscriber.callback(structuredClone(ordered));
 			}).catch(() => {
-				// A failed observer is detached; its failure must never affect agent work.
 				subscriber.closed = true;
 				this.#subscribers.delete(subscriber);
 			}).finally(() => { subscriber.queued--; });

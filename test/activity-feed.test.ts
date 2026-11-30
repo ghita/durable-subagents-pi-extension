@@ -10,6 +10,33 @@ function assistant(id: number, text: string) {
 }
 
 describe("managed-agent activity feed", () => {
+	it("delivers large event bursts to synchronous observers without detaching them", async () => {
+		let entries = [user(1, "initial")];
+		const view = { entries, before: undefined } as unknown as ConversationView;
+		let onWatch: ((call: { kind: string; value: ConversationView }) => Promise<void>) | undefined;
+		const watch = {
+			value: view,
+			start(callback: (call: { kind: string; value: ConversationView }) => Promise<void>) { onWatch = callback; },
+			stop: vi.fn(async () => undefined),
+		};
+		const conversation = {
+			watch: vi.fn(async () => watch),
+			entries: vi.fn(async () => ({ items: entries, next: undefined })),
+		};
+		const service = { activityAgents: vi.fn(async () => [{ name: "worker", conversationId: 7, active: true, workKey: "period", workStart: 1 as EntryId }]) } as any;
+		const feed = new ManagedAgentActivityFeed({ conversation: vi.fn(async () => conversation) } as any, service);
+		await feed.start();
+		const lines: string[] = [];
+		feed.subscribe((event) => { if (event.type === "activity") lines.push(event.line); });
+		entries = Array.from({ length: 401 }, (_, index) => user(index + 1, `line-${index + 1}`));
+		(view as any).entries = entries;
+		await onWatch?.({ kind: "value", value: view });
+		expect(lines).toHaveLength(400);
+		expect(lines[0]).toContain("line-2");
+		expect(lines.at(-1)).toContain("line-401");
+		await feed.close();
+	});
+
 	it("holds the previous idle projection until a new work boundary is known, then snapshots only the new period", async () => {
 		let entries = [user(1, "old prompt"), assistant(2, "old response")];
 		const view = { entries, before: undefined } as unknown as ConversationView;

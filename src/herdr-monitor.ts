@@ -493,32 +493,19 @@ export class HerdrAgentMonitor {
 		return pending;
 	}
 
-	async applyActivity(event: ActivityEvent): Promise<void> {
-		await this.#enqueue(async () => {
-			if (!this.#activityState.apply(event)) return;
-			if (event.type === "snapshot") {
-				const current = new Set(event.agents.map((agent) => `${agent.name}\0${agent.conversationId}`));
-				for (const [name, agent] of [...this.#agents]) {
-					if (!current.has(`${name}\0${agent.conversationId}`)) await this.#dropAgent(name, agent.conversationId);
-				}
-			} else if (event.type === "removed") {
-				await this.#dropAgent(event.name, event.conversationId);
-			} else if (event.type === "state") {
-				const previous = this.#agents.get(event.name);
-				if (previous !== undefined && previous.conversationId !== event.conversationId) await this.#dropAgent(event.name, previous.conversationId);
+	applyActivity(event: ActivityEvent): void {
+		if (this.#closed || !this.#activityState.apply(event)) return;
+		if (event.type === "snapshot") {
+			const current = new Set(event.agents.map((agent) => `${agent.name}\0${agent.conversationId}`));
+			for (const [name, agent] of this.#agents) {
+				if (!current.has(`${name}\0${agent.conversationId}`)) this.#agents.delete(name);
 			}
-		});
-	}
-
-	async #dropAgent(name: string, conversationId: ConversationId): Promise<void> {
-		const agent = this.#agents.get(name);
-		if (agent?.conversationId === conversationId) this.#agents.delete(name);
-		for (const slot of [...this.#slots]) {
-			if (slot.agent.name !== name || slot.agent.conversationId !== conversationId) continue;
-			try {
-				await this.#api.closePane(slot.target.paneId);
-				await this.#forgetSlot(slot);
-			} catch (error) { this.#error(error, name); }
+		} else if (event.type === "removed") {
+			const agent = this.#agents.get(event.name);
+			if (agent?.conversationId === event.conversationId) this.#agents.delete(event.name);
+		} else if (event.type === "state") {
+			const previous = this.#agents.get(event.name);
+			if (previous !== undefined && previous.conversationId !== event.conversationId) this.#agents.delete(event.name);
 		}
 	}
 
