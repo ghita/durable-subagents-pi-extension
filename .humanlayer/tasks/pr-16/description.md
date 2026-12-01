@@ -4,8 +4,8 @@
 This adds a repository-local workflow that takes an issue or direct task through implementation, independent review, verification, and preparation of an open PR while keeping the current Pi session as Feature Owner.
 
 ## Special things to note
-- The packaged `.pi/prompts/implement-ticket.md` includes the user-requested branch-slug commit prefix; its general review loop remains separate from the factory's bounded review cycle.
-- GitHub issues stay read-only, and the factory stops for user direction if a second review finds issues.
+- The packaged `.pi/prompts/implement-ticket.md` includes the user-requested branch-slug commit prefix and follows the same maximum of two review-fix rounds as the factory.
+- GitHub issues stay read-only. After two fix rounds, a final review is performed; confirmed findings there stop the workflow and require user direction.
 
 ## Change outline
 
@@ -17,11 +17,14 @@ Issue or direct task
   → protect worktree; fetch and validate latest default-branch base
   → fresh factory-implement agent
       → implementation commit
-  → separate review agent
+  → separate review agent (review 1)
       ├─ no confirmed fixes → visual-pr publication
-      └─ fixes → same implementer, one commit per fix
-          → same reviewer, second review
-              └─ findings → stop and escalate
+      └─ fixes → same implementer, fix round 1 (one commit per fix)
+          → same reviewer (review 2)
+              ├─ no confirmed fixes → visual-pr publication
+              └─ confirmed findings → same implementer, fix round 2
+                  → same reviewer (final review 3)
+                      └─ confirmed findings → stop and escalate
 ```
 
 ```text

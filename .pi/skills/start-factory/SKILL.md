@@ -54,13 +54,15 @@ Do not ask a Foreman or owner agent to implement or supervise the implementer. W
 
 Use a separate `review` agent for the first review. For an issue-based task, give it the canonical issue URL and require it to independently run `gh issue view <canonical-issue-url> --json title,body,comments,labels,state,url` before reviewing, read the complete result plus relevant linked context, and assess the implementation against the issue's acceptance criteria. It must not rely only on the Feature Owner's or implementer's summary. If the issue is inaccessible or materially differs from the assigned acceptance criteria, it must stop and report that to the Feature Owner rather than review against an incomplete or conflicting specification. For a direct task, the reviewer uses the Feature Owner-approved task specification. Then it must inspect the implementation diff against its base for correctness, regressions, security, and missing tests, and return actionable findings with evidence. The reviewer must not edit files or the GitHub issue. Wait for its report; if the reviewer is unavailable, stop and ask the user rather than claiming review occurred.
 
-Evaluate each finding against the task and code. Send only confirmed, actionable findings to the **same implementation agent** that made the change. It must fix confirmed first-review issues, run relevant checks, inspect the diff, and make a separate branch-slug-prefixed commit for each independently addressable fix. Do not commit rejected or speculative findings; record concise reasons for rejecting them.
+Evaluate each finding against the task and code. Send only confirmed, actionable findings to the **same implementation agent** that made the change. For each fix round, the implementer must run relevant checks, inspect the diff, and make a separate branch-slug-prefixed commit for each independently addressable fix. Do not commit rejected or speculative findings; record concise reasons for rejecting them.
 
-- If no confirmed fixes were made, do not request a second review.
-- If one or more fixes were made, ask the **same reviewer** to review the updated diff and those fixes.
-- If the second review finds any issues, stop. Report the findings and state that further changes need the user's direction; do not start another fix/review cycle.
+The review-fix process is bounded to **two fix rounds**:
 
-Run relevant verification again after any fixes and inspect the final status, diff, and commit list. Report checks accurately; never say an unrun check passed.
+1. If the first review produces no confirmed fixes, finish the review cycle; do not request another review.
+2. If confirmed fixes are made, ask the **same reviewer** to review the updated diff (review 2). If that review produces no confirmed fixes, finish the review cycle.
+3. If review 2 produces confirmed findings, send them to the same implementer for the second and final fix round. After those fixes, ask the same reviewer for a final review (review 3). If the final review finds confirmed issues, stop and report them for user direction; do not start a third fix round.
+
+Record concise reasons for rejected findings. If any confirmed finding cannot safely be resolved, stop and ask the user for direction; never hide unresolved issues. Run relevant verification again after fixes and inspect the final status, diff, and commit list. Report checks accurately; never say an unrun check passed.
 
 ## 6. Publish through visual-pr
 
@@ -68,4 +70,4 @@ Only after implementation, review, and verification are complete, explicitly inv
 
 ## 7. Report to the user
 
-Summarize the selected issue or direct task, implementation and review-fix commits, first/second review outcomes, checks and results, and the open PR URL if successfully published. Include declined findings and reasons where relevant, and call out all remaining blockers or limitations. Never claim an independent review or publication that did not occur.
+Summarize the selected issue or direct task, implementation and review-fix commits, all review outcomes (including the final review when performed), checks and results, and the open PR URL if successfully published. Include declined findings and reasons where relevant, and call out all remaining blockers or limitations. Never claim an independent review or publication that did not occur.

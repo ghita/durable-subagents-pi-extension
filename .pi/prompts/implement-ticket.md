@@ -30,8 +30,8 @@ Implement a GitHub issue and deliver it as an open pull request for human approv
 - Start a separate code-review agent using the durable subagent `review` preset (for example, `/agents spawn review -- Review the current issue branch diff against its base for correctness, regressions, security, and missing tests. Return only actionable findings with file/line evidence and severity.`). Wait for its completed report before proceeding. If the review agent/preset is unavailable, explain the blocker and ask whether to proceed without the requested independent review; do not imply an agent reviewed it.
 - Evaluate every finding against the ticket and code. Fix findings only when they identify a real issue; do not apply speculative suggestions or scope-expanding preferences. If you reject a finding, record a concise reason.
 - Make **a separate git commit for each confirmed code-review fix**. Keep each commit limited to one independently addressable fix, run relevant checks for it, and use a descriptive message. Never combine multiple review fixes into one commit. Do not make empty commits for rejected or invalid findings.
-- After fixes, ask the review agent to re-check the updated diff and the fixes. Address any newly confirmed issue using its own separate commit per fix, and repeat until the review has no unresolved confirmed issues. If a finding cannot safely be resolved, stop and discuss it with the user rather than hiding it.
-- Run the full relevant verification again after the final review fixes, and inspect the final branch diff and commit list. Keep the implementation commit and review-fix commits distinct.
+- Bound review fixes to **two rounds**. After confirmed fixes from the initial review, ask the same review agent to re-check the updated diff. If that second review has no confirmed findings, finish. If it has confirmed findings, fix them in a second and final fix round, with a separate commit per independently addressable fix, then ask the same reviewer for a final review. If the final review still finds confirmed issues, stop and ask the user for direction; do not start a third fix round. If the initial review has no confirmed findings, do not request another review.
+- If a finding cannot safely be resolved, stop and discuss it with the user rather than hiding it. Run the full relevant verification again after the final fixes, and inspect the final branch diff and commit list. Keep the implementation commit and review-fix commits distinct.
 
 ## 5. Publish an open pull request for approval
 
@@ -42,4 +42,4 @@ Implement a GitHub issue and deliver it as an open pull request for human approv
 
 ## 6. Report back
 
-Summarize the issue and implementation, the implementation commit and each review-fix commit, review findings fixed or declined (with reasons), verification run/results, and the open PR URL. Mention that it is awaiting human approval. Clearly call out any remaining limitations or blockers.
+Summarize the issue and implementation, the implementation commit and each review-fix commit, all review outcomes (including the final review when performed), findings fixed or declined (with reasons), verification run/results, and the open PR URL. Mention that it is awaiting human approval. Clearly call out any remaining limitations or blockers.
