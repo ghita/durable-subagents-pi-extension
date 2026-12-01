@@ -113,7 +113,7 @@ Pi's agent tool supports `spawn`, `send`, `list`, `status`, `stop`, `stop-all`, 
 /agents herdr panes <K>
 ```
 
-Names containing spaces can be quoted. If a spawn name matches a preset ID, that preset is used by default; `--preset` can select a different preset while retaining the chosen instance name. A missing preset is an unconfigured, all-tools agent. Name collisions—including with idle agents—receive a numeric suffix. Agents remain registered after completing or stopping work, and later `send` operations reuse their conversation. A send to busy work is steered into the existing agent. `stop --all` affects managed work only, never the main Pi agent.
+Names containing spaces can be quoted. If a spawn name matches a preset ID, that preset is used by default; `--preset` can select a different preset while retaining the chosen instance name. Explicitly requested preset IDs must exist and be valid; an unknown or invalid preset fails before an agent is created. Spawning without a preset remains an unconfigured, all-tools agent. Name collisions—including with idle agents—receive a numeric suffix. Agents remain registered after completing or stopping work, and later `send` operations reuse their conversation. A send to busy work is steered into the existing agent. `stop --all` affects managed work only, never the main Pi agent.
 
 ## Features in detail
 

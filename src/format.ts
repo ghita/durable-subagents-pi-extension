@@ -29,7 +29,10 @@ export function describePresetsForAgent(catalog: PresetCatalog): string {
 	const presets = [...catalog.valid.values()].sort((a, b) => a.id.localeCompare(b.id));
 	return presets.length === 0
 		? "No configured presets are currently cached."
-		: `Cached presets (ID — purpose; available tools): ${presets.map((preset) => `${preset.id} — ${preset.description}; ${preset.tools?.join(", ") ?? "all durable tools"}`).join(" | ")}.`;
+		: `Cached presets (ID — purpose; allowed tools; Code Mode): ${presets.map((preset) => {
+			const tools = preset.tools === undefined ? "all durable tools" : preset.tools.length === 0 ? "none" : preset.tools.join(", ");
+			return `${preset.id} — ${preset.description}; tools: ${tools}; Code Mode: ${preset.codemode === true ? "enabled" : "disabled"}`;
+		}).join(" | ")}.`;
 }
 
 export function formatPresets(catalog: PresetCatalog, packagedPresets: readonly PackagedAgentPreset[] = []): string {

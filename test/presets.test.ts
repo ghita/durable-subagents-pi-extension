@@ -62,12 +62,25 @@ describe("agent presets", () => {
 		expect(preset.thinking).toBeUndefined();
 	});
 
-	it("shows descriptions and effective tool availability in user and parent-agent listings", () => {
-		const preset = parseAgentPreset(validDefinition("researcher", "tools: [read, bash]\n"));
+	it("shows descriptions, allowed tools, and Code Mode status in user and parent-agent listings", () => {
+		const preset = parseAgentPreset(validDefinition("researcher", "tools: [read, bash]\ncodemode: true\n"));
 		const catalog = { entries: new Map([[preset.id, { preset }]]), valid: new Map([[preset.id, preset]]) };
 
 		expect(formatPresets(catalog)).toContain("researcher — Research a topic and return a concise report. (tools: read, bash)");
-		expect(describePresetsForAgent(catalog)).toContain("researcher — Research a topic and return a concise report.; read, bash");
+		expect(describePresetsForAgent(catalog)).toContain("researcher — Research a topic and return a concise report.; tools: read, bash; Code Mode: enabled");
+	});
+
+	it("describes default and empty tool allowlists and disabled Code Mode", () => {
+		const allTools = parseAgentPreset(validDefinition("all-tools"));
+		const noTools = parseAgentPreset(validDefinition("no-tools", "tools: []\n"));
+		const catalog = {
+			entries: new Map([[allTools.id, { preset: allTools }], [noTools.id, { preset: noTools }]]),
+			valid: new Map([[allTools.id, allTools], [noTools.id, noTools]]),
+		};
+
+		const guidance = describePresetsForAgent(catalog);
+		expect(guidance).toContain("all-tools — Research a topic and return a concise report.; tools: all durable tools; Code Mode: disabled");
+		expect(guidance).toContain("no-tools — Research a topic and return a concise report.; tools: none; Code Mode: disabled");
 	});
 
 	it("ships lowercase Scout and Review definitions with inherited models, exact tools, effort, and Code Mode", async () => {

@@ -208,6 +208,9 @@ function choosePreset(catalog: PresetCatalog, requestedName: string | undefined,
 	presetId: string | null;
 	baseName: string;
 } {
+	if (requestedPresetId !== undefined && !catalog.entries.has(requestedPresetId)) {
+		throw new Error(`Preset "${requestedPresetId}" was not found.`);
+	}
 	const selectedId = requestedPresetId ?? (requestedName !== undefined && catalog.entries.has(requestedName) ? requestedName : undefined);
 	const preset = getPresetOrFallback(catalog, selectedId);
 	const baseName = requestedName ?? selectedId;
