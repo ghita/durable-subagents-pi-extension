@@ -653,6 +653,48 @@ export class HerdrAgentMonitor {
 		return agent;
 	}
 
+	async #rebindAgent(agent: WatchedAgent, conversationId: ConversationId): Promise<void> {
+		const conversation = await this.#harness.conversation(conversationId, BACKGROUND_CONTEXT);
+		if (conversation === undefined) throw new Error(`Managed agent "${agent.name}" has no conversation.`);
+		const [configured] = await Promise.all([conversation.agent(BACKGROUND_CONTEXT)]);
+		const view = this.#activityView?.(agent.name, conversationId)
+			?? { conversation: conversation as never, entries: [], docs: {} } as ConversationView;
+		agent.conversation = conversation;
+		agent.conversationId = conversationId;
+		agent.view = view;
+		agent.activity = this.#activityState.get(agent.name);
+		if (agent.activity?.conversationId !== conversationId) agent.activity = undefined;
+		agent.identity = identityFromView(view, { model: configured.model, thinking: configured.thinkingLevel });
+		agent.active = false;
+		agent.observed = false;
+		agent.order = ++this.#clock;
+		agent.idleSince = this.#clock;
+		agent.workStart = undefined;
+		agent.workKey = undefined;
+
+		for (const slot of this.#slots) {
+			if (slot.agent !== agent) continue;
+			// The physical pane remains assigned to this agent name, but all confirmed
+			// output belongs to the old conversation and must be cleared before replay.
+			slot.reset = true;
+			slot.headerWritten = false;
+			slot.lastEntryId = undefined;
+			slot.identity = agent.identity;
+			slot.toolCalls.clear();
+			slot.lastMetadata = undefined;
+			slot.restoreCalls = false;
+			slot.awaitingReplay = true;
+			slot.yielding = false;
+			try {
+				await this.#service.setHerdrOutputVersion(agent.name, 0);
+				await this.#service.setHerdrTarget(agent.name, slot.target);
+			} catch (error) {
+				slot.needsPersistence = true;
+				this.#error(error, agent.name);
+			}
+		}
+	}
+
 	async #refresh(): Promise<void> {
 		if (!this.#creationChecked) {
 			this.#creationUncertain = await this.#service.herdrPaneCreationPending();
@@ -664,30 +706,37 @@ export class HerdrAgentMonitor {
 		// Import ALL persisted targets before any allocation so legacy excess panes
 		// are included in the budget even if their agent is idle.
 		for (const summary of summaries) {
+			const activity = this.#activityState.get(summary.name);
+			const conversationId = activity?.conversationId ?? summary.conversationId;
+			const metadataMatchesConversation = conversationId === summary.conversationId;
 			let agent = this.#agents.get(summary.name);
 			if (agent === undefined) {
-				try { agent = await this.#addAgent(summary.name, summary.conversationId); }
+				try { agent = await this.#addAgent(summary.name, conversationId); }
+				catch (error) { importFailed = true; this.#error(error, summary.name); continue; }
+			} else if (agent.conversationId !== conversationId) {
+				try { await this.#rebindAgent(agent, conversationId); }
 				catch (error) { importFailed = true; this.#error(error, summary.name); continue; }
 			}
-			const newPeriod = summary.workKey !== undefined && agent.workKey !== undefined && summary.workKey !== agent.workKey;
-			if (summary.active && agent.observed && (!agent.active || newPeriod)) {
+			const active = activity?.active ?? summary.active;
+			const workKey = metadataMatchesConversation ? summary.workKey : undefined;
+			const newPeriod = workKey !== undefined && agent.workKey !== undefined && workKey !== agent.workKey;
+			if (active && agent.observed && (!agent.active || newPeriod)) {
 				// A retained idle display has no priority over already waiting work.
 				// Work-period identity also catches idle intervals missed between polls.
 				const slot = this.#slots.find((candidate) => candidate.agent === agent);
 				if (slot !== undefined) slot.yielding = true;
 				agent.idleSince = ++this.#clock;
 			}
-			if (summary.active && (!agent.active || newPeriod)) {
-				agent.order = summary.workOrder ?? ++this.#clock;
-			} else if (!summary.active && agent.active) {
+			if (active && (!agent.active || newPeriod)) {
+				agent.order = (metadataMatchesConversation ? summary.workOrder : undefined) ?? ++this.#clock;
+			} else if (!active && agent.active) {
 				agent.idleSince = ++this.#clock;
 			}
-			const activity = this.#activityState.get(summary.name);
-			agent.activity = activity?.conversationId === summary.conversationId ? activity : undefined;
-			agent.active = agent.activity?.active ?? summary.active;
+			agent.activity = activity?.conversationId === agent.conversationId ? activity : undefined;
+			agent.active = agent.activity?.active ?? active;
 			agent.observed = true;
-			agent.workStart = summary.workStart;
-			agent.workKey = summary.workKey;
+			agent.workStart = metadataMatchesConversation ? summary.workStart : undefined;
+			agent.workKey = workKey;
 		}
 
 		// Confirm existence, never interpret a generic CLI failure as a missing pane.

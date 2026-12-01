@@ -108,6 +108,36 @@ describe("bounded Herdr display slots", () => {
 		await f.monitor.close();
 	});
 
+	it("rebinds an existing pane to a replacement conversation and ignores stale old-conversation activity", async () => {
+		const f = setup(1);
+		f.add("worker", true, [user(1, "old conversation request"), assistant(2, "old conversation response")]);
+		await f.monitor.handleActivityEvent({ type: "snapshot", sequence: 0, agents: [
+			{ name: "worker", conversationId: "worker" as unknown as ConversationId, active: true, sequence: 0, lines: ["old conversation response"] },
+		] });
+		const target = f.targets.get("worker")!;
+		const newConversationId = "worker-next" as unknown as ConversationId;
+		const newEntries = [user(1, "new conversation request"), assistant(2, "new conversation response")];
+		f.records.set("worker", { ...f.records.get("worker")!, conversationId: newConversationId, workKey: "worker-next-task" });
+		f.history.set(newConversationId as unknown as string, newEntries as never);
+		f.views.set("worker", {
+			...view(newEntries),
+			docs: { "pi.agent": { model: { provider: "replacement-provider", modelId: "replacement-model" }, thinkingLevel: "low" } },
+		} as never);
+		await f.monitor.handleActivityEvent({ type: "state", sequence: 1, name: "worker", conversationId: newConversationId, active: true, lines: ["new conversation response"] });
+		const outputAfterRebind = f.output.get(target.paneId)!;
+		expect(f.targets.get("worker")).toEqual(target);
+		expect(f.api.resetText).toHaveBeenCalledWith(target.paneId);
+		expect(outputAfterRebind).toContain("new conversation request");
+		expect(outputAfterRebind).toContain("new conversation response");
+		expect(outputAfterRebind).not.toContain("old conversation request");
+		expect(f.api.reportMetadata).toHaveBeenLastCalledWith(target.paneId, expect.objectContaining({ displayAgent: "worker", tokens: { model: "replacement-provider/replacement-model", thinking: "low" } }));
+
+		await f.monitor.handleActivityEvent({ type: "activity", sequence: 2, name: "worker", conversationId: "worker" as unknown as ConversationId, line: "stale old activity" });
+		expect(f.output.get(target.paneId)).not.toContain("stale old activity");
+		expect(f.output.get(target.paneId)).toBe(outputAfterRebind);
+		await f.monitor.close();
+	});
+
 	it("bounds concurrent allocation without excluding overflow agents from observation", async () => {
 		const f = setup();
 		for (let i = 0; i < 20; i++) f.add(`agent-${i}`);
