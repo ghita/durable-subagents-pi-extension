@@ -10,6 +10,49 @@ function assistant(id: number, text: string) {
 }
 
 describe("managed-agent activity feed", () => {
+	it("emits an inactive state event when a tracked name is rebound to a new conversation", async () => {
+		const entriesByConversation = new Map<number, unknown[]>([
+			[7, [user(1, "old task"), assistant(2, "old response")]],
+			[8, [user(1, "replacement task"), assistant(2, "replacement response")]],
+		]);
+		const harness = { conversation: vi.fn(async (id: number) => ({
+			watch: async () => ({
+				value: { entries: entriesByConversation.get(id) ?? [], before: undefined } as unknown as ConversationView,
+				start: vi.fn(), stop: vi.fn(async () => undefined),
+			}),
+			entries: async (query: { minEntryId?: EntryId }) => ({
+				items: (entriesByConversation.get(id) ?? []).filter((entry: any) => query.minEntryId === undefined || entry.id >= query.minEntryId),
+				next: undefined,
+			}),
+		})) } as any;
+		const summary: any = { name: "reused", conversationId: 7, active: true, workKey: "old-work", workStart: 1 as EntryId };
+		const service = { activityAgents: vi.fn(async () => [summary]) } as any;
+		const feed = new ManagedAgentActivityFeed(harness, service);
+		await feed.start();
+		const events: ActivityEvent[] = [];
+		let resolveReplacement!: (event: ActivityEvent) => void;
+		const replacement = new Promise<ActivityEvent>((resolve) => { resolveReplacement = resolve; });
+		const subscription = feed.subscribe((event) => {
+			events.push(event);
+			if (event.type === "state" && event.conversationId === 8) resolveReplacement(event);
+		});
+		if (subscription.snapshot.type !== "snapshot") throw new Error("Expected initial activity snapshot");
+		expect(subscription.snapshot.agents[0]).toMatchObject({ conversationId: 7, active: true });
+
+		summary.conversationId = 8;
+		summary.active = false;
+		summary.workKey = "new-work";
+		await feed.refresh();
+		const event = await replacement;
+		expect(event).toMatchObject({ type: "state", name: "reused", conversationId: 8, active: false });
+		if (event.type !== "state") throw new Error("Expected replacement state event");
+		expect(event.lines.join("\n")).toContain("replacement task");
+		expect(event.lines.join("\n")).not.toContain("old task");
+		expect(events.some((item) => item.type === "removed" && item.name === "reused")).toBe(false);
+		subscription.unsubscribe();
+		await feed.close();
+	});
+
 	it("holds the previous idle projection until a new work boundary is known, then snapshots only the new period", async () => {
 		let entries = [user(1, "old prompt"), assistant(2, "old response")];
 		const view = { entries, before: undefined } as unknown as ConversationView;

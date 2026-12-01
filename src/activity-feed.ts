@@ -170,7 +170,9 @@ export class ManagedAgentActivityFeed {
 		}
 		for (const summary of summaries) {
 			let agent = this.#agents.get(summary.name);
+			let identityChanged = false;
 			if (agent === undefined || agent.id !== summary.conversationId) {
+				identityChanged = true;
 				if (agent !== undefined) await agent.watch.stop();
 				agent = await this.#attach(summary.name, summary.conversationId);
 			}
@@ -206,7 +208,7 @@ export class ManagedAgentActivityFeed {
 				agent.awaitingWorkStart = false;
 			}
 			agent.workKey = summary.workKey;
-			if (agent.active !== summary.active || (newWorkPeriod && summary.active) || workBoundaryArrived) {
+			if (identityChanged || agent.active !== summary.active || (newWorkPeriod && summary.active) || workBoundaryArrived) {
 				agent.active = summary.active;
 				this.#emit({ type: "state", name: agent.name, conversationId: agent.id, active: agent.active, lines: [...agent.lines] });
 			}
