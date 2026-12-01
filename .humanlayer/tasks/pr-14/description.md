@@ -2,51 +2,60 @@
 
 ## Why the change
 
-Herdr currently re-reads conversation views instead of applying the shared activity feed, so panes can lag or replay stale work; applying ordered snapshots and events keeps both observers current while preserving Herdr’s pane policy.
+Herdr independently re-read conversation views instead of applying the shared activity feed, which could leave panes stale across missed work periods or restarts; consuming ordered projections keeps HC and Herdr current while preserving Herdr’s pane policy.
 
 ## Special things to note
 
-- `AgentService` remains the source of pane-scheduling metadata; persisted work-period identity ensures restored panes match the current feed projection, otherwise Herdr resets and replays.
-- HC and Herdr share sequence- and conversation-checked state transitions; Herdr retains its pane budgeting, placement, persistence, and recovery without a fallback conversation watch.
-- Review fixes cover removal resurrection, state reset boundaries, work-period restore, and terminal-safe tool names. The independent re-review found no remaining issues. `npm test` passed (16 files, 161 tests), as did typecheck and `git diff --check`.
+- `AgentService` retains pane-scheduling metadata; Herdr only restores displayed output when its saved work identity and projection fingerprint match the feed, otherwise it resets and replays.
+- HC and Herdr share sequence- and conversation-checked state transitions but keep separate display policies.
+- Crash/restart coverage uses test doubles rather than a real durable store and process restart. Independent review found no actionable findings; all 165 tests and typecheck pass.
 
 ## Change outline
 
-Both observers consume the same ordered activity projection, then apply their own display policy:
+Both display observers apply one ordered projection while retaining their own lifecycle policies:
 
 ```text
-ActivityEventState
-  snapshot -> replace cached agents
-  activity -> append a line
-  state    -> replace lines; advance reset boundary
-  removed  -> remove and tombstone conversation
-  all      -> reject stale sequence or conversation identity
-
-HC    -> renderer/terminal policy
-Herdr -> pane budget, assignment, persistence, recovery
+ManagedAgentActivityFeed
+  snapshot / activity / state / removed
+             |
+             v
+      ActivityEventState
+      sequence + conversation checks
+         |                 |
+         v                 v
+   HC observer        Herdr monitor
+   terminal policy    pane budget, scheduling,
+                      persistence, recovery
 ```
 
-A restored pane is reused only when its saved output format and displayed work period match the current feed summary:
+Herdr commits pane output only after its work identity and feed projection agree:
 
 ```text
 restore pane
-  if format is current and saved workKey matches current workKey
-    keep displayed projection
+  if output version, work identity, and projection fingerprint match
+    keep existing pane output
+    append only unseen activity
   else
-    reset pane
-    replay current feed projection
+    invalidate the saved marker
+    reset and replay the current ready projection
+    save work identity and projection fingerprint
+    save output version last
+
+feed update
+  if a period changes, including one already completed between polls
+    emit the replacement projection
 ```
 
 ```text
 src/
-├── activity-feed.ts          # ordered feed and shared state transitions
-├── hc-activity-observer.ts   # HC renderer policy
-├── herdr-monitor.ts          # feed-backed pane scheduling and display
-├── agent-service.ts          # pane and displayed-work metadata persistence
-└── runtime.ts                # snapshot replay and observer subscriptions
+├── activity-feed.ts          # ordered projection and shared state transitions
+├── hc-activity-observer.ts   # HC terminal policy
+├── herdr-monitor.ts          # feed-backed pane scheduling and rendering
+├── agent-service.ts          # durable pane/work/projection metadata
+└── runtime.ts                # snapshot replay and live subscriptions
 
 test/
-├── activity-state.test.ts    # replacement, removal, identity and reset boundaries
-├── activity-feed.test.ts     # ordered events and terminal-safe projected lines
-└── herdr-*.test.ts           # pane lifecycle, restore and recovery policy
+├── activity-state.test.ts    # ordering, identity, removal, reset boundaries
+├── activity-feed.test.ts     # projection and completed-period delivery
+└── herdr-*.test.ts           # pane lifecycle, restoration, and recovery
 ```
