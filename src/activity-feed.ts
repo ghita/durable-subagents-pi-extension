@@ -114,7 +114,8 @@ function projectEntries(entries: ConversationView["entries"], calls = new Map<st
 			try { args = JSON.stringify(call?.arguments ?? {}) ?? "{}"; } catch { /* use empty args */ }
 			args = safeText(args).replace(/\s+/g, " ");
 			if (args.length > 500) args = `${args.slice(0, 499)}…`;
-			lines.push(`[tool] ${call?.name ?? result.toolName} ${args} — ${result.isError ? "failed" : "finished"}`);
+			const toolName = safeText(call?.name ?? result.toolName).replace(/\s+/g, " ");
+			lines.push(`[tool] ${toolName} ${args} — ${result.isError ? "failed" : "finished"}`);
 			calls.delete(result.toolCallId);
 		}
 	}

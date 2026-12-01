@@ -37,6 +37,30 @@ describe("managed-agent activity feed", () => {
 		await feed.close();
 	});
 
+	it("sanitizes tool names before publishing single-line activity", async () => {
+		const entries = [
+			{ kind: "pi.assistant", id: 1, model: [{ role: "assistant", content: [
+				{ type: "toolCall", id: "call-1", name: "\u001b[31msearch\nnext\r\nname\u0007", arguments: { query: "safe" } },
+			] }] },
+			{ kind: "pi.tool-result", id: 2, model: [{ role: "toolResult", toolCallId: "call-1", toolName: "fallback", isError: false }] },
+		];
+		const view = { entries, before: undefined, docs: {} } as unknown as ConversationView;
+		const watch = { value: view, start: () => undefined, stop: vi.fn(async () => undefined) };
+		const conversation = {
+			watch: vi.fn(async () => watch),
+			entries: vi.fn(async () => ({ items: entries, next: undefined })),
+		};
+		const service = { activityAgents: vi.fn(async () => [{ name: "worker", conversationId: 7, active: true, workKey: "period", workStart: 1 as EntryId }]) } as any;
+		const feed = new ManagedAgentActivityFeed({ conversation: vi.fn(async () => conversation) } as any, service);
+		await feed.start();
+		const snapshot = feed.subscribe(() => undefined).snapshot;
+		if (snapshot.type !== "snapshot") throw new Error("Expected initial activity snapshot");
+		const lines = snapshot.agents[0]?.lines ?? [];
+		expect(lines).toEqual(['[tool] [31msearch next name {"query":"safe"} — finished']);
+		expect(lines.join("\n")).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+		await feed.close();
+	});
+
 	it("emits removal before state when a managed name adopts a new conversation identity", async () => {
 		const makeConversation = () => {
 			const view = { entries: [], before: undefined, docs: {} } as unknown as ConversationView;
