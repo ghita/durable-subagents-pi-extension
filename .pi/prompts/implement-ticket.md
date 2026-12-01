@@ -23,7 +23,7 @@ Implement a GitHub issue and deliver it as an open pull request for human approv
 - Trace the relevant code paths, implement the acceptance criteria, and add or update appropriate tests.
 - Run the relevant tests, checks, and builds. Fix regressions caused by the implementation. Report any checks that cannot be run and why; never claim an unrun check passed.
 - Review the diff yourself for scope, correctness, and accidental changes. Ensure only ticket-related changes are eligible for the PR.
-- Commit the implementation in a clearly named task commit once it is verified and safely isolated. Prefix every commit subject with the branch slug (the portion after `issue/`), for example `16-add-factory: implement workflow`. Apply this convention to the implementation commit and every review-fix commit. Do not include unrelated pre-existing changes.
+- Commit the implementation in a clearly named task commit once it is verified and safely isolated. Prefix every commit subject with the branch slug (the portion after either `issue/` or `task/`), for example `16-add-factory: implement workflow`. Apply this convention to the implementation commit and every review-fix commit. Do not include unrelated pre-existing changes.
 
 ## 4. Obtain an independent code review and address confirmed issues
 
