@@ -577,6 +577,18 @@ describe("AgentService durable lifecycle", () => {
 		expect(await service.status("legacy-agent")).toMatchObject({ incomingCount: 0, outgoingCount: 0 });
 	});
 
+	it("rejects missing and invalid explicitly requested presets before creating any managed agent", async () => {
+		const presets: PresetCatalog = {
+			entries: new Map([["broken", { error: "Invalid fixture definition." }]]),
+			valid: new Map(),
+		};
+		const { service } = await setup([], 100_000, presets);
+
+		await expect(service.spawn("missing-worker", "missing", "Try a missing preset.")).rejects.toThrow(/Preset "missing" was not found/);
+		await expect(service.spawn("broken-worker", "broken", "Try an invalid preset.")).rejects.toThrow(/Preset "broken" is invalid: Invalid fixture definition/);
+		await expect(service.list()).resolves.toEqual([]);
+	});
+
 	it("rejects an unavailable explicit model before creating any managed agent", async () => {
 		const preset: AgentPreset = {
 			id: "unavailable",
@@ -712,7 +724,7 @@ describe("AgentService durable lifecycle", () => {
 
 		const inherited = await service.spawn("default", undefined, "Use the current parent settings.");
 		const pinned = await service.spawn("pinned", undefined, "Use the configured preset.");
-		const generic = await service.spawn("ad-hoc", "missing-preset", "Use the generic tool set.");
+		const generic = await service.spawn("ad-hoc", undefined, "Use the generic tool set.");
 		await Promise.all([
 			harness.waitForTask(inherited.reporterTaskId, BACKGROUND_CONTEXT),
 			harness.waitForTask(pinned.reporterTaskId, BACKGROUND_CONTEXT),
