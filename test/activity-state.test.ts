@@ -20,9 +20,14 @@ describe("shared activity event transitions", () => {
 
 		state.apply({ type: "removed", sequence: 13, name: "worker", conversationId: id });
 		expect(state.get("worker")).toBeUndefined();
-		expect(state.apply({ type: "activity", sequence: 14, name: "worker", conversationId: id, line: "stale after removal" })).toBe(false);
+		expect(state.apply({ type: "state", sequence: 14, name: "worker", conversationId: id, active: true, lines: ["stale after removal"] })).toBe(false);
+		expect(state.get("worker")).toBeUndefined();
+		expect(state.apply({ type: "activity", sequence: 15, name: "worker", conversationId: id, line: "stale after removal" })).toBe(false);
+		const replacement = "conversation-2" as unknown as AgentActivity["conversationId"];
+		expect(state.apply({ type: "state", sequence: 16, name: "worker", conversationId: replacement, active: true, lines: ["new conversation"] })).toBe(true);
+		expect(state.get("worker")?.conversationId).toBe(replacement);
 
-		state.apply({ type: "snapshot", sequence: 15, agents: [] });
+		state.apply({ type: "snapshot", sequence: 17, agents: [] });
 		expect(state.values()).toEqual([]);
 	});
 

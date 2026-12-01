@@ -72,6 +72,7 @@ export class ActivityEventState {
 			this.#agents.set(event.name, next);
 			return true;
 		}
+		if (this.#removedConversationIds.get(event.name) === event.conversationId) return false;
 		if (knownId !== undefined && knownId !== event.conversationId
 			&& this.#removedConversationIds.get(event.name) !== knownId) return false;
 		this.#removedConversationIds.delete(event.name);
