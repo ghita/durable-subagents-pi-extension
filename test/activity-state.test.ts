@@ -31,6 +31,17 @@ describe("shared activity event transitions", () => {
 		expect(state.values()).toEqual([]);
 	});
 
+	it("advances the reset boundary on identical state replacements but not appended activity", () => {
+		const state = new ActivityEventState();
+		state.apply({ type: "snapshot", sequence: 1, agents: [
+			{ name: "worker", conversationId: id, active: true, sequence: 1, lines: ["same line"] },
+		] });
+		state.apply({ type: "state", sequence: 2, name: "worker", conversationId: id, active: false, lines: ["same line"] });
+		expect(state.get("worker")).toMatchObject({ resetSequence: 2, sequence: 2, lines: ["same line"] });
+		state.apply({ type: "activity", sequence: 3, name: "worker", conversationId: id, line: "appended" });
+		expect(state.get("worker")).toMatchObject({ resetSequence: 2, sequence: 3, lines: ["same line", "appended"] });
+	});
+
 	it("ignores stale sequences and events from a replaced conversation identity", () => {
 		const state = new ActivityEventState();
 		const replacement = "conversation-2" as unknown as AgentActivity["conversationId"];

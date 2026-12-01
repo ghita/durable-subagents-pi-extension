@@ -76,13 +76,10 @@ export class ActivityEventState {
 		if (knownId !== undefined && knownId !== event.conversationId
 			&& this.#removedConversationIds.get(event.name) !== knownId) return false;
 		this.#removedConversationIds.delete(event.name);
-		const previous = this.#agents.get(event.name);
-		const unchangedLines = previous !== undefined && previous.conversationId === event.conversationId
-			&& previous.lines.length === event.lines.length && previous.lines.every((line, index) => line === event.lines[index]);
 		this.#conversationIds.set(event.name, event.conversationId);
 		this.#agents.set(event.name, {
 			name: event.name, conversationId: event.conversationId, active: event.active,
-			sequence: event.sequence, lines: [...event.lines], resetSequence: unchangedLines ? previous.resetSequence : event.sequence,
+			sequence: event.sequence, lines: [...event.lines], resetSequence: event.sequence,
 		});
 		return true;
 	}
