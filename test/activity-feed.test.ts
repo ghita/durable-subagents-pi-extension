@@ -123,7 +123,7 @@ describe("managed-agent activity feed", () => {
 		delete summary.workStart;
 		await feed.refresh();
 		const pendingState = [...events].reverse().find((event) => event.type === "state");
-		expect(pendingState).toMatchObject({ type: "state", active: true, lines: [] });
+		expect(pendingState).toMatchObject({ type: "state", active: true, lines: [], workKey: "period-2", projectionReady: false });
 
 		entries = [user(1, "old prompt"), assistant(2, "old response"), user(3, "new prompt"), assistant(4, "new response")];
 		(view as any).entries = entries;
@@ -132,7 +132,7 @@ describe("managed-agent activity feed", () => {
 		summary.workStart = 3 as EntryId;
 		await feed.refresh();
 		const currentState = await boundaryState;
-		expect(currentState).toMatchObject({ type: "state", active: true });
+		expect(currentState).toMatchObject({ type: "state", active: true, workKey: "period-2", workStart: 3, projectionReady: true });
 		if (currentState?.type !== "state") throw new Error("Expected active state event");
 		expect(currentState.lines.join("\n")).toContain("new prompt");
 		expect(currentState.lines.join("\n")).toContain("new response");
@@ -141,7 +141,7 @@ describe("managed-agent activity feed", () => {
 
 		const reconnected = feed.subscribe(() => undefined).snapshot;
 		if (reconnected.type !== "snapshot") throw new Error("Expected reconnect snapshot");
-		expect(reconnected.agents[0]?.lines).toEqual(currentState.lines);
+		expect(reconnected.agents[0]).toMatchObject({ lines: currentState.lines, workKey: "period-2", workStart: 3, projectionReady: true });
 		subscription.unsubscribe();
 		await feed.close();
 	});

@@ -275,6 +275,8 @@ describe("feed-backed Herdr agent panes", () => {
 			herdrOutputVersion: vi.fn(async () => undefined),
 			herdrDisplayedWorkKey: vi.fn(async () => undefined),
 			setHerdrOutputVersion: vi.fn(async () => undefined),
+			herdrDisplayedProjection: vi.fn(async () => undefined),
+			setHerdrDisplayedProjection: vi.fn(async () => undefined),
 			setHerdrDisplayedWorkKey: vi.fn(async () => undefined),
 			setHerdrTarget: vi.fn(async () => undefined),
 			herdrDisplayAgents: vi.fn(async () => [{ name: "researcher", conversationId: "conversation-1", active: true, workStart: 1, workKey: "first" }]),
@@ -307,6 +309,7 @@ describe("feed-backed Herdr agent panes", () => {
 		});
 		await monitor.applyActivity({ type: "snapshot", sequence: 1, agents: [{
 			name: "researcher", conversationId: "conversation-1" as never, active: true, sequence: 1, lines: initialLines,
+			workKey: "first", workStart: 1 as never, projectionReady: true,
 		}] });
 		await monitor.trackAgent("researcher", "conversation-1" as never);
 		expect(api.createPane).toHaveBeenCalledWith("C:/project", "researcher", undefined, "right");

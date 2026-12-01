@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { ConversationId, ConversationView, ConversationWatch, EntryId } from "@earendil-works/pi-durable";
 import { HerdrAgentMonitor, HerdrPaneMissingError, HerdrPaneCreationRejectedError, type HerdrApi } from "../src/herdr-monitor.ts";
@@ -9,18 +10,23 @@ function assistant(id: number, text: string) { return { kind: "pi.assistant", id
 function view(entries: unknown[] = [], before?: number): ConversationView {
 	return { conversation: {}, entries, before, docs: { "pi.agent": { model: { provider: "test", modelId: "model" }, thinkingLevel: "high" } } } as never;
 }
+function projectionFingerprint(workKey: string, workStart: number, lines: string[], ready = true): string {
+	return createHash("sha256").update(JSON.stringify([workKey, workStart, ready, lines])).digest("hex");
+}
 
 function setup(limit = 3) {
 	const records = new Map<string, { name: string; conversationId: ConversationId; active: boolean; workStart?: EntryId; workKey?: string; workOrder?: number }>();
 	const targets = new Map<string, HerdrTarget>();
 	const outputVersions = new Map<string, number | undefined>();
 	const displayedWorkKeys = new Map<string, string | undefined>();
+	const displayedProjections = new Map<string, string | undefined>();
 	const panes = new Map<string, HerdrTarget>();
 	const views = new Map<string, ConversationView>();
 	const history = new Map<string, ConversationView["entries"]>();
 	const feedSeen = new Map<string, { conversationId: ConversationId; active: boolean; workKey?: string; workStart?: EntryId; view: ConversationView; lines: string[] }>();
 	let eventSequence = 0;
 	let initialSnapshotSent = false;
+	let holdActivity = false;
 	const stops: ReturnType<typeof vi.fn>[] = [];
 	const output = new Map<string, string>();
 	const state = { creationPending: false };
@@ -31,17 +37,20 @@ function setup(limit = 3) {
 		herdrTarget: vi.fn(async (name: string) => targets.get(name)),
 		herdrOutputVersion: vi.fn(async (name: string) => outputVersions.has(name) ? outputVersions.get(name) : targets.has(name) ? 1 : undefined),
 		herdrDisplayedWorkKey: vi.fn(async (name: string) => displayedWorkKeys.get(name)),
+		herdrDisplayedProjection: vi.fn(async (name: string) => displayedProjections.get(name)),
 		setHerdrOutputVersion: vi.fn(async (name: string, version: number) => {
 			outputVersions.set(name, version);
-			if (version === 0) displayedWorkKeys.delete(name);
+			if (version === 0) { displayedWorkKeys.delete(name); displayedProjections.delete(name); }
 		}),
 		setHerdrDisplayedWorkKey: vi.fn(async (name: string, workKey?: string) => { displayedWorkKeys.set(name, workKey); }),
+		setHerdrDisplayedProjection: vi.fn(async (name: string, projection?: string) => { displayedProjections.set(name, projection); }),
 		setHerdrTarget: vi.fn(async (name: string, target?: HerdrTarget, completePaneCreation = false) => {
 			if (completePaneCreation) state.creationPending = false;
 			const previous = targets.get(name);
 			if (target === undefined || previous?.paneId !== target.paneId || previous?.tabId !== target.tabId) {
 				outputVersions.set(name, undefined);
 				displayedWorkKeys.delete(name);
+				displayedProjections.delete(name);
 			}
 			if (target === undefined) targets.delete(name); else targets.set(name, target);
 		}),
@@ -88,7 +97,7 @@ function setup(limit = 3) {
 		}) } as never,
 		});
 		const rawRefresh = instance.refresh.bind(instance);
-		instance.refresh = async () => { await syncActivity(instance); return rawRefresh(); };
+		instance.refresh = async () => { if (!holdActivity) await syncActivity(instance); return rawRefresh(); };
 		return instance;
 	};
 	async function syncActivity(targetMonitor: HerdrAgentMonitor): Promise<void> {
@@ -128,7 +137,8 @@ function setup(limit = 3) {
 			initialSnapshotSent = true;
 			const event: ActivityEvent = { type: "snapshot", sequence: ++eventSequence, agents: summaries.map((record) => ({
 				name: record.name, conversationId: record.conversationId, active: record.active,
-				sequence: eventSequence, lines: lineSet(record.name, record.workStart),
+				sequence: eventSequence, lines: lineSet(record.name, record.workStart), workKey: record.workKey,
+				workStart: record.workStart, projectionReady: record.workKey === undefined || record.workStart !== undefined,
 			})) };
 			for (const record of summaries) feedSeen.set(record.name, { ...record, view: views.get(record.name)!, lines: lineSet(record.name, record.workStart) });
 			await targetMonitor.applyActivity(event);
@@ -148,7 +158,8 @@ function setup(limit = 3) {
 			} else {
 				eventSequence++;
 				await targetMonitor.applyActivity({ type: "state", sequence: eventSequence, name: record.name, conversationId: record.conversationId,
-					active: record.active, lines });
+					active: record.active, lines, workKey: record.workKey, workStart: record.workStart,
+					projectionReady: record.workKey === undefined || record.workStart !== undefined });
 			}
 			feedSeen.set(record.name, { ...record, view: viewNow, lines });
 		}
@@ -164,7 +175,8 @@ function setup(limit = 3) {
 		await monitor.refresh();
 	}
 	function shown() { return [...targets.keys()].sort(); }
-	return { monitor, makeMonitor, state, api, service, records, targets, outputVersions, displayedWorkKeys, panes, views, history, output, stops, add, update, shown };
+	return { monitor, makeMonitor, state, api, service, records, targets, outputVersions, displayedWorkKeys, displayedProjections, panes, views, history, output, stops, add, update, shown,
+		holdFeed: () => { holdActivity = true; }, releaseFeed: () => { holdActivity = false; } };
 }
 
 describe("bounded Herdr display slots", () => {
@@ -398,6 +410,77 @@ describe("bounded Herdr display slots", () => {
 		await resumed.close();
 	});
 
+	it("replays a restored pane when its persisted projection identity no longer matches the shared feed", async () => {
+		const f = setup(1); f.add("a"); await f.monitor.refresh();
+		const pane = f.targets.get("a")!;
+		f.displayedProjections.set("a", "stale-projection-identity");
+		await f.monitor.close();
+		const resumed = f.makeMonitor();
+		await resumed.refresh();
+		expect(f.api.resetText).toHaveBeenCalledWith(pane.paneId);
+		expect(f.output.get(pane.paneId)).toContain("a request");
+		expect(f.displayedWorkKeys.get("a")).toBe("a-1");
+		expect(f.displayedProjections.get("a")).toMatch(/^[a-f0-9]{64}$/);
+		await resumed.close();
+		vi.mocked(f.api.resetText).mockClear();
+		const restoredAgain = f.makeMonitor(); await restoredAgain.refresh();
+		expect(f.api.resetText).not.toHaveBeenCalled();
+		await restoredAgain.close();
+	});
+
+	it("does not persist a newly polled work period until the shared projection boundary catches up across restart", async () => {
+		const f = setup(1);
+		const entries = [user(1, "old task"), assistant(2, "old result"), user(3, "current task"), assistant(4, "current result")];
+		f.add("a", true, entries); await f.monitor.refresh();
+		const pane = f.targets.get("a")!;
+		f.records.get("a")!.workKey = "a-2";
+		f.records.get("a")!.workStart = 3 as EntryId;
+		f.views.set("a", view(entries)); f.history.set("a", entries as never);
+		f.holdFeed();
+		await f.monitor.refresh();
+		expect(f.outputVersions.get("a")).toBe(0);
+		expect(f.displayedWorkKeys.has("a")).toBe(false);
+		await f.monitor.close();
+
+		f.releaseFeed();
+		const resumed = f.makeMonitor(); await resumed.refresh();
+		expect(f.api.resetText).toHaveBeenCalledWith(pane.paneId);
+		expect(f.output.get(pane.paneId)).toContain("current task");
+		expect(f.output.get(pane.paneId)).toContain("current result");
+		expect(f.output.get(pane.paneId)).not.toContain("old task");
+		expect(f.output.get(pane.paneId)).not.toContain("old result");
+		expect(f.displayedWorkKeys.get("a")).toBe("a-2");
+		await resumed.close();
+	});
+
+	it("keeps pending-boundary panes uncommitted, then resets and replays when the boundary arrives", async () => {
+		const f = setup(1);
+		const entries = [user(1, "old task"), assistant(2, "old result"), user(3, "current task"), assistant(4, "current result")];
+		f.add("a", true, entries); await f.monitor.refresh();
+		const pane = f.targets.get("a")!;
+		f.records.get("a")!.workKey = "a-2";
+		f.records.get("a")!.workStart = undefined;
+		f.views.set("a", view(entries)); f.history.set("a", entries as never);
+		await f.monitor.refresh();
+		expect(f.outputVersions.get("a")).toBe(0);
+		expect(f.displayedWorkKeys.has("a")).toBe(false);
+		const invalidationIndex = vi.mocked(f.service.setHerdrOutputVersion).mock.calls.findIndex(([, version]) => version === 0);
+		expect(vi.mocked(f.service.setHerdrOutputVersion).mock.invocationCallOrder[invalidationIndex])
+			.toBeLessThan(vi.mocked(f.api.resetText).mock.invocationCallOrder[0]!);
+		expect(f.output.get(pane.paneId)).not.toContain("old task");
+		expect(f.output.get(pane.paneId)).not.toContain("old result");
+
+		f.records.get("a")!.workStart = 3 as EntryId;
+		await f.update("a", entries);
+		expect(f.output.get(pane.paneId)).toContain("current task");
+		expect(f.output.get(pane.paneId)).toContain("current result");
+		expect(f.displayedWorkKeys.get("a")).toBe("a-2");
+		expect(f.outputVersions.get("a")).toBe(1);
+		expect(vi.mocked(f.service.setHerdrDisplayedProjection).mock.invocationCallOrder.at(-1)!)
+			.toBeLessThan(vi.mocked(f.service.setHerdrOutputVersion).mock.invocationCallOrder.at(-1)!);
+		await f.monitor.close();
+	});
+
 	it("clears and replays an interrupted handoff whose occupant has no committed output version", async () => {
 		const f = setup(1); f.add("replacement");
 		const pane = { tabId: "w1:t1", paneId: "interrupted" };
@@ -455,6 +538,7 @@ describe("bounded Herdr display slots", () => {
 		f.add("a", true, [user(1, "already displayed input"), call]);
 		const pane = { tabId: "w1:t1", paneId: "resumed" }; f.targets.set("a", pane); f.panes.set(pane.paneId, pane);
 		f.displayedWorkKeys.set("a", "a-1");
+		f.displayedProjections.set("a", projectionFingerprint("a-1", 1, ["[user input]\nalready displayed input"]));
 		await f.monitor.refresh(); expect(f.api.appendText).not.toHaveBeenCalled();
 		await f.update("a", [user(1, "already displayed input"), call, { kind: "pi.tool-result", id: 3, model: [{ role: "toolResult", toolCallId: "read-1", toolName: "read", isError: false }] }]);
 		expect(f.output.get("resumed")).toContain('[tool] read {"path":"file.ts"} — finished');

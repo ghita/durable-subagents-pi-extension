@@ -9,12 +9,18 @@ export interface AgentActivity {
 	active: boolean;
 	sequence: number;
 	lines: string[];
+	/** Work period represented by `lines`; absent on legacy/synthetic events. */
+	workKey?: string;
+	/** Durable inclusive entry boundary for the projected work period. */
+	workStart?: EntryId;
+	/** False until the current period's replay boundary is known. */
+	projectionReady?: boolean;
 }
 
 export type ActivityEvent =
 	| { type: "snapshot"; sequence: number; agents: AgentActivity[] }
 	| { type: "activity"; sequence: number; name: string; conversationId: ConversationId; line: string }
-	| { type: "state"; sequence: number; name: string; conversationId: ConversationId; active: boolean; lines: string[] }
+	| { type: "state"; sequence: number; name: string; conversationId: ConversationId; active: boolean; lines: string[]; workKey?: string; workStart?: EntryId; projectionReady?: boolean }
 	| { type: "removed"; sequence: number; name: string; conversationId: ConversationId };
 
 export type ActivityObserver = (event: ActivityEvent) => void | Promise<void>;
@@ -49,7 +55,7 @@ export class ActivityEventState {
 			this.#removedConversationIds.clear();
 			for (const agent of event.agents) {
 				this.#conversationIds.set(agent.name, agent.conversationId);
-				this.#agents.set(agent.name, { ...structuredClone(agent), resetSequence: event.sequence });
+				this.#agents.set(agent.name, { ...structuredClone(agent), projectionReady: agent.projectionReady ?? true, resetSequence: event.sequence });
 			}
 			return true;
 		}
@@ -65,7 +71,7 @@ export class ActivityEventState {
 			if (knownId !== undefined && knownId !== event.conversationId) return false;
 			if (this.#removedConversationIds.get(event.name) === event.conversationId) return false;
 			const current = this.#agents.get(event.name);
-			const next = current ?? { name: event.name, conversationId: event.conversationId, active: true, sequence: event.sequence, lines: [], resetSequence: event.sequence };
+			const next = current ?? { name: event.name, conversationId: event.conversationId, active: true, sequence: event.sequence, lines: [], projectionReady: true, resetSequence: event.sequence };
 			next.sequence = event.sequence;
 			next.lines.push(event.line);
 			this.#conversationIds.set(event.name, event.conversationId);
@@ -79,7 +85,8 @@ export class ActivityEventState {
 		this.#conversationIds.set(event.name, event.conversationId);
 		this.#agents.set(event.name, {
 			name: event.name, conversationId: event.conversationId, active: event.active,
-			sequence: event.sequence, lines: [...event.lines], resetSequence: event.sequence,
+			sequence: event.sequence, lines: [...event.lines], workKey: event.workKey, workStart: event.workStart,
+			projectionReady: event.projectionReady ?? true, resetSequence: event.sequence,
 		});
 		return true;
 	}
@@ -122,7 +129,7 @@ function projectEntries(entries: ConversationView["entries"], calls = new Map<st
 	return lines;
 }
 
-type TrackedAgent = { name: string; id: ConversationId; conversation: Conversation; watch: ConversationWatch; view: ConversationView; active: boolean; hydrated: boolean; awaitingWorkStart: boolean; lastEntry?: EntryId; workKey?: string; lines: string[]; toolCalls: Map<string, ToolCall> };
+type TrackedAgent = { name: string; id: ConversationId; conversation: Conversation; watch: ConversationWatch; view: ConversationView; active: boolean; hydrated: boolean; awaitingWorkStart: boolean; lastEntry?: EntryId; workKey?: string; workStart?: EntryId; projectionReady: boolean; lines: string[]; toolCalls: Map<string, ToolCall> };
 type Subscriber = { callback: ActivityObserver; tail: Promise<void>; closed: boolean; queued: number };
 
 /** Ordered, replayable-in-the-small activity stream. Each observer begins with a complete snapshot. */
@@ -144,7 +151,7 @@ export class ManagedAgentActivityFeed {
 		const subscriber: Subscriber = { callback, tail: Promise.resolve(), closed: false, queued: 0 };
 		this.#subscribers.add(subscriber);
 		const snapshot: ActivityEvent = { type: "snapshot", sequence: this.#sequence,
-			agents: [...this.#agents.values()].map((agent) => ({ name: agent.name, conversationId: agent.id, active: agent.active, sequence: this.#sequence, lines: [...agent.lines] })) };
+			agents: [...this.#agents.values()].map((agent) => ({ name: agent.name, conversationId: agent.id, active: agent.active, sequence: this.#sequence, lines: [...agent.lines], workKey: agent.workKey, workStart: agent.workStart, projectionReady: agent.projectionReady })) };
 		return { snapshot, unsubscribe: () => { subscriber.closed = true; this.#subscribers.delete(subscriber); } };
 	}
 
@@ -160,7 +167,7 @@ export class ManagedAgentActivityFeed {
 	}
 
 	#emit(event: { type: "activity"; name: string; conversationId: ConversationId; line: string }
-		| { type: "state"; name: string; conversationId: ConversationId; active: boolean; lines: string[] }
+		| { type: "state"; name: string; conversationId: ConversationId; active: boolean; lines: string[]; workKey?: string; workStart?: EntryId; projectionReady?: boolean }
 		| { type: "removed"; name: string; conversationId: ConversationId }): void {
 		const ordered = { ...event, sequence: ++this.#sequence } as ActivityEvent;
 		for (const subscriber of this.#subscribers) {
@@ -205,7 +212,7 @@ export class ManagedAgentActivityFeed {
 		const conversation = await this.#harness.conversation(id, BACKGROUND_CONTEXT);
 		if (conversation === undefined) throw new Error(`Managed agent "${name}" has no conversation.`);
 		const watch = await conversation.watch(BACKGROUND_CONTEXT);
-		const agent: TrackedAgent = { name, id, conversation, watch, view: watch.value, active: false, hydrated: false, awaitingWorkStart: false, lines: [], toolCalls: new Map() };
+		const agent: TrackedAgent = { name, id, conversation, watch, view: watch.value, active: false, hydrated: false, awaitingWorkStart: false, projectionReady: true, lines: [], toolCalls: new Map() };
 		this.#agents.set(name, agent);
 		watch.start(async (call) => {
 			if (call.kind !== "value" || this.#closed) return;
@@ -275,32 +282,43 @@ export class ManagedAgentActivityFeed {
 				}
 				agent.lastEntry = all.at(-1)?.id;
 				agent.workKey = summary.workKey;
+				agent.workStart = summary.workStart;
 				agent.awaitingWorkStart = waitingForBoundary;
+				agent.projectionReady = !waitingForBoundary;
 				agent.hydrated = true;
 			}
 			const newWorkPeriod = summary.workKey !== undefined && agent.workKey !== summary.workKey;
 			const workBoundaryArrived = agent.awaitingWorkStart && summary.workKey === agent.workKey && summary.workStart !== undefined;
+			const workBoundaryChanged = !agent.awaitingWorkStart && summary.workKey === agent.workKey && summary.workStart !== agent.workStart;
 			if (newWorkPeriod) {
 				agent.lines = [];
 				agent.toolCalls.clear();
 				agent.awaitingWorkStart = summary.workStart === undefined;
+				agent.projectionReady = !agent.awaitingWorkStart;
 				if (summary.workStart !== undefined) {
 					const all = await this.#readEntries(agent, summary.workStart);
 					for (const line of projectEntries(all, agent.toolCalls)) agent.lines.push(line);
 					agent.lastEntry = all.at(-1)?.id ?? agent.lastEntry;
 				}
-			} else if (workBoundaryArrived) {
+			} else if (workBoundaryArrived || workBoundaryChanged) {
 				agent.lines = [];
 				agent.toolCalls.clear();
-				const all = await this.#readEntries(agent, summary.workStart);
-				for (const line of projectEntries(all, agent.toolCalls)) agent.lines.push(line);
-				agent.lastEntry = all.at(-1)?.id ?? agent.lastEntry;
-				agent.awaitingWorkStart = false;
+				if (summary.workStart === undefined) {
+					agent.awaitingWorkStart = summary.workKey !== undefined;
+					agent.projectionReady = !agent.awaitingWorkStart;
+				} else {
+					const all = await this.#readEntries(agent, summary.workStart);
+					for (const line of projectEntries(all, agent.toolCalls)) agent.lines.push(line);
+					agent.lastEntry = all.at(-1)?.id ?? agent.lastEntry;
+					agent.awaitingWorkStart = false;
+					agent.projectionReady = true;
+				}
 			}
 			agent.workKey = summary.workKey;
-			if (attached || agent.active !== summary.active || (newWorkPeriod && summary.active) || workBoundaryArrived) {
+			agent.workStart = summary.workStart;
+			if (attached || agent.active !== summary.active || (newWorkPeriod && summary.active) || workBoundaryArrived || workBoundaryChanged) {
 				agent.active = summary.active;
-				this.#emit({ type: "state", name: agent.name, conversationId: agent.id, active: agent.active, lines: [...agent.lines] });
+				this.#emit({ type: "state", name: agent.name, conversationId: agent.id, active: agent.active, lines: [...agent.lines], workKey: agent.workKey, workStart: agent.workStart, projectionReady: agent.projectionReady });
 			}
 		}
 	}
