@@ -325,6 +325,7 @@ export class AgentService {
 						presetId,
 						herdrTarget: null,
 						herdrOutputVersion: null,
+						herdrDisplayedWorkKey: null,
 						inheritModel: preset?.model === undefined,
 						inheritThinking: preset?.thinking === undefined,
 						incomingCount: 1,
@@ -561,10 +562,12 @@ export class AgentService {
 			if (target === undefined) {
 				if (agent.herdrTarget !== null) agent.herdrTarget = null;
 				if (agent.herdrOutputVersion !== null) agent.herdrOutputVersion = null;
+				if (agent.herdrDisplayedWorkKey != null) agent.herdrDisplayedWorkKey = null;
 			} else {
 				if (agent.herdrTarget?.tabId !== target.tabId || agent.herdrTarget?.paneId !== target.paneId) {
 					agent.herdrTarget = { tabId: target.tabId, paneId: target.paneId };
 					agent.herdrOutputVersion = null;
+					agent.herdrDisplayedWorkKey = null;
 				}
 				// Complete the reservation atomically with the durable association, never before it.
 				if (completePaneCreation && state.herdrPaneCreationPending !== false) state.herdrPaneCreationPending = false;
@@ -584,6 +587,22 @@ export class AgentService {
 			const agent = Object.hasOwn(state.agents, agentName) ? state.agents[agentName] : undefined;
 			if (agent === undefined) throw new Error(`No managed agent named "${agentName}".`);
 			agent.herdrOutputVersion = version;
+			if (version === 0) agent.herdrDisplayedWorkKey = null;
+		}, BACKGROUND_CONTEXT);
+	}
+
+	async herdrDisplayedWorkKey(name: string): Promise<string | undefined> {
+		const state = await this.#state();
+		return state.agents[validateAgentName(name)]?.herdrDisplayedWorkKey ?? undefined;
+	}
+
+	async setHerdrDisplayedWorkKey(name: string, workKey: string | undefined): Promise<void> {
+		const agentName = validateAgentName(name);
+		await this.root.commit(async (tx) => {
+			const state = ensureStateShape(await tx.doc(SubagentsDoc, this.root.id));
+			const agent = Object.hasOwn(state.agents, agentName) ? state.agents[agentName] : undefined;
+			if (agent === undefined) throw new Error(`No managed agent named "${agentName}".`);
+			agent.herdrDisplayedWorkKey = workKey ?? null;
 		}, BACKGROUND_CONTEXT);
 	}
 

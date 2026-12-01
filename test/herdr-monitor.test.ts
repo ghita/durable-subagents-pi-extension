@@ -273,7 +273,9 @@ describe("feed-backed Herdr agent panes", () => {
 			setHerdrPaneCreationPending: vi.fn(async () => undefined),
 			herdrTarget: vi.fn(async () => undefined),
 			herdrOutputVersion: vi.fn(async () => undefined),
+			herdrDisplayedWorkKey: vi.fn(async () => undefined),
 			setHerdrOutputVersion: vi.fn(async () => undefined),
+			setHerdrDisplayedWorkKey: vi.fn(async () => undefined),
 			setHerdrTarget: vi.fn(async () => undefined),
 			herdrDisplayAgents: vi.fn(async () => [{ name: "researcher", conversationId: "conversation-1", active: true, workStart: 1, workKey: "first" }]),
 		};

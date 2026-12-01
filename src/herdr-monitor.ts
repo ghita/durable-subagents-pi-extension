@@ -395,6 +395,7 @@ type DisplaySlot = {
 	identity: AgentIdentity;
 	activityResetSequence: number;
 	activityLineCount: number;
+	displayedWorkKey?: string;
 	lastMetadata?: string;
 	reset: boolean;
 	needsPersistence?: boolean;
@@ -524,19 +525,20 @@ export class HerdrAgentMonitor {
 			: { anchorPaneId: this.#currentPane?.paneId, direction: "right" };
 	}
 
-	async #addAgent(name: string, conversationId: ConversationId, activity: ActivityState): Promise<WatchedAgent> {
+	async #addAgent(name: string, conversationId: ConversationId, activity: ActivityState, workKey?: string): Promise<WatchedAgent> {
 		const conversation = await this.#harness.conversation(conversationId, BACKGROUND_CONTEXT);
 		if (conversation === undefined) throw new Error(`Managed agent "${name}" has no conversation.`);
-		const [configured, stored, version] = await Promise.all([
+		const [configured, stored, version, displayedWorkKey] = await Promise.all([
 			conversation.agent(BACKGROUND_CONTEXT),
 			this.#service.herdrTarget(name),
 			this.#service.herdrOutputVersion(name),
+			this.#service.herdrDisplayedWorkKey(name),
 		]);
 		const view = this.#activityView(name, conversationId);
 		if (view === undefined) throw new Error(`Managed agent "${name}" is not present in the activity feed.`);
 		const identity = identityFromView(view, { model: configured.model, thinking: configured.thinkingLevel });
 		const agent: WatchedAgent = {
-			name, conversationId, view, activity, identity,
+			name, conversationId, view, activity, identity, workKey,
 			active: false, order: ++this.#clock, idleSince: this.#clock,
 		};
 		this.#agents.set(name, agent);
@@ -546,13 +548,16 @@ export class HerdrAgentMonitor {
 				try { await this.#service.setHerdrTarget(name, undefined); }
 				catch (error) { this.#error(error, name); }
 			} else if (!this.#slots.some((slot) => slot.target.paneId === stored.paneId)) {
+				const canRestoreProjection = version === HERDR_OUTPUT_VERSION
+					&& displayedWorkKey !== undefined && workKey !== undefined && displayedWorkKey === workKey;
 				this.#layoutDirty = true;
 				this.#slots.push({
 					target: stored, agent, assignedAt: ++this.#clock, relocate: true,
-					headerWritten: version === HERDR_OUTPUT_VERSION, identity,
+					headerWritten: canRestoreProjection, identity,
 					activityResetSequence: activity.resetSequence,
-					activityLineCount: version === HERDR_OUTPUT_VERSION ? activity.lines.length : 0,
-					reset: version !== HERDR_OUTPUT_VERSION,
+					activityLineCount: canRestoreProjection ? activity.lines.length : 0,
+					displayedWorkKey,
+					reset: !canRestoreProjection,
 				});
 			} else {
 				// A crash during handoff can leave two associations to the same pane.
@@ -584,7 +589,7 @@ export class HerdrAgentMonitor {
 				agent = undefined;
 			}
 			if (agent === undefined) {
-				try { agent = await this.#addAgent(summary.name, summary.conversationId, activity); }
+				try { agent = await this.#addAgent(summary.name, summary.conversationId, activity, summary.workKey); }
 				catch (error) { importFailed = true; this.#error(error, summary.name); continue; }
 			} else {
 				agent.activity = activity;
@@ -728,6 +733,7 @@ export class HerdrAgentMonitor {
 			target, agent, assignedAt: ++this.#clock, relocate: false,
 			headerWritten: false, identity: agent.identity,
 			activityResetSequence: agent.activity.resetSequence, activityLineCount: 0,
+			displayedWorkKey: undefined,
 			reset: false,
 		};
 		// Count the physical pane immediately, including when persistence fails.
@@ -760,6 +766,7 @@ export class HerdrAgentMonitor {
 		slot.identity = agent.identity;
 		slot.activityResetSequence = -1;
 		slot.activityLineCount = 0;
+		slot.displayedWorkKey = undefined;
 		slot.lastMetadata = undefined;
 		try { await this.#service.setHerdrTarget(previous.name, undefined); }
 		catch (error) { this.#error(error, previous.name); }
@@ -796,6 +803,10 @@ export class HerdrAgentMonitor {
 		slot.activityResetSequence = activity.resetSequence;
 		slot.activityLineCount = activity.lines.length;
 		if (wroteHeader) await this.#service.setHerdrOutputVersion(agent.name, HERDR_OUTPUT_VERSION);
+		if (slot.displayedWorkKey !== agent.workKey) {
+			await this.#service.setHerdrDisplayedWorkKey(agent.name, agent.workKey);
+			slot.displayedWorkKey = agent.workKey;
+		}
 	}
 
 	async #equalizeAgentPaneHeights(): Promise<void> {

@@ -14,6 +14,7 @@ function setup(limit = 3) {
 	const records = new Map<string, { name: string; conversationId: ConversationId; active: boolean; workStart?: EntryId; workKey?: string; workOrder?: number }>();
 	const targets = new Map<string, HerdrTarget>();
 	const outputVersions = new Map<string, number | undefined>();
+	const displayedWorkKeys = new Map<string, string | undefined>();
 	const panes = new Map<string, HerdrTarget>();
 	const views = new Map<string, ConversationView>();
 	const history = new Map<string, ConversationView["entries"]>();
@@ -29,11 +30,19 @@ function setup(limit = 3) {
 		herdrDisplayAgents: vi.fn(async () => [...records.values()].map((record) => ({ ...record }))),
 		herdrTarget: vi.fn(async (name: string) => targets.get(name)),
 		herdrOutputVersion: vi.fn(async (name: string) => outputVersions.has(name) ? outputVersions.get(name) : targets.has(name) ? 1 : undefined),
-		setHerdrOutputVersion: vi.fn(async (name: string, version: number) => { outputVersions.set(name, version); }),
+		herdrDisplayedWorkKey: vi.fn(async (name: string) => displayedWorkKeys.get(name)),
+		setHerdrOutputVersion: vi.fn(async (name: string, version: number) => {
+			outputVersions.set(name, version);
+			if (version === 0) displayedWorkKeys.delete(name);
+		}),
+		setHerdrDisplayedWorkKey: vi.fn(async (name: string, workKey?: string) => { displayedWorkKeys.set(name, workKey); }),
 		setHerdrTarget: vi.fn(async (name: string, target?: HerdrTarget, completePaneCreation = false) => {
 			if (completePaneCreation) state.creationPending = false;
 			const previous = targets.get(name);
-			if (target === undefined || previous?.paneId !== target.paneId || previous?.tabId !== target.tabId) outputVersions.set(name, undefined);
+			if (target === undefined || previous?.paneId !== target.paneId || previous?.tabId !== target.tabId) {
+				outputVersions.set(name, undefined);
+				displayedWorkKeys.delete(name);
+			}
 			if (target === undefined) targets.delete(name); else targets.set(name, target);
 		}),
 	};
@@ -155,7 +164,7 @@ function setup(limit = 3) {
 		await monitor.refresh();
 	}
 	function shown() { return [...targets.keys()].sort(); }
-	return { monitor, makeMonitor, state, api, service, records, targets, outputVersions, panes, views, history, output, stops, add, update, shown };
+	return { monitor, makeMonitor, state, api, service, records, targets, outputVersions, displayedWorkKeys, panes, views, history, output, stops, add, update, shown };
 }
 
 describe("bounded Herdr display slots", () => {
@@ -351,7 +360,6 @@ describe("bounded Herdr display slots", () => {
 		await f.monitor.refresh();
 		expect(f.shown()).toEqual(["a", "idle"]);
 		expect(f.api.createPane).toHaveBeenCalledTimes(2);
-		expect(f.api.resetText).not.toHaveBeenCalled();
 		await f.monitor.close();
 	});
 
@@ -362,6 +370,32 @@ describe("bounded Herdr display slots", () => {
 		await f.monitor.refresh();
 		expect(f.shown()).toEqual(["newer-registration"]);
 		await f.monitor.close();
+	});
+
+	it("resets a restored pane when its persisted work period differs from the current snapshot", async () => {
+		const f = setup(1);
+		const entries = [user(1, "prior period input"), assistant(2, "prior period output"),
+			user(3, "current period input"), assistant(4, "current period output")];
+		f.add("a", true, entries);
+		await f.monitor.refresh();
+		const pane = f.targets.get("a")!;
+		expect(f.displayedWorkKeys.get("a")).toBe("a-1");
+		expect(f.output.get(pane.paneId)).toContain("prior period output");
+		f.records.get("a")!.workKey = "a-2";
+		f.records.get("a")!.workStart = 3 as EntryId;
+		f.views.set("a", view(entries));
+		f.history.set("a", entries as never);
+		await f.monitor.close();
+
+		const resumed = f.makeMonitor();
+		await resumed.refresh();
+		expect(f.api.resetText).toHaveBeenCalledWith(pane.paneId);
+		expect(f.output.get(pane.paneId)).toContain("current period input");
+		expect(f.output.get(pane.paneId)).toContain("current period output");
+		expect(f.output.get(pane.paneId)).not.toContain("prior period input");
+		expect(f.output.get(pane.paneId)).not.toContain("prior period output");
+		expect(f.displayedWorkKeys.get("a")).toBe("a-2");
+		await resumed.close();
 	});
 
 	it("clears and replays an interrupted handoff whose occupant has no committed output version", async () => {
@@ -420,6 +454,7 @@ describe("bounded Herdr display slots", () => {
 		const call = { kind: "pi.assistant", id: 2, model: [{ role: "assistant", content: [{ type: "toolCall", id: "read-1", name: "read", arguments: { path: "file.ts" } }] }] };
 		f.add("a", true, [user(1, "already displayed input"), call]);
 		const pane = { tabId: "w1:t1", paneId: "resumed" }; f.targets.set("a", pane); f.panes.set(pane.paneId, pane);
+		f.displayedWorkKeys.set("a", "a-1");
 		await f.monitor.refresh(); expect(f.api.appendText).not.toHaveBeenCalled();
 		await f.update("a", [user(1, "already displayed input"), call, { kind: "pi.tool-result", id: 3, model: [{ role: "toolResult", toolCallId: "read-1", toolName: "read", isError: false }] }]);
 		expect(f.output.get("resumed")).toContain('[tool] read {"path":"file.ts"} — finished');

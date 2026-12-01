@@ -157,11 +157,17 @@ describe("AgentService durable lifecycle", () => {
 			observation?.detach();
 		}
 		await service.setHerdrOutputVersion("pane-owner", 18);
+		await service.setHerdrDisplayedWorkKey("pane-owner", "work-period-1");
 		await service.setHerdrTarget("pane-owner", { ...target });
 		expect(await service.herdrOutputVersion("pane-owner")).toBe(18);
+		expect(await service.herdrDisplayedWorkKey("pane-owner")).toBe("work-period-1");
+		await service.setHerdrOutputVersion("pane-owner", 0);
+		expect(await service.herdrDisplayedWorkKey("pane-owner")).toBeUndefined();
+		await service.setHerdrDisplayedWorkKey("pane-owner", "stale-period");
 		await service.setHerdrPaneCreationPending(true);
 		await service.setHerdrTarget("pane-owner", { tabId: "tab", paneId: "replacement-pane" });
 		expect(await service.herdrOutputVersion("pane-owner")).toBeUndefined();
+		expect(await service.herdrDisplayedWorkKey("pane-owner")).toBeUndefined();
 		expect(await service.herdrPaneCreationPending()).toBe(true);
 		await service.setHerdrOutputVersion("pane-owner", 19);
 		await service.setHerdrTarget("pane-owner", { tabId: "moved-tab", paneId: "replacement-pane" });
