@@ -504,7 +504,10 @@ export class HerdrAgentMonitor {
 	readonly #slots: DisplaySlot[] = [];
 	readonly #errors = new Map<string, number>();
 	#tail: Promise<void> = Promise.resolve();
+	#eventTail: Promise<void> = Promise.resolve();
 	#refreshPending?: Promise<void>;
+	#feedReconcilePending?: Promise<void>;
+	#feedReconcileDirty = false;
 	#paneLimit: number;
 	#clock = 0;
 	#closed = false;
@@ -578,10 +581,13 @@ export class HerdrAgentMonitor {
 		await this.refresh();
 	}
 
-	/** Apply the shared feed transition before reconciling Herdr's pane-specific policy. */
+	/** Apply every feed transition in order, then coalesce only pane reconciliation. */
 	handleActivityEvent(event: ActivityEvent): Promise<void> {
-		return this.#enqueue(async () => {
-			if (!this.#activityState.apply(event)) return;
+		let accepted = false;
+		const next = this.#eventTail.then(() => {
+			if (this.#closed || !this.#activityState.apply(event)) return;
+			accepted = true;
+			this.#feedReconcileDirty = true;
 			if (event.type === "snapshot") {
 				for (const agent of this.#agents.values()) {
 					agent.activity = this.#activityState.get(agent.name);
@@ -600,8 +606,29 @@ export class HerdrAgentMonitor {
 					}
 				}
 			}
-			await this.#refresh();
 		});
+		this.#eventTail = next.catch((error) => this.#error(error, "activity"));
+		const processed = this.#eventTail;
+		return processed.then(() => accepted ? this.#scheduleFeedReconciliation() : undefined);
+	}
+
+	#scheduleFeedReconciliation(): Promise<void> {
+		if (this.#feedReconcilePending !== undefined) return this.#feedReconcilePending;
+		const pending = (async () => {
+			while (!this.#closed) {
+				// Drain transitions already queued before taking a scheduling snapshot.
+				await this.#eventTail;
+				if (!this.#feedReconcileDirty) break;
+				this.#feedReconcileDirty = false;
+				await this.refresh();
+			}
+		})();
+		this.#feedReconcilePending = pending;
+		void pending.finally(() => {
+			if (this.#feedReconcilePending === pending) this.#feedReconcilePending = undefined;
+			if (this.#feedReconcileDirty && !this.#closed) void this.#scheduleFeedReconciliation();
+		});
+		return pending;
 	}
 
 	#placement(exclude?: DisplaySlot): { anchorPaneId?: string; direction: HerdrSplitDirection } {

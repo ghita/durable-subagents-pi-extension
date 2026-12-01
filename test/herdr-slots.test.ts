@@ -16,6 +16,7 @@ function setup(limit = 3) {
 	const panes = new Map<string, HerdrTarget>();
 	const views = new Map<string, ConversationView>();
 	const history = new Map<string, ConversationView["entries"]>();
+	const viewReads: string[] = [];
 	let eventSequence = 0;
 	const output = new Map<string, string>();
 	const state = { creationPending: false };
@@ -58,7 +59,12 @@ function setup(limit = 3) {
 	const makeMonitor = () => new HerdrAgentMonitor({
 		api, currentPane: { tabId: "w1:t1", paneId: "w1:p1" }, paneLimit: limit,
 		cwd: "C:/project", service: service as never, onError: vi.fn(),
-		activityView: (name) => views.get(name),
+		activityView: (name) => {
+			const current = views.get(name);
+			const agentDoc = current?.docs["pi.agent"] as { model?: { provider?: string } } | undefined;
+			viewReads.push(agentDoc?.model?.provider ?? "");
+			return current;
+		},
 		harness: { conversation: async (_id: string) => ({
 			agent: async () => ({ model: { provider: "test", modelId: "model" }, thinkingLevel: "high" }),
 			entries: async (query: { minEntryId: number; maxEntryId: number }, size: number, cursor?: string) => {
@@ -80,7 +86,7 @@ function setup(limit = 3) {
 		await monitor.handleActivityEvent({ type: "state", sequence: ++eventSequence, name, conversationId: record.conversationId, active: record.active, lines: [] });
 	}
 	function shown() { return [...targets.keys()].sort(); }
-	return { monitor, makeMonitor, state, api, service, records, targets, outputVersions, panes, views, history, output, add, update, shown };
+	return { monitor, makeMonitor, state, api, service, records, targets, outputVersions, panes, views, history, viewReads, output, add, update, shown };
 }
 
 describe("bounded Herdr display slots", () => {
@@ -135,6 +141,45 @@ describe("bounded Herdr display slots", () => {
 		await f.monitor.handleActivityEvent({ type: "activity", sequence: 2, name: "worker", conversationId: "worker" as unknown as ConversationId, line: "stale old activity" });
 		expect(f.output.get(target.paneId)).not.toContain("stale old activity");
 		expect(f.output.get(target.paneId)).toBe(outputAfterRebind);
+		await f.monitor.close();
+	});
+
+	it("applies every burst transition in order while coalescing pane reconciliation", async () => {
+		const f = setup(1);
+		f.add("worker", false);
+		await f.monitor.handleActivityEvent({ type: "snapshot", sequence: 0, agents: [
+			{ name: "worker", conversationId: "worker" as unknown as ConversationId, active: false, sequence: 0, lines: [] },
+		] });
+		f.viewReads.length = 0;
+		let releaseFirstRefresh!: () => void;
+		const firstRefreshGate = new Promise<void>((resolve) => { releaseFirstRefresh = resolve; });
+		let refreshCalls = 0;
+		f.service.herdrDisplayAgents.mockImplementation(async () => {
+			refreshCalls++;
+			if (refreshCalls === 1) await firstRefreshGate;
+			return [...f.records.values()];
+		});
+		const setProvider = (provider: string) => f.views.set("worker", {
+			...view(), docs: { "pi.agent": { model: { provider, modelId: "model" }, thinkingLevel: "high" } },
+		} as never);
+
+		setProvider("first-transition");
+		const first = f.monitor.handleActivityEvent({ type: "state", sequence: 1, name: "worker", conversationId: "worker" as unknown as ConversationId, active: true, lines: ["first"] });
+		await vi.waitFor(() => expect(refreshCalls).toBe(1));
+		setProvider("second-transition");
+		const second = f.monitor.handleActivityEvent({ type: "state", sequence: 2, name: "worker", conversationId: "worker" as unknown as ConversationId, active: false, lines: ["second"] });
+		await vi.waitFor(() => expect(f.viewReads).toContain("second-transition"));
+		setProvider("final-transition");
+		const third = f.monitor.handleActivityEvent({ type: "state", sequence: 3, name: "worker", conversationId: "worker" as unknown as ConversationId, active: true, lines: ["final"] });
+		await vi.waitFor(() => expect(f.viewReads).toContain("final-transition"));
+		const stale = f.monitor.handleActivityEvent({ type: "state", sequence: 2, name: "worker", conversationId: "worker" as unknown as ConversationId, active: false, lines: ["stale"] });
+		expect(f.viewReads).toEqual(["first-transition", "second-transition", "final-transition"]);
+
+		releaseFirstRefresh();
+		await Promise.all([first, second, third, stale]);
+		expect(refreshCalls).toBe(2);
+		expect(f.api.createPane).toHaveBeenCalledOnce();
+		expect(f.api.reportMetadata).toHaveBeenLastCalledWith("w1:p2", expect.objectContaining({ displayAgent: "worker", tokens: { model: "final-transition/model", thinking: "high" } }));
 		await f.monitor.close();
 	});
 
