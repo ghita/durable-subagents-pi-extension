@@ -316,7 +316,7 @@ export class ManagedAgentActivityFeed {
 			}
 			agent.workKey = summary.workKey;
 			agent.workStart = summary.workStart;
-			if (attached || agent.active !== summary.active || (newWorkPeriod && summary.active) || workBoundaryArrived || workBoundaryChanged) {
+			if (attached || agent.active !== summary.active || newWorkPeriod || workBoundaryArrived || workBoundaryChanged) {
 				agent.active = summary.active;
 				this.#emit({ type: "state", name: agent.name, conversationId: agent.id, active: agent.active, lines: [...agent.lines], workKey: agent.workKey, workStart: agent.workStart, projectionReady: agent.projectionReady });
 			}

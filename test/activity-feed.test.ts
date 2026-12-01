@@ -85,6 +85,48 @@ describe("managed-agent activity feed", () => {
 		await feed.close();
 	});
 
+	it("emits a completed short work period discovered between polls to projection subscribers", async () => {
+		let entries = [user(1, "previous prompt"), assistant(2, "previous response")];
+		const view = { entries, before: undefined } as unknown as ConversationView;
+		const watch = { value: view, start: () => undefined, stop: vi.fn(async () => undefined) };
+		const conversation = {
+			watch: vi.fn(async () => watch),
+			entries: vi.fn(async (query: { minEntryId?: EntryId }) => ({
+				items: entries.filter((entry) => query.minEntryId === undefined || entry.id >= query.minEntryId), next: undefined,
+			})),
+		};
+		const summary: any = { name: "worker", conversationId: 7, active: false, workKey: "period-1", workStart: 1 as EntryId };
+		const feed = new ManagedAgentActivityFeed(
+			{ conversation: vi.fn(async () => conversation) } as any,
+			{ activityAgents: vi.fn(async () => [summary]) } as any,
+		);
+		await feed.start();
+		const delivered: ActivityEvent[] = [];
+		let displayedLines: string[] = [];
+		const subscription = feed.subscribe((event) => {
+			delivered.push(event);
+			if (event.type === "state" && event.name === "worker") displayedLines = event.lines;
+		});
+
+		// The short period starts and completes between feed polls, so both summaries
+		// report inactive even though its projection must replace the prior period.
+		entries = [user(1, "previous prompt"), assistant(2, "previous response"), user(3, "short task"), assistant(4, "short result")];
+		(view as any).entries = entries;
+		summary.workKey = "period-2";
+		summary.workStart = 3 as EntryId;
+		await feed.refresh();
+
+		const state = delivered.filter((event) => event.type === "state").at(-1);
+		expect(state).toMatchObject({
+			type: "state", name: "worker", active: false, workKey: "period-2", workStart: 3,
+			projectionReady: true, lines: ["[user input]\nshort task", "[assistant]\nshort result"],
+		});
+		expect(displayedLines).toEqual(["[user input]\nshort task", "[assistant]\nshort result"]);
+		expect(displayedLines.join("\n")).not.toContain("previous prompt");
+		subscription.unsubscribe();
+		await feed.close();
+	});
+
 	it("holds the previous idle projection until a new work boundary is known, then snapshots only the new period", async () => {
 		let entries = [user(1, "old prompt"), assistant(2, "old response")];
 		const view = { entries, before: undefined } as unknown as ConversationView;
