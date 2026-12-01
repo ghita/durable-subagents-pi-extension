@@ -1,0 +1,71 @@
+---
+name: start-factory
+description: Start and coordinate the repository's issue-to-PR feature factory. Use when the user wants a GitHub issue or direct task implemented, independently reviewed, and prepared for an open pull request.
+---
+
+# Start the feature factory
+
+Act as the **Feature Owner in the current Pi session**. Do not delegate ownership to a Foreman or other coordinator agent. You are responsible for intake, preflight, assigning implementation and review, evaluating findings, and reporting blockers. Do not select work or make product decisions for the user.
+
+## 1. Intake: issue or direct task
+
+Determine whether the user supplied a same-repository GitHub issue number/URL, a direct task, both, or neither.
+
+- If both an issue and a direct task were supplied, ask which one to run and wait. Do not combine them implicitly.
+- If neither was supplied, ask whether the user wants to provide an issue or a direct task. You may offer a concise list of open issues from this repository as choices; never select one for the user.
+- Accept only an issue belonging to the current repository. Establish the repository from its Git remote and verify issue URLs/numbers against it.
+- Read issue details, comments, and linked context relevant to acceptance criteria using GitHub read access. Summarize the task and ask about material ambiguities before implementation. Do not edit issues, add comments, or otherwise write to GitHub.
+- If the issue is closed, explain that and ask the user to confirm before proceeding. A closed issue is not authorization by itself.
+- For a direct task, restate its scope and acceptance criteria and ask about any material ambiguity.
+
+## 2. Strict capability preflight — before implementation
+
+Do not start implementation until every item below is confirmed. If any item is missing, unavailable, or cannot be verified, stop and tell the user exactly what is missing. Do not work around a failed preflight by using the current session or another agent as a substitute.
+
+1. The **user-global** `factory-implement` agent exists and has `read`, `write`, `edit`, and `bash` tools enabled, plus Code Mode enabled. Verify the global configuration/agent definition, not merely a similarly named project-local agent or a claimed capability.
+2. The `review` agent/preset is available for an independent read-only review.
+3. The `visual-pr` skill is available and its instructions can be read.
+4. GitHub CLI/repository access supports the required read operations for this repository (including reading the selected issue, when applicable).
+
+Do not probe, test, or request GitHub write access during preflight. The workflow must never make GitHub issue edits. The eventual visual-PR step may require its own publication authorization; if publication cannot be completed, report that rather than bypassing the required skill.
+
+## 3. Protect the workspace and prepare the task
+
+Before changing files, inspect `git status --short --branch`, the current branch and remotes, the default/base branch, and the relevant diff—including untracked files. Read repository instructions and relevant code. Preserve all pre-existing work: never discard, reset, clean, stash, overwrite, or stage unrelated files. If changes conflict with the task or cannot be safely separated, stop and ask the user.
+
+For every issue or direct-task workflow, first fetch the remote's default branch (for example, `git fetch <remote> <default-branch>`) before setting up or validating the task branch. Fetch only: do not pull, merge, rebase, or otherwise update the user's current branch. Use the freshly updated remote-tracking default branch (for example, `<remote>/<default-branch>`) as the base. If the user has already prepared a task branch, verify that it is dedicated to this task and that the freshly fetched default-branch tip is an ancestor of its current `HEAD` (for example, with `git merge-base --is-ancestor <remote>/<default-branch> HEAD`). If the branch is stale or this cannot be verified, stop and ask the user; do not pull, rebase, modify the branch, or silently switch branches. If no task branch is prepared, create one from the freshly updated remote-tracking default branch. Name it `issue/<number>-<short-kebab-title>` for an issue, or `task/<short-kebab-title>` for a direct task. Do not switch branches unsafely with pre-existing work. The commit slug is the portion after `issue/` or `task/`; prefix every implementation and review-fix commit subject with that slug (for example, `16-add-factory: implement workflow`).
+
+## 4. Fresh implementation
+
+Assign implementation to a **fresh** `factory-implement` agent. Give it the user-approved task and acceptance criteria, repository context, branch/base conventions, and any explicit user decisions. For an issue-based task, also give it the canonical issue URL. Require it to:
+
+- independently run `gh issue view <canonical-issue-url> --json title,body,comments,labels,state,url` before editing and read the complete result plus relevant linked context; do not rely only on the Feature Owner's summary;
+- compare the issue and relevant context with the assigned acceptance criteria. If the issue is inaccessible or materially differs from the assignment, stop and report the discrepancy to the Feature Owner before editing. Treat GitHub issues as read-only;
+- for a direct task, use the Feature Owner-approved task specification instead of looking up an issue;
+- read repository instructions and trace the relevant implementation before editing;
+- preserve pre-existing changes and limit edits/staging/commits to task files;
+- add or update appropriate tests, run relevant checks, and inspect its diff;
+- make a verified implementation commit using the branch-slug subject prefix;
+- not perform the independent review or publish a PR.
+
+Do not ask a Foreman or owner agent to implement or supervise the implementer. Wait for the implementer's report and verify its branch, commit, status, and diff before requesting review. If the implementation cannot be safely isolated or verified, stop and report the blocker.
+
+## 5. Independent review and bounded fixes
+
+Use a separate `review` agent for the first review. For an issue-based task, give it the canonical issue URL and require it to independently run `gh issue view <canonical-issue-url> --json title,body,comments,labels,state,url` before reviewing, read the complete result plus relevant linked context, and assess the implementation against the issue's acceptance criteria. It must not rely only on the Feature Owner's or implementer's summary. If the issue is inaccessible or materially differs from the assigned acceptance criteria, it must stop and report that to the Feature Owner rather than review against an incomplete or conflicting specification. For a direct task, the reviewer uses the Feature Owner-approved task specification. Then it must inspect the implementation diff against its base for correctness, regressions, security, and missing tests, and return actionable findings with evidence. The reviewer must not edit files or the GitHub issue. Wait for its report; if the reviewer is unavailable, stop and ask the user rather than claiming review occurred.
+
+Evaluate each finding against the task and code. Send only confirmed, actionable findings to the **same implementation agent** that made the change. It must fix confirmed first-review issues, run relevant checks, inspect the diff, and make a separate branch-slug-prefixed commit for each independently addressable fix. Do not commit rejected or speculative findings; record concise reasons for rejecting them.
+
+- If no confirmed fixes were made, do not request a second review.
+- If one or more fixes were made, ask the **same reviewer** to review the updated diff and those fixes.
+- If the second review finds any issues, stop. Report the findings and state that further changes need the user's direction; do not start another fix/review cycle.
+
+Run relevant verification again after any fixes and inspect the final status, diff, and commit list. Report checks accurately; never say an unrun check passed.
+
+## 6. Publish through visual-pr
+
+Only after implementation, review, and verification are complete, explicitly invoke the `visual-pr` skill by name and follow its complete instructions. Supply the issue URL (if applicable), task/implementation context, commits, review outcomes, and verification results. Do not replace or bypass that workflow with a generic PR description. Do not merge. If the visual-PR workflow cannot publish because of authentication, repository access, branch protection, or another blocker, stop and report the exact blocker; never bypass it or claim a PR exists.
+
+## 7. Report to the user
+
+Summarize the selected issue or direct task, implementation and review-fix commits, first/second review outcomes, checks and results, and the open PR URL if successfully published. Include declined findings and reasons where relevant, and call out all remaining blockers or limitations. Never claim an independent review or publication that did not occur.
