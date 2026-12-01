@@ -179,9 +179,19 @@ export class HcActivityObserver {
 		}
 		if (event.type === "state" && !event.active) {
 			this.#activeAgents.delete(event.name);
-			const renderer = this.#renderers.get(event.name);
-			if (renderer !== undefined && renderer.conversationId === event.conversationId) {
-				renderer.agent = { ...renderer.agent, active: false, sequence: event.sequence, lines: [...event.lines] };
+			let renderer = this.#renderers.get(event.name);
+			const matchesConversation = renderer?.conversationId === event.conversationId;
+			if (renderer !== undefined && !matchesConversation) {
+				// Never retain an old conversation's active renderer as if it represented
+				// the replacement identity. Prefer closing it; if cleanup is unavailable,
+				// the fallback below marks the old output idle and enforces normal retention.
+				await this.#closeRenderer(event.name);
+				renderer = this.#renderers.get(event.name);
+			}
+			if (renderer !== undefined) {
+				renderer.agent = matchesConversation
+					? { ...renderer.agent, active: false, sequence: event.sequence, lines: [...event.lines] }
+					: { ...renderer.agent, active: false, sequence: event.sequence };
 				renderer.idleSince = Date.now();
 				renderer.failedPings = 0;
 				try { await this.#persistIdleSince(renderer, renderer.idleSince); } catch { /* Persistence failure must not skip idle retention enforcement. */ }

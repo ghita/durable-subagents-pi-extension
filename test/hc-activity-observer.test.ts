@@ -149,6 +149,24 @@ describe("HC activity observer", () => {
 		await observer!.close();
 	});
 
+	it("closes an active renderer when the same name becomes inactive under a new conversation identity", async () => {
+		const { feed, emit } = makeFeed([agent("reused-worker", true, ["old conversation work"])]);
+		const observer = await HcActivityObserver.attach(feed, environment);
+		const oldRenderer = recordFor("reused-worker")!;
+		expect(oldRenderer.alive).toBe(true);
+
+		await emit({
+			type: "state", sequence: 1, name: "reused-worker",
+			conversationId: "replacement-conversation" as unknown as AgentActivity["conversationId"],
+			active: false, lines: ["replacement conversation is idle"],
+		});
+
+		expect(oldRenderer.alive).toBe(false);
+		expect([...terminals.values()].filter((terminal) => terminal.alive)).toHaveLength(0);
+		expect(oldRenderer.labels["durable-subagents-idle-since"]).toBeUndefined();
+		await observer!.close();
+	});
+
 	it("adopts legacy hashed renderer names across reload and applies idle retention", async () => {
 		const names = ["legacy-one", "legacy-two", "legacy-three", "legacy-four"];
 		const first = makeFeed(names.map((name) => agent(name, true, [`existing work ${name}`])));
