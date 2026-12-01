@@ -7,8 +7,10 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
-import { AssistantEntry, ToolResultEntry, UserEntry, type AgentState, type ConversationId, type ConversationView, type ConversationWatch, type EntryId, type Harness, type ModelRef, type Conversation, type Cursor } from "@earendil-works/pi-durable";
+import { AssistantEntry, ToolResultEntry, UserEntry, type AgentState, type ConversationId, type ConversationView, type EntryId, type Harness, type ModelRef, type Conversation, type Cursor } from "@earendil-works/pi-durable";
 import type { AgentService, HerdrTarget } from "./agent-service.ts";
+import type { ActivityEvent, AgentActivity } from "./activity-feed.ts";
+import { ActivityState } from "./activity-state.ts";
 
 const execFileAsync = promisify(execFile);
 const HERDR_SOURCE = "pi-durable-subagents";
@@ -448,8 +450,8 @@ type WatchedAgent = {
 	name: string;
 	conversationId: ConversationId;
 	conversation: Conversation;
-	watch?: ConversationWatch;
 	view: ConversationView;
+	activity?: AgentActivity;
 	identity: AgentIdentity;
 	active: boolean;
 	observed?: boolean;
@@ -498,6 +500,7 @@ export class HerdrAgentMonitor {
 	readonly #activityView?: (name: string, conversationId: ConversationId) => ConversationView | undefined;
 	readonly #onError: (error: unknown, agentName: string) => void;
 	readonly #agents = new Map<string, WatchedAgent>();
+	readonly #activityState = new ActivityState();
 	readonly #slots: DisplaySlot[] = [];
 	readonly #errors = new Map<string, number>();
 	#tail: Promise<void> = Promise.resolve();
@@ -575,6 +578,32 @@ export class HerdrAgentMonitor {
 		await this.refresh();
 	}
 
+	/** Apply the shared feed transition before reconciling Herdr's pane-specific policy. */
+	handleActivityEvent(event: ActivityEvent): Promise<void> {
+		return this.#enqueue(async () => {
+			if (!this.#activityState.apply(event)) return;
+			if (event.type === "snapshot") {
+				for (const agent of this.#agents.values()) {
+					agent.activity = this.#activityState.get(agent.name);
+					if (agent.activity?.conversationId !== agent.conversationId) agent.activity = undefined;
+					const view = this.#activityView?.(agent.name, agent.conversationId);
+					if (view !== undefined) agent.view = view;
+				}
+			} else {
+				const agent = this.#agents.get(event.name);
+				if (agent !== undefined && agent.conversationId === event.conversationId) {
+					agent.activity = this.#activityState.get(event.name);
+					if (event.type === "removed") agent.active = false;
+					else {
+						const view = this.#activityView?.(event.name, event.conversationId);
+						if (view !== undefined) agent.view = view;
+					}
+				}
+			}
+			await this.#refresh();
+		});
+	}
+
 	#placement(exclude?: DisplaySlot): { anchorPaneId?: string; direction: HerdrSplitDirection } {
 		const last = this.#slots.filter((slot) => slot !== exclude).at(-1);
 		return last !== undefined
@@ -591,12 +620,13 @@ export class HerdrAgentMonitor {
 			this.#service.herdrOutputVersion(name),
 		]);
 		const activityView = this.#activityView?.(name, conversationId);
-		const watch = activityView === undefined ? await conversation.watch(BACKGROUND_CONTEXT) : undefined;
-		const view = activityView ?? watch!.value;
+		const view = activityView ?? { conversation: conversation as never, entries: [], docs: {} } as ConversationView;
+		const activity = this.#activityState.get(name);
 		const identity = identityFromView(view, { model: configured.model, thinking: configured.thinkingLevel });
 		const agent: WatchedAgent = {
-			name, conversationId, conversation, watch, view, identity,
-			active: false, order: ++this.#clock, idleSince: this.#clock,
+			name, conversationId, conversation, view,
+			...(activity?.conversationId === conversationId ? { activity } : {}),
+			identity, active: false, order: ++this.#clock, idleSince: this.#clock,
 		};
 		this.#agents.set(name, agent);
 		if (stored !== undefined) {
@@ -620,13 +650,6 @@ export class HerdrAgentMonitor {
 				catch (error) { this.#error(error, name); }
 			}
 		}
-		watch?.start(async (call) => {
-			if (call.kind !== "value" || this.#closed) return;
-			// Compatibility fallback for standalone monitor users. Runtime observers
-			// read the shared activity feed instead of installing a second watch.
-			agent.view = call.value;
-			void this.refresh();
-		});
 		return agent;
 	}
 
@@ -642,8 +665,6 @@ export class HerdrAgentMonitor {
 		// are included in the budget even if their agent is idle.
 		for (const summary of summaries) {
 			let agent = this.#agents.get(summary.name);
-			const sharedView = this.#activityView?.(summary.name, summary.conversationId);
-			if (agent !== undefined && sharedView !== undefined) agent.view = sharedView;
 			if (agent === undefined) {
 				try { agent = await this.#addAgent(summary.name, summary.conversationId); }
 				catch (error) { importFailed = true; this.#error(error, summary.name); continue; }
@@ -661,7 +682,9 @@ export class HerdrAgentMonitor {
 			} else if (!summary.active && agent.active) {
 				agent.idleSince = ++this.#clock;
 			}
-			agent.active = summary.active;
+			const activity = this.#activityState.get(summary.name);
+			agent.activity = activity?.conversationId === summary.conversationId ? activity : undefined;
+			agent.active = agent.activity?.active ?? summary.active;
 			agent.observed = true;
 			agent.workStart = summary.workStart;
 			agent.workKey = summary.workKey;
@@ -922,7 +945,6 @@ export class HerdrAgentMonitor {
 		if (this.#closed) return;
 		this.#closed = true;
 		await this.#tail;
-		await Promise.allSettled([...this.#agents.values()].flatMap((agent) => agent.watch === undefined ? [] : [agent.watch.stop()]));
 		this.#agents.clear();
 		// Panes are retained for resume. Budget changes, not runtime shutdown, close them.
 	}

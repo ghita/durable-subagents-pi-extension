@@ -13,6 +13,7 @@ import durableSubagents from "../src/index.ts";
 const display = vi.hoisted(() => ({
 	options: undefined as any,
 	refresh: vi.fn(async (): Promise<void> => undefined),
+	handleActivityEvent: vi.fn(async (): Promise<void> => undefined),
 	attach: vi.fn(async () => undefined),
 	track: vi.fn(async () => undefined),
 	close: vi.fn(async () => undefined),
@@ -25,6 +26,7 @@ vi.mock("../src/herdr-monitor.ts", () => ({
 		attachPersistedAgents = display.attach;
 		trackAgent = display.track;
 		refresh = display.refresh;
+		handleActivityEvent = display.handleActivityEvent;
 		setPaneLimit = display.setLimit;
 		close = display.close;
 	},

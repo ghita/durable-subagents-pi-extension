@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { HerdrAgentMonitor, HerdrCliApi, HerdrPaneMissingError, HerdrPaneCreationRejectedError, herdrApiFromEnvironment, herdrHeaderText, herdrMetadataForAgent } from "../src/herdr-monitor.ts";
 import type { HerdrApi, HerdrMetadata } from "../src/herdr-monitor.ts";
-import type { ConversationView, ConversationWatch } from "@earendil-works/pi-durable";
+import type { ConversationView } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { HerdrTarget } from "../src/agent-service.ts";
 
@@ -262,17 +262,10 @@ describe("Herdr append-only agent panes", () => {
 		const initialView = view({
 			"pi.agent": { model: { provider: "test-provider", modelId: "test-model" }, thinkingLevel: "high" },
 		}, initialEntries);
-		let listener: ((call: any, context: any) => Promise<void>) | undefined;
-		const watch = {
-			value: initialView,
-			start: (callback: typeof listener) => { listener = callback; },
-			stop: vi.fn(async () => ({ kind: "stopped" as const })),
-			closed: Promise.resolve({ kind: "stopped" as const }),
-		} as unknown as ConversationWatch;
+		let currentView = initialView;
 		const conversation = {
 			agent: vi.fn(async () => ({ model: { provider: "test-provider", modelId: "test-model" }, thinkingLevel: "high" })),
-			watch: vi.fn(async () => watch),
-			entries: vi.fn(async () => ({ items: initialView.entries })),
+			entries: vi.fn(async () => ({ items: currentView.entries })),
 		};
 		const target: HerdrTarget = { tabId: "w1:t3", paneId: "w1:p3" };
 		const service = {
@@ -301,8 +294,10 @@ describe("Herdr append-only agent panes", () => {
 			cwd: "C:/project",
 			harness: { conversation: vi.fn(async () => conversation) } as never,
 			service: service as never,
+			activityView: () => currentView,
 		});
 
+		await monitor.handleActivityEvent({ type: "snapshot", sequence: 0, agents: [] });
 		await monitor.trackAgent("researcher", "conversation-1" as never);
 		expect(api.createPane).toHaveBeenCalledWith("C:/project", "researcher", undefined, "right");
 		expect(service.setHerdrTarget).toHaveBeenCalledWith("researcher", target, true);
@@ -328,8 +323,8 @@ describe("Herdr append-only agent panes", () => {
 		const nextView = view({
 			"pi.agent": { model: { provider: "openai", modelId: "gpt-next" }, thinkingLevel: "low" },
 		}, nextEntries);
-		await listener?.({ kind: "value", value: nextView, ops: [], retired: false }, BACKGROUND_CONTEXT);
-		await monitor.refresh();
+		currentView = nextView;
+		await monitor.handleActivityEvent({ type: "state", sequence: 1, name: "researcher", conversationId: "conversation-1" as never, active: true, lines: [] });
 		expect(appendText).toHaveBeenCalledTimes(2);
 		expect(appendText.mock.calls[1]?.[1]).toBe([
 			"[config] Model changed: openai/gpt-next",
@@ -337,12 +332,12 @@ describe("Herdr append-only agent panes", () => {
 			"[user input]\nSecond task.",
 			"[assistant]\nI’ll handle that too.",
 		].join("\n\n"));
-		await listener?.({ kind: "value", value: nextView, ops: [], retired: false }, BACKGROUND_CONTEXT);
+		await monitor.handleActivityEvent({ type: "activity", sequence: 2, name: "researcher", conversationId: "conversation-1" as never, line: "[assistant]\nI’ll handle that too." });
 		expect(appendText).toHaveBeenCalledTimes(2);
 		expect(api.reportMetadata).toHaveBeenCalledTimes(2);
 
 		await monitor.close();
-		expect(watch.stop).toHaveBeenCalledOnce();
+		expect(conversation).not.toHaveProperty("watch");
 	});
 
 });

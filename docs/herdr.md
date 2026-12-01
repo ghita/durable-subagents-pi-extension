@@ -2,6 +2,12 @@
 
 When the extension runs in a Herdr-managed pane, it can show managed-agent activity in a bounded pool of non-focused panes in the current tab. **The default budget is 3 panes.** This limits displays, not agents: overflow agents keep executing and reporting normally, without creating overflow tabs. The main Pi pane and unrelated terminals do not count toward the budget.
 
+## Shared activity state and display policy
+
+The ordered managed-agent activity feed is the shared source of visible activity for both Herdr and HC observers. Each observer begins from a complete snapshot, then applies sequence-ordered activity, state, and removal events. Snapshots replace cached activity; activity events append lines; state events replace the current line set and active status. Conversation identity and sequence checks prevent delayed events from an older conversation from changing current state. Herdr obtains pane-scheduling metadata such as work keys, work-start boundaries, and arrival order from `AgentService`; it does not install a second conversation watch or re-read activity views during pane reconciliation.
+
+The observers deliberately have different display policies. Herdr places output into a durable, budgeted pool of panes, prioritizes active work, reuses and persists assignments, and retains panes for resume/recovery. HC uses separately owned child terminals, creating a terminal for active agents and retaining only a small bounded set of idle renderers. Both consume the same activity state, but their pane/terminal lifecycle, placement, and retention rules remain independent.
+
 ## Requirements
 
 The integration is enabled only when `HERDR_ENV=1` and `HERDR_WORKSPACE_ID` are present and the `herdr` CLI is available. Display failures never stop agent work.
