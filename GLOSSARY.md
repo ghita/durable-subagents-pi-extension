@@ -22,6 +22,10 @@ _Avoid_: Agent name (when referring to a preset)
 A named background agent controlled by the main agent. It can be active while doing work or idle while remaining available for more work.
 _Avoid_: Anonymous agent
 
+**Managed-agent runtime**:
+The host-facing capability that coordinates managed-agent work and exposes agent state and reports.
+_Avoid_: Subagent runtime
+
 **Active agent**:
 A managed agent that currently has work in progress.
 _Avoid_: Running agent (when meaning registered-but-idle agents too)

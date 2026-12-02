@@ -31,5 +31,8 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Validate package contents
+      - name: Validate adapter package contents
         run: npm pack --dry-run
+
+      - name: Build, pack, and import the independent runtime package
+        run: npm run check:runtime-package

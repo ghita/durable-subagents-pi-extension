@@ -26,7 +26,7 @@ import { InMemoryTelemetryContext, type TelemetryContext } from "@earendil-works
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentService } from "../src/agent-service.ts";
 import type { AgentPreset, PresetCatalog } from "../src/presets.ts";
-import { SubagentsDoc } from "../src/agent-state.ts";
+import { PiManagedAgentsDoc, SubagentsDoc } from "../src/agent-state.ts";
 import { SubagentTasksExtension } from "../src/tasks.ts";
 
 const directories: string[] = [];
@@ -51,7 +51,7 @@ async function setup(
 	const faux = fauxProvider({
 		tokensPerSecond,
 		tokenSize: { min: 1, max: 1 },
-		models: [{ id: "faux-parent" }, { id: "faux-pinned" }],
+		models: [{ id: "faux-parent" }, { id: "faux-pinned" }, { id: "faux-new-parent" }],
 	});
 	faux.setResponses(responses.map((text) => fauxAssistantMessage(text)));
 	const models = createModels();
@@ -113,10 +113,10 @@ describe("AgentService durable lifecycle", () => {
 		expect(await service.herdrPaneCreationPending()).toBe(false);
 		await service.setHerdrPaneCreationPending(true);
 		expect(await service.herdrPaneCreationPending()).toBe(true);
-		await expect(harness.snapshot(SubagentsDoc, root.id, BACKGROUND_CONTEXT))
+		await expect(harness.snapshot(PiManagedAgentsDoc, root.id, BACKGROUND_CONTEXT))
 			.resolves.toMatchObject({ herdrPaneCreationPending: true });
 		const advance = vi.fn();
-		const observation = await harness.observeDoc(SubagentsDoc, root.id, { advance, end: () => undefined }, BACKGROUND_CONTEXT);
+		const observation = await harness.observeDoc(PiManagedAgentsDoc, root.id, { advance, end: () => undefined }, BACKGROUND_CONTEXT);
 		try {
 			for (let index = 0; index < 3; index++) {
 				expect(await service.herdrPaneCreationPending()).toBe(true);
@@ -142,7 +142,7 @@ describe("AgentService durable lifecycle", () => {
 		await service.setHerdrOutputVersion("pane-owner", 17);
 		const target = { tabId: "tab", paneId: "first-pane" };
 		const observed: unknown[] = [];
-		const observation = await harness.observeDoc(SubagentsDoc, root.id, {
+		const observation = await harness.observeDoc(PiManagedAgentsDoc, root.id, {
 			advance: (call) => { if (call.kind === "value") observed.push(call.value); },
 			end: () => undefined,
 		}, BACKGROUND_CONTEXT);
@@ -614,6 +614,7 @@ describe("AgentService durable lifecycle", () => {
 			tools: ["read"],
 			modelTools: ["read"],
 		});
+		expect(config?.instructions).toContain(preset.instructions);
 		expect(agent?.tools.map((tool) => tool.name)).toEqual(["read"]);
 	});
 
@@ -817,9 +818,23 @@ describe("AgentService durable lifecycle", () => {
 
 	it("reopens a child run and pending reporter from the same SQLite sidecar", async () => {
 		const slowAnswer = "x".repeat(250);
-		const setupResult = await setup([slowAnswer], 1);
+		const pinnedPreset: AgentPreset = {
+			id: "pinned-reopen",
+			description: "Keep the explicitly selected settings when the root changes.",
+			instructions: "Remain pinned after reopen.",
+			model: { provider: "faux", modelId: "faux-pinned" },
+			thinking: "low",
+		};
+		const presets: PresetCatalog = { entries: new Map([[pinnedPreset.id, { preset: pinnedPreset }]]), valid: new Map([[pinnedPreset.id, pinnedPreset]]) };
+		const setupResult = await setup([slowAnswer], 1, presets);
 		const { service, harness, faux, models, durableRegistry, cwd, directory, modelRegistry, parentModel } = setupResult;
 		const spawned = await service.spawn("resumable", undefined, "Keep working across restart.");
+		const pinned = await service.spawn("pinned-agent", pinnedPreset.id, "Keep this agent pinned across restart.");
+		await service.stop("pinned-agent");
+		await harness.waitForTask(pinned.reporterTaskId, BACKGROUND_CONTEXT);
+		for (const report of await service.pendingReports()) {
+			if (report.agentName === "pinned-agent") await service.markReportDelivered(report.id);
+		}
 
 		const deadline = Date.now() + 3_000;
 		while (!(await service.status("resumable")).active && Date.now() < deadline) {
@@ -827,7 +842,7 @@ describe("AgentService durable lifecycle", () => {
 		}
 		expect((await service.status("resumable")).active).toBe(true);
 		await service.setHerdrPaneCreationPending(true);
-		const displayBeforeRestart = (await service.herdrDisplayAgents())[0]!;
+		const displayBeforeRestart = (await service.herdrDisplayAgents()).find(({ name }) => name === "resumable")!;
 		expect(displayBeforeRestart.workStart).toEqual(expect.any(Number));
 
 		const openIndex = openHarnesses.indexOf(harness);
@@ -835,6 +850,7 @@ describe("AgentService durable lifecycle", () => {
 		await harness.close(BACKGROUND_CONTEXT);
 		faux.appendResponses([fauxAssistantMessage("Recovered after restart.")]);
 
+		const refreshedParent = { provider: parentModel.provider, modelId: "faux-new-parent" };
 		const reopened = await Harness.open(await openNodeSqliteStorage(join(directory, "session.sqlite")), {
 			models,
 			registry: durableRegistry,
@@ -843,7 +859,7 @@ describe("AgentService durable lifecycle", () => {
 		}, BACKGROUND_CONTEXT);
 		openHarnesses.push(reopened);
 		const root = await reopened.root(BACKGROUND_CONTEXT, {
-			agent: { model: parentModel, thinkingLevel: "off", extensions: [CodingTools] },
+			agent: { model: refreshedParent, thinkingLevel: "high", extensions: [CodingTools] },
 		});
 		const reopenedService = new AgentService({
 			harness: reopened,
@@ -851,8 +867,15 @@ describe("AgentService durable lifecycle", () => {
 			cwd,
 			presets: { entries: new Map(), valid: new Map() },
 			modelRegistry,
-			parentModel,
-			parentThinking: "off",
+			parentModel: refreshedParent,
+			parentThinking: "high",
+		});
+		expect(await root.agent(BACKGROUND_CONTEXT)).toMatchObject({ model: parentModel, thinkingLevel: "off" });
+		await reopenedService.initialize();
+		expect(await root.agent(BACKGROUND_CONTEXT)).toMatchObject({ model: refreshedParent, thinkingLevel: "high" });
+		expect(await reopened.snapshot(AgentDoc, spawned.conversationId, BACKGROUND_CONTEXT)).toMatchObject({ model: refreshedParent, thinkingLevel: "high" });
+		expect(await reopened.snapshot(AgentDoc, pinned.conversationId, BACKGROUND_CONTEXT)).toMatchObject({
+			model: { provider: "faux", modelId: "faux-pinned" }, thinkingLevel: "low",
 		});
 		expect(await reopenedService.herdrPaneCreationPending()).toBe(true);
 		reopened.resume();
@@ -862,7 +885,8 @@ describe("AgentService durable lifecycle", () => {
 			conversationId: spawned.conversationId,
 			incomingCount: 1,
 		});
-		expect((await reopenedService.herdrDisplayAgents())[0]).toEqual({ ...displayBeforeRestart, active: false });
+		expect((await reopenedService.herdrDisplayAgents()).find(({ name }) => name === "resumable"))
+			.toEqual({ ...displayBeforeRestart, active: false });
 		expect(await reopenedService.herdrPaneCreationPending()).toBe(true);
 		await reopenedService.setHerdrPaneCreationPending(false);
 		expect(await reopenedService.herdrPaneCreationPending()).toBe(false);

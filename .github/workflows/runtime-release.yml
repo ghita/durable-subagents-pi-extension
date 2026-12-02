@@ -1,0 +1,42 @@
+name: Publish managed-agent runtime
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: runtime-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish-runtime:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          registry-url: https://registry.npmjs.org
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Typecheck and build declarations
+        run: npm run typecheck
+
+      - name: Verify the independent package tarball and import
+        run: npm run check:runtime-package
+
+      - name: Publish pi-durable-subagents with provenance
+        run: npm publish --workspace pi-durable-subagents --provenance
