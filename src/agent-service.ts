@@ -208,10 +208,11 @@ function choosePreset(catalog: PresetCatalog, requestedName: string | undefined,
 	presetId: string | null;
 	baseName: string;
 } {
-	if (requestedPresetId !== undefined && !catalog.entries.has(requestedPresetId)) {
-		throw new Error(`Preset "${requestedPresetId}" was not found.`);
+	const explicitPresetId = requestedPresetId === "" ? undefined : requestedPresetId;
+	if (explicitPresetId !== undefined && !catalog.entries.has(explicitPresetId)) {
+		throw new Error(`Preset "${explicitPresetId}" was not found.`);
 	}
-	const selectedId = requestedPresetId ?? (requestedName !== undefined && catalog.entries.has(requestedName) ? requestedName : undefined);
+	const selectedId = explicitPresetId ?? (requestedName !== undefined && catalog.entries.has(requestedName) ? requestedName : undefined);
 	const preset = getPresetOrFallback(catalog, selectedId);
 	const baseName = requestedName ?? selectedId;
 	if (baseName === undefined) throw new Error("Spawn needs a meaningful name, or a preset ID to use as its name.");
