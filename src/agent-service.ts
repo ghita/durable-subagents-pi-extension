@@ -101,6 +101,9 @@ export class AgentService {
 
 	async initialize(): Promise<void> {
 		await this.root.commit(async (tx) => { await tx.doc(PiManagedAgentsDoc, this.root.id); }, BACKGROUND_CONTEXT);
+		// Durable.root() returns an existing root without applying the supplied open-time agent config.
+		// Reconcile it and inherited children on every Pi runtime reopen, not only after a later model event.
+		await this.updateInherited(this.#parentModel, this.#parentThinking);
 	}
 
 	async #piState(): Promise<PiManagedAgentsState> {
