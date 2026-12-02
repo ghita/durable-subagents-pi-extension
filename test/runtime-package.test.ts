@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { createRegistry, defineDoc, Harness, UserEntry, type Extension, type JsonObject } from "@earendil-works/pi-durable";
+import { createRegistry, defineDoc, Harness, MemoryStorage, UserEntry, type Extension, type JsonObject, type Storage } from "@earendil-works/pi-durable";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -26,7 +26,7 @@ function modelSetup(responses: string[] = []) {
 async function directory(): Promise<string> {
 	const result = await mkdtemp(join(tmpdir(), "pi-durable-subagents-package-")); directories.push(result); return result;
 }
-function openOptions(storage: Awaited<ReturnType<typeof openNodeSqliteStorage>>, modelSetupResult: ReturnType<typeof modelSetup>, extra: Extension[] = []) {
+function openOptions(storage: Storage, modelSetupResult: ReturnType<typeof modelSetup>, extra: Extension[] = []) {
 	return {
 		storage,
 		models: modelSetupResult.models,
@@ -98,6 +98,31 @@ describe("independent Durable managed-agent runtime package", () => {
 			expect(await resumed.service.pendingReports()).toEqual([]);
 			expect(await resumed.service.status("reporter")).toMatchObject({ outgoingCount: 1 });
 		} finally { await resumed.close(); }
+	});
+
+	it("closes transferred storage once when validation fails before Harness construction", async () => {
+		const storage = new MemoryStorage();
+		const closeStorage = vi.spyOn(storage, "close");
+		await expect(openManagedAgentRuntime(openOptions(storage, modelSetup(), [{ name: "coding-tools" } as Extension])))
+			.rejects.toThrow(/reserved or duplicated/);
+		expect(closeStorage).toHaveBeenCalledTimes(1);
+	});
+
+	it("closes transferred storage once when Harness.open already closed it after an internal failure", async () => {
+		const storage = new MemoryStorage();
+		const closeStorage = vi.spyOn(storage, "close");
+		const failOpenTasks = vi.fn(async () => { throw new Error("injected scheduler-open failure"); });
+		const failingStorage = new Proxy(storage, {
+			get(target, property) {
+				if (property === "scanTasks") return failOpenTasks;
+				const value = Reflect.get(target, property, target) as unknown;
+				return typeof value === "function" ? value.bind(target) : value;
+			},
+		}) as Storage;
+		await expect(openManagedAgentRuntime(openOptions(failingStorage, modelSetup())))
+			.rejects.toThrow(/injected scheduler-open failure/);
+		expect(failOpenTasks).toHaveBeenCalledOnce();
+		expect(closeStorage).toHaveBeenCalledTimes(1);
 	});
 
 	it("explicitly rejects v1 documents without migration or parallel v2 initialization and cleans acquired resources", async () => {

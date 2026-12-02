@@ -40,6 +40,22 @@ export interface ManagedAgentRuntime {
 }
 
 const LEGACY_DOCUMENT_KIND = "app.durable-subagents";
+
+/** Guard the caller-owned backend against Harness.open() cleanup followed by this wrapper's fallback cleanup. */
+function transferStorage(storage: Storage): Storage {
+	let closeResult: Promise<void> | undefined;
+	const closeOnce: Storage["close"] = (context) => {
+		closeResult ??= Promise.resolve().then(() => storage.close(context));
+		return closeResult;
+	};
+	return new Proxy(storage, {
+		get(target, property) {
+			if (property === "close") return closeOnce;
+			const value = Reflect.get(target, property, target) as unknown;
+			return typeof value === "function" ? value.bind(target) : value;
+		},
+	});
+}
 async function rejectLegacyDocument(storage: Storage, rootId: Conversation["id"]): Promise<void> {
 	const record = await storage.findDocument({ kind: LEGACY_DOCUMENT_KIND, scope: { kind: "conversation", conversationId: rootId } }, "current", BACKGROUND_CONTEXT);
 	if (record === undefined) return;
@@ -61,6 +77,7 @@ async function rejectLegacyDocument(storage: Storage, rootId: Conversation["id"]
  * The root and Harness returned here are borrowed handles; close only the runtime.
  */
 export async function openManagedAgentRuntime(options: OpenManagedAgentRuntimeOptions): Promise<ManagedAgentRuntime> {
+	const storage = transferStorage(options.storage);
 	let sandbox: CodemodeSandbox | undefined;
 	let harness: Awaited<ReturnType<typeof Harness.open>> | undefined;
 	let closed = false;
@@ -77,7 +94,7 @@ export async function openManagedAgentRuntime(options: OpenManagedAgentRuntimeOp
 			seen.add(extension.name);
 			registry.install(extension);
 		}
-		harness = await Harness.open(options.storage, {
+		harness = await Harness.open(storage, {
 			models: options.models,
 			registry,
 			...(options.telemetry === undefined ? {} : { telemetry: options.telemetry }),
@@ -89,7 +106,7 @@ export async function openManagedAgentRuntime(options: OpenManagedAgentRuntimeOp
 			extensions: options.rootAgent?.extensions ?? [CodingTools],
 		};
 		const root = await harness.root(BACKGROUND_CONTEXT, { agent: rootAgent });
-		await rejectLegacyDocument(options.storage, root.id);
+		await rejectLegacyDocument(storage, root.id);
 		await root.commit(async (tx) => { await tx.doc(ManagedAgentsDoc, root.id); }, BACKGROUND_CONTEXT);
 		const service = new ManagedAgentService({
 			harness, root, cwd: options.cwd, models: options.models, telemetry: options.telemetry,
@@ -109,7 +126,7 @@ export async function openManagedAgentRuntime(options: OpenManagedAgentRuntimeOp
 		// The original initialization error is more useful than cleanup errors, but every owned resource is attempted.
 		try {
 			if (harness !== undefined) await harness.close(BACKGROUND_CONTEXT);
-			else await options.storage.close(BACKGROUND_CONTEXT);
+			else await storage.close(BACKGROUND_CONTEXT);
 		} catch { /* preserve the initialization failure */ }
 		try { await sandbox?.close(); } catch { /* preserve the initialization failure */ }
 		throw error;
