@@ -38,6 +38,10 @@ flowchart LR
 
 The main-agent/sub-agent communication design was inspired by [Pi's background subagent example](https://github.com/earendil-works/pi/blob/main/packages/durable/test/examples/22-subagent-background.ts).
 
+### Reusable Node.js managed-agent runtime
+
+The execution service is also published independently as [`pi-durable-subagents`](./packages/pi-durable-subagents). It is a Node.js ESM package with TypeScript declarations and does not depend on `pi-coding-agent`. Hosts provide Durable storage, a Durable-native model catalog and execution environment, optional telemetry, and any extra Durable extensions. The Pi extension remains responsible for Pi presets, model bridging, session storage, activity observers/feed, telemetry exporters, and Pi report delivery. See the [runtime package guide](./packages/pi-durable-subagents/README.md) and [ADR-0003](./docs/adr/adr-0003-managed-agent-runtime-package-and-v2-state.md) for its API, ownership contract, release path, and v2 persistence choice.
+
 ## Install
 
 Install from npm:
@@ -202,6 +206,9 @@ Run the offline checks with:
 ```sh
 npm test
 npm run typecheck
+npm run check:runtime-package
 ```
+
+The runtime check builds and packs `pi-durable-subagents`, then imports the extracted tarball rather than the workspace link.
 
 The optional `npm run test:model-bridge` makes a real model request through Pi's configured provider authentication and is not part of the offline test suite. It uses Pi's configured default model, or you can set `PI_DURABLE_MODEL=provider/model` to choose one.

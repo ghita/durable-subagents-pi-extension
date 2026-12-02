@@ -1,0 +1,41 @@
+{
+  "name": "pi-durable-subagents",
+  "version": "1.0.0",
+  "description": "Reusable Node.js Durable managed-agent runtime",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ghita/durable-subagents-pi-extension.git",
+    "directory": "packages/pi-durable-subagents"
+  },
+  "homepage": "https://github.com/ghita/durable-subagents-pi-extension#readme",
+  "files": ["dist", "README.md", "CHANGELOG.md", "LICENSE"],
+  "engines": { "node": ">=22.19.0" },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "clean": "node scripts/clean.mjs",
+    "build": "npm run clean && tsc -p tsconfig.build.json",
+    "prepublishOnly": "npm run build",
+    "pack:check": "npm run build && npm pack --dry-run"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-durable": "^1.5.2",
+    "@earendil-works/pi-ai": "^1.5.2",
+    "@earendil-works/chord": "^1.5.2"
+  },
+  "dependencies": {
+    "@earendil-works/pi-codemode": "^1.5.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.19",
+    "typescript": "^6.0.3"
+  }
+}

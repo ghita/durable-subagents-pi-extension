@@ -1,0 +1,33 @@
+# pi-durable-subagents
+
+A Node.js ESM managed-agent runtime over `@earendil-works/pi-durable`. This package has no dependency on `pi-coding-agent`; hosts supply their Durable-native model catalog, storage, execution environment, optional telemetry, and additional Durable extensions.
+
+```ts
+import { openManagedAgentRuntime } from "pi-durable-subagents";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { createModels } from "@earendil-works/pi-ai/models";
+
+const runtime = await openManagedAgentRuntime({
+  storage: await openNodeSqliteStorage("./agents.sqlite"),
+  models: createModels(),
+  env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? process.cwd() }),
+  rootAgent: { model: { provider: "provider", modelId: "model" } },
+});
+try {
+  await runtime.service.spawn({ name: "researcher", message: "Summarize the project." });
+  const reports = await runtime.service.pendingReports();
+  for (const report of reports) {
+    await deliverToHost(report);
+    await runtime.service.markReportDelivered(report.id);
+  }
+} finally {
+  await runtime.close();
+}
+```
+
+The runtime selects Durable `CodingTools` by default. Code Mode and extensions passed to `openManagedAgentRuntime({ extensions })` are registered but not enabled for an agent unless that agent's native Durable `config.extensions` selects them. Runtime-owned telemetry instrumentation uses the optional `telemetry` context; exporter configuration and shutdown remain host-owned.
+
+Passing storage transfers ownership immediately. `runtime.close()` closes the Harness (and thus storage) and the Code Mode sandbox. Do not separately close the returned borrowed `harness` or `root`, or the transferred storage. Models, environment, telemetry/exporters, additional extension definitions, and resources owned by those extensions remain host-owned and should be closed by the host after `runtime.close()`. If initialization fails, runtime-owned resources and transferred storage are cleaned up before the promise rejects.
+
+The `app.durable-subagents` document is version 2. Version 1 is explicitly rejected; there is no migration. The document is initialized lazily when the runtime opens, and contains only managed-agent execution and report-delivery state.

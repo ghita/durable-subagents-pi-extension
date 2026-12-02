@@ -26,7 +26,7 @@ import { InMemoryTelemetryContext, type TelemetryContext } from "@earendil-works
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentService } from "../src/agent-service.ts";
 import type { AgentPreset, PresetCatalog } from "../src/presets.ts";
-import { SubagentsDoc } from "../src/agent-state.ts";
+import { PiManagedAgentsDoc, SubagentsDoc } from "../src/agent-state.ts";
 import { SubagentTasksExtension } from "../src/tasks.ts";
 
 const directories: string[] = [];
@@ -113,10 +113,10 @@ describe("AgentService durable lifecycle", () => {
 		expect(await service.herdrPaneCreationPending()).toBe(false);
 		await service.setHerdrPaneCreationPending(true);
 		expect(await service.herdrPaneCreationPending()).toBe(true);
-		await expect(harness.snapshot(SubagentsDoc, root.id, BACKGROUND_CONTEXT))
+		await expect(harness.snapshot(PiManagedAgentsDoc, root.id, BACKGROUND_CONTEXT))
 			.resolves.toMatchObject({ herdrPaneCreationPending: true });
 		const advance = vi.fn();
-		const observation = await harness.observeDoc(SubagentsDoc, root.id, { advance, end: () => undefined }, BACKGROUND_CONTEXT);
+		const observation = await harness.observeDoc(PiManagedAgentsDoc, root.id, { advance, end: () => undefined }, BACKGROUND_CONTEXT);
 		try {
 			for (let index = 0; index < 3; index++) {
 				expect(await service.herdrPaneCreationPending()).toBe(true);
@@ -142,7 +142,7 @@ describe("AgentService durable lifecycle", () => {
 		await service.setHerdrOutputVersion("pane-owner", 17);
 		const target = { tabId: "tab", paneId: "first-pane" };
 		const observed: unknown[] = [];
-		const observation = await harness.observeDoc(SubagentsDoc, root.id, {
+		const observation = await harness.observeDoc(PiManagedAgentsDoc, root.id, {
 			advance: (call) => { if (call.kind === "value") observed.push(call.value); },
 			end: () => undefined,
 		}, BACKGROUND_CONTEXT);
@@ -614,6 +614,7 @@ describe("AgentService durable lifecycle", () => {
 			tools: ["read"],
 			modelTools: ["read"],
 		});
+		expect(config?.instructions).toContain(preset.instructions);
 		expect(agent?.tools.map((tool) => tool.name)).toEqual(["read"]);
 	});
 

@@ -1,6 +1,7 @@
 {
   "name": "pi-durable-subagents-extension",
   "version": "0.4.0",
+  "workspaces": ["packages/pi-durable-subagents"],
   "description": "Persistent background agents for Pi",
   "type": "module",
   "license": "MIT",
@@ -42,9 +43,11 @@
     ]
   },
   "scripts": {
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "typecheck": "tsc --noEmit",
+    "build:runtime": "npm --workspace pi-durable-subagents run build",
+    "test": "npm run build:runtime && vitest run",
+    "test:watch": "npm run build:runtime && vitest",
+    "typecheck": "npm run build:runtime && tsc --noEmit",
+    "check:runtime-package": "npm run build:runtime && node scripts/check-runtime-package.mjs",
     "test:model-bridge": "node --experimental-strip-types test/model-bridge-smoke.ts"
   },
   "peerDependencies": {
@@ -62,6 +65,7 @@
     "vitest": "^4.1.12"
   },
   "dependencies": {
+    "pi-durable-subagents": "1.0.0",
     "@earendil-works/pi-codemode": "^1.5.2",
     "@earendil-works/pi-durable": "^1.5.2",
     "@opentelemetry/api": "^1.9.1",
