@@ -586,6 +586,67 @@ describe("AgentService durable lifecycle", () => {
 		expect(await service.status("legacy-agent")).toMatchObject({ incomingCount: 0, outgoingCount: 0 });
 	});
 
+	it("uses a matching preset name when presetId is empty", async () => {
+		const preset: AgentPreset = {
+			id: "named-preset",
+			description: "A preset selected by the agent name.",
+			instructions: "Use the named preset configuration.",
+			model: { provider: "faux", modelId: "faux-pinned" },
+			thinking: "low",
+			tools: ["read"],
+		};
+		const presets: PresetCatalog = {
+			entries: new Map([[preset.id, { preset }]]),
+			valid: new Map([[preset.id, preset]]),
+		};
+		const { service, harness } = await setup(["Done."], 100_000, presets);
+
+		const spawned = await service.spawn(preset.id, "", "Use the preset matching this name.");
+		await harness.waitForTask(spawned.reporterTaskId, BACKGROUND_CONTEXT);
+		const child = await harness.conversation(spawned.conversationId, BACKGROUND_CONTEXT);
+		const agent = await child?.agent(BACKGROUND_CONTEXT);
+		const config = await harness.snapshot(AgentDoc, spawned.conversationId, BACKGROUND_CONTEXT);
+
+		expect(await service.list()).toMatchObject([{ name: preset.id, presetId: preset.id }]);
+		expect(config).toMatchObject({
+			model: preset.model,
+			thinkingLevel: preset.thinking,
+			tools: ["read"],
+			modelTools: ["read"],
+		});
+		expect(agent?.tools.map((tool) => tool.name)).toEqual(["read"]);
+	});
+
+	it("uses generic configuration when an empty presetId has no matching name", async () => {
+		const sandbox = new CodemodeSandbox();
+		codemodeSandboxes.push(sandbox);
+		const codemodeExtension = createCodemodeExtension({ sandbox, models: false });
+		const preset: AgentPreset = {
+			id: "scout",
+			description: "A separate Code Mode preset.",
+			instructions: "Use Code Mode.",
+			codemode: true,
+		};
+		const presets: PresetCatalog = {
+			entries: new Map([[preset.id, { preset }]]),
+			valid: new Map([[preset.id, preset]]),
+		};
+		const { service, harness, parentModel } = await setup(["Done."], 100_000, presets, undefined, codemodeExtension);
+
+		const spawned = await service.spawn("unconfigured", "", "Use the generic configuration.");
+		await harness.waitForTask(spawned.reporterTaskId, BACKGROUND_CONTEXT);
+		const child = await harness.conversation(spawned.conversationId, BACKGROUND_CONTEXT);
+		const agent = await child?.agent(BACKGROUND_CONTEXT);
+		const config = await harness.snapshot(AgentDoc, spawned.conversationId, BACKGROUND_CONTEXT);
+
+		expect(await service.list()).toMatchObject([{ name: "unconfigured", presetId: null }]);
+		expect(config).toMatchObject({ model: parentModel, thinkingLevel: "off" });
+		expect(config?.tools).toBeUndefined();
+		expect(config?.modelTools).toBeUndefined();
+		expect(agent?.extensions.map((extension) => extension.name)).toEqual(["coding-tools"]);
+		expect(agent?.tools.map((tool) => tool.name)).toEqual(["read", "write", "edit", "bash"]);
+	});
+
 	it("rejects missing and invalid explicitly requested presets before creating any managed agent", async () => {
 		const presets: PresetCatalog = {
 			entries: new Map([["broken", { error: "Invalid fixture definition." }]]),
