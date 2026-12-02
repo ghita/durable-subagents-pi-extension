@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
-import { AssistantEntry, ToolResultEntry, UserEntry, type AgentState, type ConversationId, type ConversationView, type ConversationWatch, type EntryId, type Harness, type ModelRef, type Conversation, type Cursor } from "@earendil-works/pi-durable";
+import { type AgentState, type ConversationId, type ConversationView, type EntryId, type Harness, type ModelRef } from "@earendil-works/pi-durable";
+import { ActivityEventState, type ActivityEvent, type ActivityState } from "./activity-feed.ts";
 import type { AgentService, HerdrTarget } from "./agent-service.ts";
 
 const execFileAsync = promisify(execFile);
@@ -326,8 +326,6 @@ export function herdrApiFromEnvironment(
 	};
 }
 
-const TOOL_ARGUMENT_LIMIT = 500;
-
 type AgentIdentity = { model?: ModelRef; thinking: string };
 
 function stringValue(value: unknown): string | undefined {
@@ -337,13 +335,6 @@ function stringValue(value: unknown): string | undefined {
 function cleanText(text: string, limit = 240): string {
 	const cleaned = text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/\s{2,}/g, " ");
 	return cleaned.length > limit ? `${cleaned.slice(0, limit - 1)}…` : cleaned;
-}
-
-/** Keep readable line breaks while removing terminal control characters from conversation content. */
-function cleanTerminalText(text: string): string {
-	return text
-		.replace(/\r\n?/g, "\n")
-		.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "");
 }
 
 function modelLabel(model: ModelRef | undefined): string {
@@ -360,6 +351,15 @@ function identityFromView(view: ConversationView, fallback: AgentIdentity): Agen
 
 function sameModel(left: ModelRef | undefined, right: ModelRef | undefined): boolean {
 	return left?.provider === right?.provider && left?.modelId === right?.modelId;
+}
+
+function activityProjectionIdentity(activity: ActivityState): string {
+	return createHash("sha256").update(JSON.stringify([
+		activity.workKey ?? null,
+		activity.workStart ?? null,
+		activity.projectionReady !== false,
+		activity.lines,
+	])).digest("hex");
 }
 
 export function herdrMetadataForAgent(name: string, model: ModelRef | undefined, thinking: string): HerdrMetadata {
@@ -381,75 +381,11 @@ export function herdrHeaderText(name: string, model: ModelRef | undefined, think
 	].join("\n");
 }
 
-function userInputText(message: UserMessage | undefined): string {
-	if (message?.role !== "user") return "";
-	const content = typeof message.content === "string"
-		? message.content
-		: message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
-	return cleanTerminalText(content);
-}
-
-function assistantResponseText(message: AssistantMessage | undefined): string {
-	if (message?.role !== "assistant") return "";
-	return cleanTerminalText(message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join(""));
-}
-
-function truncatedArguments(args: unknown): string {
-	let serialized: string;
-	try {
-		serialized = JSON.stringify(args) ?? "{}";
-	} catch {
-		serialized = "{}";
-	}
-	serialized = cleanTerminalText(serialized).replace(/\s+/g, " ");
-	return serialized.length > TOOL_ARGUMENT_LIMIT
-		? `${serialized.slice(0, TOOL_ARGUMENT_LIMIT - 1)}…`
-		: serialized;
-}
-
-function recordToolCalls(entries: ConversationView["entries"], calls: Map<string, ToolCall>): void {
-	for (const entry of entries) {
-		if (!AssistantEntry.is(entry)) continue;
-		const message = entry.model?.[0] as AssistantMessage | undefined;
-		for (const part of message?.content ?? []) {
-			if (part.type === "toolCall") calls.set(part.id, part);
-		}
-	}
-}
-
-function appendEntryLine(entry: ConversationView["entries"][number], calls: Map<string, ToolCall>): string | undefined {
-	if (UserEntry.is(entry)) {
-		const message = entry.model?.[0] as UserMessage | undefined;
-		const text = userInputText(message);
-		return text.trim() === "" ? undefined : `[user input]\n${text}`;
-	}
-	if (AssistantEntry.is(entry)) {
-		const message = entry.model?.[0] as AssistantMessage | undefined;
-		const text = assistantResponseText(message);
-		return text.trim() === "" ? undefined : `[assistant]\n${text}`;
-	}
-	if (ToolResultEntry.is(entry)) {
-		const result = entry.model?.[0] as ToolResultMessage | undefined;
-		if (result?.role !== "toolResult") return undefined;
-		const call = calls.get(result.toolCallId);
-		const name = cleanText(call?.name ?? result.toolName, 100);
-		const args = truncatedArguments(call?.arguments ?? {});
-		calls.delete(result.toolCallId);
-		return `[tool] ${name} ${args} — ${result.isError ? "failed" : "finished"}`;
-	}
-	return undefined;
-}
-
-function latestEntryId(view: ConversationView): EntryId | undefined {
-	return view.entries.at(-1)?.id ?? view.before;
-}
-
 type WatchedAgent = {
 	name: string;
 	conversationId: ConversationId;
-	conversation: Conversation;
-	watch?: ConversationWatch;
 	view: ConversationView;
+	activity: ActivityState;
 	identity: AgentIdentity;
 	active: boolean;
 	observed?: boolean;
@@ -465,14 +401,16 @@ type DisplaySlot = {
 	assignedAt: number;
 	relocate: boolean;
 	headerWritten: boolean;
-	lastEntryId?: EntryId;
 	identity: AgentIdentity;
-	toolCalls: Map<string, ToolCall>;
+	activityResetSequence: number;
+	activityLineCount: number;
+	displayedWorkKey?: string;
+	displayedProjection?: string;
+	/** A valid durable marker must be invalidated before changing pane output. */
+	projectionNeedsInvalidation: boolean;
 	lastMetadata?: string;
 	reset: boolean;
-	awaitingReplay: boolean;
 	needsPersistence?: boolean;
-	restoreCalls?: boolean;
 	/** The previous work period ended between polls; this occupant must compete again. */
 	yielding?: boolean;
 };
@@ -483,7 +421,7 @@ export interface HerdrAgentMonitorOptions {
 	cwd: string;
 	harness: Harness;
 	service: AgentService;
-	activityView?: (name: string, conversationId: ConversationId) => ConversationView | undefined;
+	activityView: (name: string, conversationId: ConversationId) => ConversationView | undefined;
 	paneLimit?: number;
 	onError?: (error: unknown, agentName: string) => void;
 }
@@ -495,7 +433,8 @@ export class HerdrAgentMonitor {
 	readonly #cwd: string;
 	readonly #harness: Harness;
 	readonly #service: AgentService;
-	readonly #activityView?: (name: string, conversationId: ConversationId) => ConversationView | undefined;
+	readonly #activityView: (name: string, conversationId: ConversationId) => ConversationView | undefined;
+	readonly #activityState = new ActivityEventState();
 	readonly #onError: (error: unknown, agentName: string) => void;
 	readonly #agents = new Map<string, WatchedAgent>();
 	readonly #slots: DisplaySlot[] = [];
@@ -567,6 +506,22 @@ export class HerdrAgentMonitor {
 		return pending;
 	}
 
+	applyActivity(event: ActivityEvent): void {
+		if (this.#closed || !this.#activityState.apply(event)) return;
+		if (event.type === "snapshot") {
+			const current = new Set(event.agents.map((agent) => `${agent.name}\0${agent.conversationId}`));
+			for (const [name, agent] of this.#agents) {
+				if (!current.has(`${name}\0${agent.conversationId}`)) this.#agents.delete(name);
+			}
+		} else if (event.type === "removed") {
+			const agent = this.#agents.get(event.name);
+			if (agent?.conversationId === event.conversationId) this.#agents.delete(event.name);
+		} else if (event.type === "state") {
+			const previous = this.#agents.get(event.name);
+			if (previous !== undefined && previous.conversationId !== event.conversationId) this.#agents.delete(event.name);
+		}
+	}
+
 	async trackAgent(_name: string, _conversationId: ConversationId): Promise<void> {
 		await this.refresh();
 	}
@@ -582,20 +537,21 @@ export class HerdrAgentMonitor {
 			: { anchorPaneId: this.#currentPane?.paneId, direction: "right" };
 	}
 
-	async #addAgent(name: string, conversationId: ConversationId): Promise<WatchedAgent> {
+	async #addAgent(name: string, conversationId: ConversationId, activity: ActivityState, workKey?: string, workStart?: EntryId): Promise<WatchedAgent> {
 		const conversation = await this.#harness.conversation(conversationId, BACKGROUND_CONTEXT);
 		if (conversation === undefined) throw new Error(`Managed agent "${name}" has no conversation.`);
-		const [configured, stored, version] = await Promise.all([
+		const [configured, stored, version, displayedWorkKey, displayedProjection] = await Promise.all([
 			conversation.agent(BACKGROUND_CONTEXT),
 			this.#service.herdrTarget(name),
 			this.#service.herdrOutputVersion(name),
+			this.#service.herdrDisplayedWorkKey(name),
+			this.#service.herdrDisplayedProjection(name),
 		]);
-		const activityView = this.#activityView?.(name, conversationId);
-		const watch = activityView === undefined ? await conversation.watch(BACKGROUND_CONTEXT) : undefined;
-		const view = activityView ?? watch!.value;
+		const view = this.#activityView(name, conversationId);
+		if (view === undefined) throw new Error(`Managed agent "${name}" is not present in the activity feed.`);
 		const identity = identityFromView(view, { model: configured.model, thinking: configured.thinkingLevel });
 		const agent: WatchedAgent = {
-			name, conversationId, conversation, watch, view, identity,
+			name, conversationId, view, activity, identity, workKey, workStart,
 			active: false, order: ++this.#clock, idleSince: this.#clock,
 		};
 		this.#agents.set(name, agent);
@@ -605,13 +561,21 @@ export class HerdrAgentMonitor {
 				try { await this.#service.setHerdrTarget(name, undefined); }
 				catch (error) { this.#error(error, name); }
 			} else if (!this.#slots.some((slot) => slot.target.paneId === stored.paneId)) {
+				const currentProjection = activityProjectionIdentity(activity);
+				const canRestoreProjection = version === HERDR_OUTPUT_VERSION
+					&& activity.projectionReady !== false && workKey !== undefined && activity.workKey === workKey
+					&& activity.workStart === workStart
+					&& displayedWorkKey === workKey && displayedProjection === currentProjection;
 				this.#layoutDirty = true;
 				this.#slots.push({
 					target: stored, agent, assignedAt: ++this.#clock, relocate: true,
-					headerWritten: version === HERDR_OUTPUT_VERSION,
-					lastEntryId: latestEntryId(view), identity,
-					toolCalls: new Map(), reset: version !== HERDR_OUTPUT_VERSION, awaitingReplay: version !== HERDR_OUTPUT_VERSION,
-					restoreCalls: version === HERDR_OUTPUT_VERSION,
+					headerWritten: canRestoreProjection, identity,
+					activityResetSequence: activity.resetSequence,
+					activityLineCount: canRestoreProjection ? activity.lines.length : 0,
+					displayedWorkKey,
+					displayedProjection: canRestoreProjection ? displayedProjection : undefined,
+					projectionNeedsInvalidation: version === HERDR_OUTPUT_VERSION,
+					reset: !canRestoreProjection,
 				});
 			} else {
 				// A crash during handoff can leave two associations to the same pane.
@@ -620,13 +584,6 @@ export class HerdrAgentMonitor {
 				catch (error) { this.#error(error, name); }
 			}
 		}
-		watch?.start(async (call) => {
-			if (call.kind !== "value" || this.#closed) return;
-			// Compatibility fallback for standalone monitor users. Runtime observers
-			// read the shared activity feed instead of installing a second watch.
-			agent.view = call.value;
-			void this.refresh();
-		});
 		return agent;
 	}
 
@@ -641,27 +598,35 @@ export class HerdrAgentMonitor {
 		// Import ALL persisted targets before any allocation so legacy excess panes
 		// are included in the budget even if their agent is idle.
 		for (const summary of summaries) {
+			const activity = this.#activityState.get(summary.name, summary.conversationId);
+			const sharedView = this.#activityView(summary.name, summary.conversationId);
+			if (activity === undefined || sharedView === undefined) continue;
 			let agent = this.#agents.get(summary.name);
-			const sharedView = this.#activityView?.(summary.name, summary.conversationId);
-			if (agent !== undefined && sharedView !== undefined) agent.view = sharedView;
+			if (agent !== undefined && agent.conversationId !== summary.conversationId) {
+				this.#agents.delete(summary.name);
+				agent = undefined;
+			}
 			if (agent === undefined) {
-				try { agent = await this.#addAgent(summary.name, summary.conversationId); }
+				try { agent = await this.#addAgent(summary.name, summary.conversationId, activity, summary.workKey, summary.workStart); }
 				catch (error) { importFailed = true; this.#error(error, summary.name); continue; }
+			} else {
+				agent.activity = activity;
+				agent.view = sharedView;
 			}
 			const newPeriod = summary.workKey !== undefined && agent.workKey !== undefined && summary.workKey !== agent.workKey;
-			if (summary.active && agent.observed && (!agent.active || newPeriod)) {
+			if (activity.active && agent.observed && (!agent.active || newPeriod)) {
 				// A retained idle display has no priority over already waiting work.
 				// Work-period identity also catches idle intervals missed between polls.
 				const slot = this.#slots.find((candidate) => candidate.agent === agent);
 				if (slot !== undefined) slot.yielding = true;
 				agent.idleSince = ++this.#clock;
 			}
-			if (summary.active && (!agent.active || newPeriod)) {
+			if (activity.active && (!agent.active || newPeriod)) {
 				agent.order = summary.workOrder ?? ++this.#clock;
-			} else if (!summary.active && agent.active) {
+			} else if (!activity.active && agent.active) {
 				agent.idleSince = ++this.#clock;
 			}
-			agent.active = summary.active;
+			agent.active = activity.active;
 			agent.observed = true;
 			agent.workStart = summary.workStart;
 			agent.workKey = summary.workKey;
@@ -670,6 +635,13 @@ export class HerdrAgentMonitor {
 		// Confirm existence, never interpret a generic CLI failure as a missing pane.
 		const unavailable = new Set<DisplaySlot>();
 		for (const slot of [...this.#slots]) {
+			if (this.#agents.get(slot.agent.name) !== slot.agent) {
+				try {
+					await this.#api.closePane(slot.target.paneId);
+					await this.#forgetSlot(slot);
+				} catch (error) { unavailable.add(slot); this.#error(error, slot.agent.name); }
+				continue;
+			}
 			try {
 				if (slot.needsPersistence) {
 					await this.#service.setHerdrTarget(slot.agent.name, slot.target, true);
@@ -777,8 +749,11 @@ export class HerdrAgentMonitor {
 		}
 		const slot: DisplaySlot = {
 			target, agent, assignedAt: ++this.#clock, relocate: false,
-			headerWritten: false, identity: agent.identity, toolCalls: new Map(),
-			reset: false, awaitingReplay: true,
+			headerWritten: false, identity: agent.identity,
+			activityResetSequence: agent.activity.resetSequence, activityLineCount: 0,
+			displayedWorkKey: undefined, displayedProjection: undefined,
+			projectionNeedsInvalidation: false,
+			reset: false,
 		};
 		// Count the physical pane immediately, including when persistence fails.
 		this.#slots.push(slot);
@@ -808,39 +783,37 @@ export class HerdrAgentMonitor {
 		slot.reset = true;
 		slot.headerWritten = false;
 		slot.identity = agent.identity;
+		slot.activityResetSequence = -1;
+		slot.activityLineCount = 0;
+		slot.displayedWorkKey = undefined;
+		slot.displayedProjection = undefined;
+		slot.projectionNeedsInvalidation = false;
 		slot.lastMetadata = undefined;
-		slot.lastEntryId = undefined;
-		slot.toolCalls.clear();
-		slot.restoreCalls = false;
-		slot.awaitingReplay = true;
 		try { await this.#service.setHerdrTarget(previous.name, undefined); }
 		catch (error) { this.#error(error, previous.name); }
 	}
 
-	async #readEntries(agent: WatchedAgent, start: EntryId | undefined, inclusive: boolean, end: EntryId | undefined): Promise<ConversationView["entries"]> {
-		if (end === undefined || start === undefined) return [];
-		const entries: ConversationView["entries"][number][] = [];
-		let cursor: Cursor | undefined;
-		do {
-			const page = await agent.conversation.entries({ order: "ascending", minEntryId: start, maxEntryId: end }, 256, cursor, BACKGROUND_CONTEXT);
-			entries.push(...page.items.filter((entry) => inclusive ? entry.id >= start : entry.id > start));
-			cursor = page.next;
-		} while (cursor !== undefined);
-		return entries;
-	}
-
 	async #publish(slot: DisplaySlot): Promise<void> {
 		const agent = slot.agent;
-		const view = agent.view;
-		const identity = identityFromView(view, agent.identity);
-		const end = latestEntryId(view);
-		const replay = slot.awaitingReplay && agent.workStart !== undefined;
-		if (slot.reset || (replay && slot.headerWritten)) {
+		const identity = identityFromView(agent.view, agent.identity);
+		const activity = agent.activity;
+		const projection = activityProjectionIdentity(activity);
+		const projectionMatches = agent.workKey !== undefined && activity.workKey === agent.workKey
+			&& activity.workStart === agent.workStart && activity.projectionReady !== false;
+		const projectionChanged = slot.displayedProjection !== projection;
+		const replacingLines = slot.reset || slot.activityResetSequence !== activity.resetSequence;
+		if ((replacingLines || projectionChanged || !projectionMatches) && slot.projectionNeedsInvalidation) {
+			// Invalidate before any pane mutation. A crash during reset/replay must never
+			// leave a marker that claims old or partially written output is current.
+			await this.#service.setHerdrOutputVersion(agent.name, 0);
+			slot.projectionNeedsInvalidation = false;
+			slot.displayedWorkKey = undefined;
+			slot.displayedProjection = undefined;
+		}
+		if (replacingLines) {
 			await this.#api.resetText(slot.target.paneId);
 			slot.reset = false;
 			slot.headerWritten = false;
-			slot.lastEntryId = undefined;
-			slot.toolCalls.clear();
 		}
 		const metadata = herdrMetadataForAgent(agent.name, identity.model, identity.thinking);
 		const fingerprint = JSON.stringify(metadata);
@@ -848,48 +821,29 @@ export class HerdrAgentMonitor {
 			await this.#api.reportMetadata(slot.target.paneId, metadata);
 			slot.lastMetadata = fingerprint;
 		}
-		if (slot.restoreCalls && agent.workStart !== undefined) {
-			// Existing panes do not replay old text, but a tool begun before resume
-			// may finish afterwards. Recover its arguments from the durable history.
-			const history = await this.#readEntries(agent, agent.workStart, true, end);
-			for (const entry of history) {
-				recordToolCalls([entry], slot.toolCalls);
-				if (ToolResultEntry.is(entry)) {
-					const result = entry.model?.[0] as ToolResultMessage | undefined;
-					if (result !== undefined) slot.toolCalls.delete(result.toolCallId);
-				}
-			}
-			slot.restoreCalls = false;
-		}
-		let entries: ConversationView["entries"] = [];
-		if (replay) {
-			entries = await this.#readEntries(agent, agent.workStart, true, end);
-		} else if (!slot.awaitingReplay) {
-			entries = view.entries.filter((entry) => slot.lastEntryId === undefined || entry.id > slot.lastEntryId);
-			if (slot.lastEntryId !== undefined && view.before !== undefined && view.before > slot.lastEntryId) {
-				entries = await this.#readEntries(agent, slot.lastEntryId, false, end);
-			}
-		}
-		const calls = new Map(slot.toolCalls);
-		recordToolCalls(entries, calls);
 		const lines: string[] = [];
 		if (!slot.headerWritten) lines.push(herdrHeaderText(agent.name, identity.model, identity.thinking));
 		else {
 			if (!sameModel(identity.model, slot.identity.model)) lines.push(`[config] Model changed: ${modelLabel(identity.model)}`);
 			if (identity.thinking !== slot.identity.thinking) lines.push(`[config] Thinking level changed: ${cleanText(identity.thinking, 32)}`);
 		}
-		for (const entry of entries) {
-			const line = appendEntryLine(entry, calls);
-			if (line !== undefined) lines.push(line);
-		}
+		const activityLines = replacingLines ? activity.lines : activity.lines.slice(slot.activityLineCount);
+		lines.push(...activityLines);
 		if (lines.length > 0) await this.#api.appendText(slot.target.paneId, lines.join("\n\n"));
 		const wroteHeader = !slot.headerWritten;
 		slot.headerWritten = true;
 		slot.identity = identity;
-		slot.toolCalls = calls;
-		slot.lastEntryId = end;
-		if (replay) slot.awaitingReplay = false;
-		if (wroteHeader) await this.#service.setHerdrOutputVersion(agent.name, HERDR_OUTPUT_VERSION);
+		slot.activityResetSequence = activity.resetSequence;
+		slot.activityLineCount = activity.lines.length;
+		if (projectionMatches && (wroteHeader || replacingLines || projectionChanged || !slot.projectionNeedsInvalidation)) {
+			await this.#service.setHerdrDisplayedWorkKey(agent.name, agent.workKey);
+			await this.#service.setHerdrDisplayedProjection(agent.name, projection);
+			// The version is the commit marker and is intentionally written last.
+			await this.#service.setHerdrOutputVersion(agent.name, HERDR_OUTPUT_VERSION);
+			slot.displayedWorkKey = agent.workKey;
+			slot.displayedProjection = projection;
+			slot.projectionNeedsInvalidation = true;
+		}
 	}
 
 	async #equalizeAgentPaneHeights(): Promise<void> {
@@ -922,7 +876,6 @@ export class HerdrAgentMonitor {
 		if (this.#closed) return;
 		this.#closed = true;
 		await this.#tail;
-		await Promise.allSettled([...this.#agents.values()].flatMap((agent) => agent.watch === undefined ? [] : [agent.watch.stop()]));
 		this.#agents.clear();
 		// Panes are retained for resume. Budget changes, not runtime shutdown, close them.
 	}

@@ -2,41 +2,60 @@
 
 ## Why the change
 
-Herdr currently re-reads conversation views during refresh instead of applying the shared feed, so panes can lag or use stale state; this makes snapshots and ordered events the observer's activity source while preserving Herdr's pane policy.
+Herdr independently re-read conversation views instead of applying the shared activity feed, which could leave panes stale across missed work periods or restarts; consuming ordered projections keeps HC and Herdr current while preserving Herdr’s pane policy.
 
 ## Special things to note
 
-- `AgentService` remains the source for pane scheduling metadata such as work keys and work-start boundaries; the feed owns the current activity projection.
-- Herdr applies feed events synchronously and coalesces pane refreshes, preventing slow display operations from detaching the observer during event bursts.
-- Independent review's P2 queue finding was fixed and re-reviewed with no remaining findings. Verification: `npm test` (156 tests passed) and `npm run typecheck` passed.
+- `AgentService` retains pane-scheduling metadata; Herdr only restores displayed output when its saved work identity and projection fingerprint match the feed, otherwise it resets and replays.
+- HC and Herdr share sequence- and conversation-checked state transitions but keep separate display policies.
+- Crash/restart coverage uses test doubles rather than a real durable store and process restart. Independent review found no actionable findings; all 165 tests and typecheck pass.
 
 ## Change outline
 
-The shared state transition layer is used by both display observers:
+Both display observers apply one ordered projection while retaining their own lifecycle policies:
 
-```typescript
-interface ActivityState extends AgentActivity {
-  resetSequence: number; // snapshot/state event that last replaced lines
-}
-
-snapshot -> replace all cached agents
-activity -> append one line
-state    -> replace active status and lines
-removed  -> remove matching conversation
-// Ignore stale sequence or conversation-identity updates.
+```text
+ManagedAgentActivityFeed
+  snapshot / activity / state / removed
+             |
+             v
+      ActivityEventState
+      sequence + conversation checks
+         |                 |
+         v                 v
+   HC observer        Herdr monitor
+   terminal policy    pane budget, scheduling,
+                      persistence, recovery
 ```
 
-Herdr's pane scheduler continues to own assignment, budgeting, persistence, placement, and recovery; it consumes the feed projection rather than opening a second conversation watch.
+Herdr commits pane output only after its work identity and feed projection agree:
+
+```text
+restore pane
+  if output version, work identity, and projection fingerprint match
+    keep existing pane output
+    append only unseen activity
+  else
+    invalidate the saved marker
+    reset and replay the current ready projection
+    save work identity and projection fingerprint
+    save output version last
+
+feed update
+  if a period changes, including one already completed between polls
+    emit the replacement projection
+```
 
 ```text
 src/
-├── activity-feed.ts          # ordered feed and shared state transitions
-├── hc-activity-observer.ts   # HC renderer policy over shared transitions
-├── herdr-monitor.ts          # feed-backed Herdr panes and pane budget
-└── runtime.ts                # snapshot replay and coalesced refresh scheduling
+├── activity-feed.ts          # ordered projection and shared state transitions
+├── hc-activity-observer.ts   # HC terminal policy
+├── herdr-monitor.ts          # feed-backed pane scheduling and rendering
+├── agent-service.ts          # durable pane/work/projection metadata
+└── runtime.ts                # snapshot replay and live subscriptions
 
 test/
-├── activity-feed.test.ts     # burst delivery and conversation replacement
-├── activity-state.test.ts    # replay, transitions, stale event checks
-└── herdr-*.test.ts           # feed-backed pane lifecycle and policy
+├── activity-state.test.ts    # ordering, identity, removal, reset boundaries
+├── activity-feed.test.ts     # projection and completed-period delivery
+└── herdr-*.test.ts           # pane lifecycle, restoration, and recovery
 ```

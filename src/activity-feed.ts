@@ -9,15 +9,88 @@ export interface AgentActivity {
 	active: boolean;
 	sequence: number;
 	lines: string[];
+	/** Work period represented by `lines`; absent on legacy/synthetic events. */
+	workKey?: string;
+	/** Durable inclusive entry boundary for the projected work period. */
+	workStart?: EntryId;
+	/** False until the current period's replay boundary is known. */
+	projectionReady?: boolean;
 }
 
 export type ActivityEvent =
 	| { type: "snapshot"; sequence: number; agents: AgentActivity[] }
 	| { type: "activity"; sequence: number; name: string; conversationId: ConversationId; line: string }
-	| { type: "state"; sequence: number; name: string; conversationId: ConversationId; active: boolean; lines: string[] }
+	| { type: "state"; sequence: number; name: string; conversationId: ConversationId; active: boolean; lines: string[]; workKey?: string; workStart?: EntryId; projectionReady?: boolean }
 	| { type: "removed"; sequence: number; name: string; conversationId: ConversationId };
 
 export type ActivityObserver = (event: ActivityEvent) => void | Promise<void>;
+
+export interface ActivityState extends AgentActivity {
+	/** Sequence of the snapshot/state event that most recently replaced `lines`. */
+	resetSequence: number;
+}
+
+/** Shared event transition logic used by each independent activity observer. */
+export class ActivityEventState {
+	readonly #agents = new Map<string, ActivityState>();
+	readonly #conversationIds = new Map<string, ConversationId>();
+	readonly #removedConversationIds = new Map<string, ConversationId>();
+	#sequence = -1;
+
+	get(name: string, conversationId?: ConversationId): ActivityState | undefined {
+		const agent = this.#agents.get(name);
+		return agent !== undefined && (conversationId === undefined || agent.conversationId === conversationId)
+			? structuredClone(agent)
+			: undefined;
+	}
+
+	values(): ActivityState[] { return [...this.#agents.values()].map((agent) => structuredClone(agent)); }
+
+	apply(event: ActivityEvent): boolean {
+		if (event.sequence <= this.#sequence) return false;
+		this.#sequence = event.sequence;
+		if (event.type === "snapshot") {
+			this.#agents.clear();
+			this.#conversationIds.clear();
+			this.#removedConversationIds.clear();
+			for (const agent of event.agents) {
+				this.#conversationIds.set(agent.name, agent.conversationId);
+				this.#agents.set(agent.name, { ...structuredClone(agent), projectionReady: agent.projectionReady ?? true, resetSequence: event.sequence });
+			}
+			return true;
+		}
+		const knownId = this.#conversationIds.get(event.name);
+		if (event.type === "removed") {
+			if (knownId !== undefined && knownId !== event.conversationId) return false;
+			this.#agents.delete(event.name);
+			this.#conversationIds.set(event.name, event.conversationId);
+			this.#removedConversationIds.set(event.name, event.conversationId);
+			return true;
+		}
+		if (event.type === "activity") {
+			if (knownId !== undefined && knownId !== event.conversationId) return false;
+			if (this.#removedConversationIds.get(event.name) === event.conversationId) return false;
+			const current = this.#agents.get(event.name);
+			const next = current ?? { name: event.name, conversationId: event.conversationId, active: true, sequence: event.sequence, lines: [], projectionReady: true, resetSequence: event.sequence };
+			next.sequence = event.sequence;
+			next.lines.push(event.line);
+			this.#conversationIds.set(event.name, event.conversationId);
+			this.#agents.set(event.name, next);
+			return true;
+		}
+		if (this.#removedConversationIds.get(event.name) === event.conversationId) return false;
+		if (knownId !== undefined && knownId !== event.conversationId
+			&& this.#removedConversationIds.get(event.name) !== knownId) return false;
+		this.#removedConversationIds.delete(event.name);
+		this.#conversationIds.set(event.name, event.conversationId);
+		this.#agents.set(event.name, {
+			name: event.name, conversationId: event.conversationId, active: event.active,
+			sequence: event.sequence, lines: [...event.lines], workKey: event.workKey, workStart: event.workStart,
+			projectionReady: event.projectionReady ?? true, resetSequence: event.sequence,
+		});
+		return true;
+	}
+}
 
 function safeText(value: string): string {
 	return value.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "");
@@ -48,14 +121,15 @@ function projectEntries(entries: ConversationView["entries"], calls = new Map<st
 			try { args = JSON.stringify(call?.arguments ?? {}) ?? "{}"; } catch { /* use empty args */ }
 			args = safeText(args).replace(/\s+/g, " ");
 			if (args.length > 500) args = `${args.slice(0, 499)}…`;
-			lines.push(`[tool] ${call?.name ?? result.toolName} ${args} — ${result.isError ? "failed" : "finished"}`);
+			const toolName = safeText(call?.name ?? result.toolName).replace(/\s+/g, " ");
+			lines.push(`[tool] ${toolName} ${args} — ${result.isError ? "failed" : "finished"}`);
 			calls.delete(result.toolCallId);
 		}
 	}
 	return lines;
 }
 
-type TrackedAgent = { name: string; id: ConversationId; conversation: Conversation; watch: ConversationWatch; view: ConversationView; active: boolean; hydrated: boolean; awaitingWorkStart: boolean; lastEntry?: EntryId; workKey?: string; lines: string[]; toolCalls: Map<string, ToolCall> };
+type TrackedAgent = { name: string; id: ConversationId; conversation: Conversation; watch: ConversationWatch; view: ConversationView; active: boolean; hydrated: boolean; awaitingWorkStart: boolean; lastEntry?: EntryId; workKey?: string; workStart?: EntryId; projectionReady: boolean; lines: string[]; toolCalls: Map<string, ToolCall> };
 type Subscriber = { callback: ActivityObserver; tail: Promise<void>; closed: boolean; queued: number };
 
 /** Ordered, replayable-in-the-small activity stream. Each observer begins with a complete snapshot. */
@@ -77,7 +151,7 @@ export class ManagedAgentActivityFeed {
 		const subscriber: Subscriber = { callback, tail: Promise.resolve(), closed: false, queued: 0 };
 		this.#subscribers.add(subscriber);
 		const snapshot: ActivityEvent = { type: "snapshot", sequence: this.#sequence,
-			agents: [...this.#agents.values()].map((agent) => ({ name: agent.name, conversationId: agent.id, active: agent.active, sequence: this.#sequence, lines: [...agent.lines] })) };
+			agents: [...this.#agents.values()].map((agent) => ({ name: agent.name, conversationId: agent.id, active: agent.active, sequence: this.#sequence, lines: [...agent.lines], workKey: agent.workKey, workStart: agent.workStart, projectionReady: agent.projectionReady })) };
 		return { snapshot, unsubscribe: () => { subscriber.closed = true; this.#subscribers.delete(subscriber); } };
 	}
 
@@ -93,10 +167,30 @@ export class ManagedAgentActivityFeed {
 	}
 
 	#emit(event: { type: "activity"; name: string; conversationId: ConversationId; line: string }
-		| { type: "state"; name: string; conversationId: ConversationId; active: boolean; lines: string[] }
+		| { type: "state"; name: string; conversationId: ConversationId; active: boolean; lines: string[]; workKey?: string; workStart?: EntryId; projectionReady?: boolean }
 		| { type: "removed"; name: string; conversationId: ConversationId }): void {
 		const ordered = { ...event, sequence: ++this.#sequence } as ActivityEvent;
 		for (const subscriber of this.#subscribers) {
+			// Run synchronous observers inline so large, fast event bursts do not fill
+			// a microtask queue before the observer can apply them. Async consumers keep
+			// their own bounded, ordered queue and are detached if they fall behind.
+			if (subscriber.queued === 0) {
+				try {
+					const result = subscriber.callback(structuredClone(ordered));
+					if (result === undefined) continue;
+					subscriber.queued++;
+					subscriber.tail = Promise.resolve(result).catch(() => {
+						// A failed observer is detached; its failure must never affect agent work.
+						subscriber.closed = true;
+						this.#subscribers.delete(subscriber);
+					}).finally(() => { subscriber.queued--; });
+					continue;
+				} catch {
+					subscriber.closed = true;
+					this.#subscribers.delete(subscriber);
+					continue;
+				}
+			}
 			// Bound each independent queue. A permanently slow consumer is detached rather
 			// than blocking work, peers, or consuming unbounded memory.
 			if (subscriber.queued >= 256) {
@@ -108,7 +202,6 @@ export class ManagedAgentActivityFeed {
 			subscriber.tail = subscriber.tail.then(async () => {
 				if (!subscriber.closed) await subscriber.callback(structuredClone(ordered));
 			}).catch(() => {
-				// A failed observer is detached; its failure must never affect agent work.
 				subscriber.closed = true;
 				this.#subscribers.delete(subscriber);
 			}).finally(() => { subscriber.queued--; });
@@ -119,7 +212,7 @@ export class ManagedAgentActivityFeed {
 		const conversation = await this.#harness.conversation(id, BACKGROUND_CONTEXT);
 		if (conversation === undefined) throw new Error(`Managed agent "${name}" has no conversation.`);
 		const watch = await conversation.watch(BACKGROUND_CONTEXT);
-		const agent: TrackedAgent = { name, id, conversation, watch, view: watch.value, active: false, hydrated: false, awaitingWorkStart: false, lines: [], toolCalls: new Map() };
+		const agent: TrackedAgent = { name, id, conversation, watch, view: watch.value, active: false, hydrated: false, awaitingWorkStart: false, projectionReady: true, lines: [], toolCalls: new Map() };
 		this.#agents.set(name, agent);
 		watch.start(async (call) => {
 			if (call.kind !== "value" || this.#closed) return;
@@ -170,9 +263,15 @@ export class ManagedAgentActivityFeed {
 		}
 		for (const summary of summaries) {
 			let agent = this.#agents.get(summary.name);
+			let attached = false;
 			if (agent === undefined || agent.id !== summary.conversationId) {
-				if (agent !== undefined) await agent.watch.stop();
+				if (agent !== undefined) {
+					await agent.watch.stop();
+					this.#agents.delete(summary.name);
+					this.#emit({ type: "removed", name: summary.name, conversationId: agent.id });
+				}
 				agent = await this.#attach(summary.name, summary.conversationId);
+				attached = true;
 			}
 			if (!agent.hydrated) {
 				const all = await this.#readEntries(agent);
@@ -183,32 +282,43 @@ export class ManagedAgentActivityFeed {
 				}
 				agent.lastEntry = all.at(-1)?.id;
 				agent.workKey = summary.workKey;
+				agent.workStart = summary.workStart;
 				agent.awaitingWorkStart = waitingForBoundary;
+				agent.projectionReady = !waitingForBoundary;
 				agent.hydrated = true;
 			}
 			const newWorkPeriod = summary.workKey !== undefined && agent.workKey !== summary.workKey;
 			const workBoundaryArrived = agent.awaitingWorkStart && summary.workKey === agent.workKey && summary.workStart !== undefined;
+			const workBoundaryChanged = !agent.awaitingWorkStart && summary.workKey === agent.workKey && summary.workStart !== agent.workStart;
 			if (newWorkPeriod) {
 				agent.lines = [];
 				agent.toolCalls.clear();
 				agent.awaitingWorkStart = summary.workStart === undefined;
+				agent.projectionReady = !agent.awaitingWorkStart;
 				if (summary.workStart !== undefined) {
 					const all = await this.#readEntries(agent, summary.workStart);
 					for (const line of projectEntries(all, agent.toolCalls)) agent.lines.push(line);
 					agent.lastEntry = all.at(-1)?.id ?? agent.lastEntry;
 				}
-			} else if (workBoundaryArrived) {
+			} else if (workBoundaryArrived || workBoundaryChanged) {
 				agent.lines = [];
 				agent.toolCalls.clear();
-				const all = await this.#readEntries(agent, summary.workStart);
-				for (const line of projectEntries(all, agent.toolCalls)) agent.lines.push(line);
-				agent.lastEntry = all.at(-1)?.id ?? agent.lastEntry;
-				agent.awaitingWorkStart = false;
+				if (summary.workStart === undefined) {
+					agent.awaitingWorkStart = summary.workKey !== undefined;
+					agent.projectionReady = !agent.awaitingWorkStart;
+				} else {
+					const all = await this.#readEntries(agent, summary.workStart);
+					for (const line of projectEntries(all, agent.toolCalls)) agent.lines.push(line);
+					agent.lastEntry = all.at(-1)?.id ?? agent.lastEntry;
+					agent.awaitingWorkStart = false;
+					agent.projectionReady = true;
+				}
 			}
 			agent.workKey = summary.workKey;
-			if (agent.active !== summary.active || (newWorkPeriod && summary.active) || workBoundaryArrived) {
+			agent.workStart = summary.workStart;
+			if (attached || agent.active !== summary.active || newWorkPeriod || workBoundaryArrived || workBoundaryChanged) {
 				agent.active = summary.active;
-				this.#emit({ type: "state", name: agent.name, conversationId: agent.id, active: agent.active, lines: [...agent.lines] });
+				this.#emit({ type: "state", name: agent.name, conversationId: agent.id, active: agent.active, lines: [...agent.lines], workKey: agent.workKey, workStart: agent.workStart, projectionReady: agent.projectionReady });
 			}
 		}
 	}

@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import type { ActivityEvent, AgentActivity, ManagedAgentActivityFeed } from "./activity-feed.ts";
+import { ActivityEventState, type ActivityEvent, type AgentActivity, type ManagedAgentActivityFeed } from "./activity-feed.ts";
 
 const execFileAsync = promisify(execFile);
 const rendererPath = fileURLToPath(new URL("./herdr-pane-renderer.cjs", import.meta.url));
@@ -97,6 +97,7 @@ export class HcActivityObserver {
 	readonly #parent: string;
 	readonly #owner: string;
 	readonly #renderers = new Map<string, Renderer>();
+	readonly #activityState = new ActivityEventState();
 	readonly #activeAgents = new Map<string, AgentActivity>();
 	#unsubscribe?: () => void;
 	#tail: Promise<void> = Promise.resolve();
@@ -159,7 +160,7 @@ export class HcActivityObserver {
 
 	/** Apply ordered feed changes; idle renderers are retained but are not display-eligible. */
 	async #handle(event: ActivityEvent): Promise<void> {
-		if (this.#closed) return;
+		if (this.#closed || !this.#activityState.apply(event)) return;
 		if (event.type === "snapshot") {
 			const snapshotAt = Date.now();
 			const current = new Map(event.agents.map((agent) => [agent.name, agent]));

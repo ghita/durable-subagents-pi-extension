@@ -11,6 +11,10 @@ export interface ManagedAgentRecord extends JsonObject {
 	herdrTarget: { tabId: string; paneId: string } | null;
 	/** Confirmed terminal output format for this occupant; null requires reset/replay on restoration. */
 	herdrOutputVersion: number | null;
+	/** Work period whose projection was last confirmed on the associated pane; null/absent is unknown. */
+	herdrDisplayedWorkKey: string | null;
+	/** Fingerprint of the shared feed reset boundary and lines confirmed on the pane. */
+	herdrDisplayedProjection: string | null;
 	presetId: string | null;
 	inheritModel: boolean;
 	inheritThinking: boolean;

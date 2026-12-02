@@ -196,8 +196,9 @@ describe("HC activity observer", () => {
 		const { feed, emit } = makeFeed(names.map((name) => agent(name, true, [`initial ${name}`])));
 		const observer = await HcActivityObserver.attach(feed, environment);
 		expect([...terminals.values()].filter((item) => item.alive)).toHaveLength(4);
+		let sequence = 0;
 		for (const name of names) {
-			await emit({ type: "state", sequence: 1, name, conversationId: `conversation-${name}` as unknown as AgentActivity["conversationId"], active: false, lines: [`idle ${name}`] });
+			await emit({ type: "state", sequence: ++sequence, name, conversationId: `conversation-${name}` as unknown as AgentActivity["conversationId"], active: false, lines: [`idle ${name}`] });
 			vi.setSystemTime(Date.now() + 1_000);
 		}
 		const oldest = recordFor("agent-one");

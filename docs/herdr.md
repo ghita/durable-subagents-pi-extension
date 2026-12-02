@@ -6,6 +6,8 @@ When the extension runs in a Herdr-managed pane, it can show managed-agent activ
 
 The integration is enabled only when `HERDR_ENV=1` and `HERDR_WORKSPACE_ID` are present and the `herdr` CLI is available. Display failures never stop agent work.
 
+Managed agents publish one shared activity feed: each observer starts from a snapshot, then applies ordered activity, state, and removal events. HC renderer terminals and Herdr panes use the same sequence- and conversation-identity-checked state transitions. The feed owns the current activity projection; Herdr uses `AgentService` only for pane-scheduling metadata such as work keys and work-start boundaries. The observers keep separate display policies: HC keeps an uncapped set of active renderer terminals plus bounded idle history, while Herdr assigns active work to its tab-scoped pane budget and retains/reuses idle pane output.
+
 Only one display-managing main Pi session per Herdr tab is supported. Different Herdr tabs have independent budgets; multiple managers sharing one tab are not coordinated.
 
 ## Budget and assignment
