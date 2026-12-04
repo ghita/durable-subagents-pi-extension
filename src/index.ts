@@ -18,6 +18,7 @@ import { openManagedSessionRuntime, type ManagedSessionRuntime, requireSessionFi
 import { durableDatabaseExists } from "./storage-path.ts";
 import { registerProjectWorkflows } from "./project-workflows.ts";
 import { registerProjectWorkflowTool, runProjectWorkflow, runWorkflowCommand } from "./workflow-execution.ts";
+import { WorkflowLifecycle, workflowRunManifestExists } from "./workflow-lifecycle.ts";
 const SubagentParameters = Type.Object({
 	action: Type.Union([
 		Type.Literal("spawn", { description: "Start a named agent asynchronously. Returns an acknowledgment; its report is steered to the main agent at the next model-call boundary." }),
@@ -41,6 +42,10 @@ let paneLimit = 3;
 let runtimeEpoch = 0;
 let runtimeTail: Promise<unknown> = Promise.resolve();
 let propagation = Promise.resolve();
+const WORKFLOW_LIFECYCLES_SYMBOL = Symbol.for("pi-durable-subagents.workflow-lifecycles");
+const workflowLifecycleGlobal = globalThis as unknown as Record<PropertyKey, unknown>;
+const workflowLifecycles = (workflowLifecycleGlobal[WORKFLOW_LIFECYCLES_SYMBOL] as Map<string, WorkflowLifecycle> | undefined) ?? new Map<string, WorkflowLifecycle>();
+workflowLifecycleGlobal[WORKFLOW_LIFECYCLES_SYMBOL] = workflowLifecycles;
 
 function stopFooter(): void {
 	activeFooter?.controller.dispose();
@@ -62,6 +67,14 @@ function ensureFooter(context: ExtensionContext, runtime: ManagedSessionRuntime)
 	controller.wake();
 }
 
+async function interruptWorkflowLifecycle(sessionFile: string, context: ExtensionContext): Promise<void> {
+	const lifecycle = workflowLifecycles.get(sessionFile);
+	if (lifecycle === undefined) return;
+	try { await lifecycle.interruptAll(); }
+	catch (error) { context.ui.notify(`Workflow shutdown failed: ${error instanceof Error ? error.message : String(error)}`, "error"); }
+	workflowLifecycles.delete(sessionFile);
+}
+
 function serializeRuntime<T>(action: () => Promise<T>): Promise<T> {
 	const next = runtimeTail.then(action);
 	runtimeTail = next.catch(() => undefined);
@@ -77,6 +90,7 @@ async function getRuntime(pi: ExtensionAPI, context: ExtensionContext): Promise<
 			const previous = activeRuntime;
 			activeRuntime = undefined;
 			stopFooter();
+			if (previous !== undefined) await interruptWorkflowLifecycle(previous.sessionFile, context);
 			await previous?.close();
 			if (epoch !== runtimeEpoch) throw new Error("Managed-agent session changed while opening its runtime.");
 			const runtime = await openManagedSessionRuntime(pi, context, paneLimit);
@@ -97,6 +111,28 @@ async function getRuntime(pi: ExtensionAPI, context: ExtensionContext): Promise<
 		ensureFooter(context, runtime);
 		return runtime;
 	});
+}
+
+async function getWorkflowLifecycle(pi: ExtensionAPI, context: ExtensionContext, agentDirectory: string): Promise<WorkflowLifecycle> {
+	const runtime = await getRuntime(pi, context);
+	const sessionFile = requireSessionFile(context.sessionManager.getSessionFile());
+	let lifecycle = workflowLifecycles.get(sessionFile);
+	if (lifecycle === undefined) {
+		lifecycle = new WorkflowLifecycle({
+			sessionFile,
+			cwd: context.cwd,
+			agentDirectory,
+			host: {
+				service: runtime.service,
+				suppressReportDelivery: (name) => runtime.suppressReportDelivery(name),
+			},
+			pi,
+			ui: context.ui,
+		});
+		workflowLifecycles.set(sessionFile, lifecycle);
+	}
+	await lifecycle.initialize();
+	return lifecycle;
 }
 
 async function notifyCommand(context: ExtensionContext, action: () => Promise<string>): Promise<void> {
@@ -169,6 +205,13 @@ async function runToolAction(
 }
 
 export default async function durableSubagents(pi: ExtensionAPI): Promise<void> {
+	// Extension reloads can replace this module without a Pi session shutdown event.
+	// Abort old in-memory runs now; startup recovery with the new runtime will stop
+	// their recorded agents and persist the interrupted status.
+	for (const [sessionFile, lifecycle] of workflowLifecycles) {
+		await lifecycle.abortForExtensionRestart();
+		workflowLifecycles.delete(sessionFile);
+	}
 	const workflowAgentDirectory = getAgentDir();
 	registerProjectWorkflows(pi, async (args, context) => {
 		const runtime = await getRuntime(pi, context);
@@ -180,8 +223,13 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 		} finally {
 			activeFooter?.controller.wake();
 		}
+	}, {
+		start: async (args, context) => (await getWorkflowLifecycle(pi, context, workflowAgentDirectory)).start(args),
+		runs: async (context) => (await getWorkflowLifecycle(pi, context, workflowAgentDirectory)).runs(),
+		status: async (runId, context) => (await getWorkflowLifecycle(pi, context, workflowAgentDirectory)).status(runId),
+		cancel: async (runId, context) => (await getWorkflowLifecycle(pi, context, workflowAgentDirectory)).cancel(runId),
 	});
-	registerProjectWorkflowTool(pi, async (workflowName, args, signal, context) => {
+	registerProjectWorkflowTool(pi, async (workflowName, args, signal, context, onProgress) => {
 		const runtime = await getRuntime(pi, context);
 		return runProjectWorkflow({
 			cwd: context.cwd,
@@ -193,6 +241,7 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 			workflowName,
 			args: args === undefined ? {} : args,
 			signal,
+			onProgress,
 		});
 	});
 	// Loading at extension initialization makes the preset view stable until Pi reloads this extension.
@@ -332,8 +381,8 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 		if (sessionFile === undefined) return;
 		try {
 			// Opening Durable creates the SQLite file. Resume automatically only when
-			// this transcript already has managed-agent state; first use stays lazy.
-			if (!(await durableDatabaseExists(sessionFile))) {
+			// managed-agent state or workflow recovery state already exists; first use stays lazy.
+			if (!(await durableDatabaseExists(sessionFile)) && !(await workflowRunManifestExists(sessionFile))) {
 				// A session switch still retires the previous session's runtime even
 				// when the new session has no sidecar to open.
 				const targetSessionFile = requireSessionFile(sessionFile);
@@ -342,20 +391,24 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 					const previous = activeRuntime;
 					activeRuntime = undefined;
 					stopFooter();
+					if (previous !== undefined) await interruptWorkflowLifecycle(previous.sessionFile, context);
 					await previous?.close();
 				});
 				return;
 			}
 			await getRuntime(pi, context);
+			await getWorkflowLifecycle(pi, context, workflowAgentDirectory);
 		} catch (error) {
 			context.ui.notify(error instanceof Error ? error.message : String(error), "error");
 		}
 	});
 
 	pi.on("session_shutdown", async (_event, context) => {
-		// Invalidate pending opens immediately, then wait for their cleanup before
-		// closing the active runtime. A late open must never resurrect this session.
+		// Invalidate pending opens immediately, then interrupt persisted workflow runs
+		// before closing the managed-agent runtime. A late open must never resurrect this session.
 		runtimeEpoch += 1;
+		const sessionFile = context.sessionManager.getSessionFile();
+		if (sessionFile !== undefined) await interruptWorkflowLifecycle(requireSessionFile(sessionFile), context);
 		await serializeRuntime(async () => {
 			const previous = activeRuntime;
 			activeRuntime = undefined;

@@ -3,7 +3,7 @@ import { ReadAfterWrite, ReadOnlySession, SessionFailed } from "@earendil-works/
 import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { AgentService } from "./agent-service.ts";
-import { loadApprovedProjectWorkflowDefinitions, type WorkflowAgentOptions, type WorkflowContext } from "./project-workflows.ts";
+import { loadApprovedProjectWorkflow, type WorkflowAgentOptions, type WorkflowContext, type WorkflowDefinition } from "./project-workflows.ts";
 import { validateAgentName } from "./names.ts";
 import { getPresetOrFallback } from "./presets.ts";
 
@@ -50,6 +50,11 @@ function validateJsonInput(value: unknown, label: string): JsonValue {
 	return copyJson(value);
 }
 
+function notifyWorkflowProgress(context: ExtensionContext, workflowName: string, kind: "phase" | "log", message: string): void {
+	try { context.ui.notify(`[Workflow ${workflowName}] ${kind}: ${message}`, "info"); }
+	catch { /* Transient display must not fail workflow execution. */ }
+}
+
 /** Execute one fully approved project workflow and return its strict-JSON result, if any. */
 export async function runProjectWorkflow(
 	options: {
@@ -59,6 +64,10 @@ export async function runProjectWorkflow(
 		workflowName: string;
 		args?: unknown;
 		signal?: AbortSignal;
+		definition?: WorkflowDefinition;
+		onAgentInvolved?: (name: string) => Promise<void> | void;
+		stopInvolvedAgentsOnAbort?: boolean;
+		onProgress?: (kind: "phase" | "log", message: string) => void;
 	},
 ): Promise<WorkflowRunOutcome> {
 	const { cwd, agentDirectory, host, workflowName } = options;
@@ -66,14 +75,13 @@ export async function runProjectWorkflow(
 	const signal = options.signal ?? new AbortController().signal;
 	if (signal.aborted) throw abortError(signal);
 	const args = validateJsonInput(options.args === undefined ? {} : options.args, "Workflow arguments");
-	const workflows = await loadApprovedProjectWorkflowDefinitions(cwd, agentDirectory);
+	const prepared = options.definition ?? (await loadApprovedProjectWorkflow(cwd, agentDirectory, workflowName)).definition;
+	if (prepared === undefined) throw new Error(`No approved project workflow named "${workflowName}" was found. Run /workflows list to inspect available workflows.`);
+	const definition: WorkflowDefinition = prepared;
+	if (definition.name !== workflowName) throw new Error(`Prepared workflow "${definition.name}" does not match requested workflow "${workflowName}".`);
 	if (signal.aborted) throw abortError(signal);
-	const matches = workflows.filter((definition) => definition.name === workflowName);
-	if (matches.length === 0) {
-		throw new Error(`No approved project workflow named "${workflowName}" was found. Run /workflows list to inspect available workflows.`);
-	}
-	const definition = matches[0]!;
 	const activeAgents = new Set<string>();
+	const involvedAgents = new Set<string>();
 	const namedAgents = new Map<string, string>();
 	const releaseReportSuppressions = new Map<string, () => void>();
 
@@ -101,6 +109,9 @@ export async function runProjectWorkflow(
 			if (!releaseReportSuppressions.has(name)) {
 				releaseReportSuppressions.set(name, host.suppressReportDelivery(name));
 			}
+			await options.onAgentInvolved?.(name);
+			if (signal.aborted) throw abortError(signal);
+			involvedAgents.add(name);
 
 			let request: Parameters<AgentService["waitForReport"]>[0];
 			if (previousPreset !== undefined) {
@@ -108,6 +119,10 @@ export async function runProjectWorkflow(
 			} else {
 				request = await host.service.requestNamedAgent(name, presetId, prompt);
 				namedAgents.set(name, presetId);
+			}
+			if (signal.aborted) {
+				await host.service.stop(name).catch(() => undefined);
+				throw abortError(signal);
 			}
 
 			const report = await withAbort(host.service.waitForReport(request), signal);
@@ -135,12 +150,19 @@ export async function runProjectWorkflow(
 		return outcomes.map(({ value }) => value);
 	};
 
-	const context: WorkflowContext = { signal, agent, parallel };
+	const progress = (kind: "phase" | "log", message: string): void => {
+		if (typeof message !== "string" || message.trim() === "") throw new TypeError(`ctx.${kind} needs a non-empty message.`);
+		if (!signal.aborted) options.onProgress?.(kind, message);
+	};
+	const context: WorkflowContext = { signal, agent, parallel, phase: (message) => progress("phase", message), log: (message) => progress("log", message) };
 	try {
-		const returned: unknown = await definition.run(args, context);
+		const returned: unknown = await withAbort(Promise.resolve().then(() => definition.run(args, context)), signal);
 		if (returned === undefined) return { workflowName, result: undefined };
 		return { workflowName, result: validateJsonInput(returned, `Result from workflow "${workflowName}"`) };
 	} finally {
+		if (signal.aborted && options.stopInvolvedAgentsOnAbort !== false) {
+			for (const name of involvedAgents) await host.service.stop(name).catch(() => undefined);
+		}
 		for (const release of releaseReportSuppressions.values()) release();
 	}
 }
@@ -150,10 +172,10 @@ export interface ParsedWorkflowRun {
 	args: JsonValue;
 }
 
-/** Parse `/workflows run <name> [JSON arguments]`; names may be single- or double-quoted. */
-export function parseWorkflowRunArguments(source: string): ParsedWorkflowRun {
+/** Parse `/workflows run|start <name> [JSON arguments]`; names may be single- or double-quoted. */
+export function parseWorkflowRunArguments(source: string, command: "run" | "start" = "run"): ParsedWorkflowRun {
 	const input = source.trimStart();
-	if (input === "") throw new Error("Usage: /workflows run <name> [JSON arguments]");
+	if (input === "") throw new Error(`Usage: /workflows ${command} <name> [JSON arguments]`);
 	let index = 0;
 	let name = "";
 	const quote = input[0] === "'" || input[0] === '"' ? input[0] : undefined;
@@ -211,6 +233,7 @@ export async function runWorkflowCommand(
 		workflowName,
 		args,
 		signal: context.signal,
+		onProgress: (kind, message) => notifyWorkflowProgress(context, workflowName, kind, message),
 	});
 	return formatWorkflowResult(outcome);
 }
@@ -220,6 +243,7 @@ export type ProjectWorkflowToolRunner = (
 	args: unknown,
 	signal: AbortSignal | undefined,
 	context: ExtensionToolContext,
+	onProgress: (kind: "phase" | "log", message: string) => void,
 ) => Promise<WorkflowRunOutcome>;
 
 /** Register the synchronous main-agent tool for running an approved project workflow. */
@@ -237,7 +261,8 @@ export function registerProjectWorkflowTool(pi: ExtensionAPI, runner: ProjectWor
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 		execute: async (_toolCallId, args, signal, _onUpdate, context: ExtensionToolContext) => {
 			try {
-				const result = await runner(args.name, args.args, signal, context);
+				const result = await runner(args.name, args.args, signal, context,
+					(kind, message) => notifyWorkflowProgress(context, args.name, kind, message));
 				return {
 					content: [{ type: "text" as const, text: formatWorkflowResult(result) }],
 					details: result.result === undefined
