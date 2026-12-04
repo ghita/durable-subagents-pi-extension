@@ -16,6 +16,7 @@ import { modelReference } from "./model-bridge.ts";
 import { installPackagedPresets, loadPackagedPresets, loadPresetCatalog } from "./presets.ts";
 import { openManagedSessionRuntime, type ManagedSessionRuntime, requireSessionFile } from "./runtime.ts";
 import { durableDatabaseExists } from "./storage-path.ts";
+import { registerProjectWorkflows } from "./project-workflows.ts";
 const SubagentParameters = Type.Object({
 	action: Type.Union([
 		Type.Literal("spawn", { description: "Start a named agent asynchronously. Returns an acknowledgment; its report is steered to the main agent at the next model-call boundary." }),
@@ -167,6 +168,7 @@ async function runToolAction(
 }
 
 export default async function durableSubagents(pi: ExtensionAPI): Promise<void> {
+	registerProjectWorkflows(pi);
 	// Loading at extension initialization makes the preset view stable until Pi reloads this extension.
 	const agentDir = getAgentDir();
 	const presetCatalog = await loadPresetCatalog(agentDir);

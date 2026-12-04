@@ -1,0 +1,189 @@
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { afterEach, describe, expect, it } from "vitest";
+import { defineWorkflow, discoverProjectWorkflowFiles, registerProjectWorkflows } from "../src/project-workflows.ts";
+
+const temporaryDirectories: string[] = [];
+let priorAgentDirectory: string | undefined;
+
+async function temporaryDirectory(prefix: string): Promise<string> {
+	const directory = await mkdtemp(join(tmpdir(), prefix));
+	temporaryDirectories.push(directory);
+	return directory;
+}
+
+function extension(projectDirectory: string, agentDirectory: string, confirmed = false) {
+	process.env.PI_CODING_AGENT_DIR = agentDirectory;
+	const commands = new Map<string, { handler(args: string, context: ExtensionContext): Promise<void> }>();
+	const notifications: string[] = [];
+	const confirmations: Array<{ title: string; message: string }> = [];
+	const context = {
+		cwd: projectDirectory,
+		hasUI: true,
+		ui: {
+			notify: (message: string) => notifications.push(message),
+			confirm: async (title: string, message: string) => {
+				confirmations.push({ title, message });
+				return confirmed;
+			},
+		},
+	} as unknown as ExtensionContext;
+	const pi = {
+		registerCommand: (name: string, command: { handler(args: string, context: ExtensionContext): Promise<void> }) => commands.set(name, command),
+	} as unknown as ExtensionAPI;
+	registerProjectWorkflows(pi);
+	return {
+		async run(args = "list") {
+			await commands.get("workflows")!.handler(args, context);
+			return notifications.at(-1)!;
+		},
+		confirmations,
+	};
+}
+
+afterEach(async () => {
+	await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+	if (priorAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = priorAgentDirectory;
+});
+
+priorAgentDirectory = process.env.PI_CODING_AGENT_DIR;
+
+describe("project-local workflow discovery and approval", () => {
+	it("validates and brands definitions through defineWorkflow", () => {
+		const definition = defineWorkflow({ name: "review", description: "Review changes", run: async () => "done" });
+		expect(definition.name).toBe("review");
+		expect(Object.isFrozen(definition)).toBe(true);
+		expect(() => defineWorkflow({ name: " ", description: "Bad", run: () => undefined })).toThrow(/workflow name/);
+		expect(() => defineWorkflow({ name: "missing-run", description: "Bad", run: undefined as never })).toThrow(/run function/);
+	});
+
+	it("discovers nested JS/TS definitions without following symlinks", async () => {
+		const directory = await temporaryDirectory("pi-workflow-discovery-");
+		const workflows = join(directory, ".agents", "workflows");
+		await mkdir(join(workflows, "nested"), { recursive: true });
+		await writeFile(join(workflows, "nested", "first.ts"), "export default 1;", "utf8");
+		await writeFile(join(workflows, "second.mjs"), "export default 2;", "utf8");
+		await writeFile(join(workflows, "ignored.md"), "not executable", "utf8");
+		const externalDirectory = await temporaryDirectory("pi-workflow-external-");
+		await writeFile(join(externalDirectory, "outside.ts"), "export default 3;", "utf8");
+		try {
+			await symlink(externalDirectory, join(workflows, "linked-directory"), "junction");
+			await symlink(join(externalDirectory, "outside.ts"), join(workflows, "linked-file.ts"), "file");
+		} catch {
+			// Symlink creation may be disabled on Windows; the regular-file recursion still runs.
+		}
+
+		const files = await discoverProjectWorkflowFiles(directory);
+		expect(files.map((file) => file.relativePath)).toEqual([
+			".agents/workflows/nested/first.ts",
+			".agents/workflows/second.mjs",
+		]);
+		expect(files.every((file) => /^[a-f0-9]{64}$/.test(file.sha256))).toBe(true);
+	});
+
+	it("shows the file set and never evaluates unapproved modules, then persists explicit approval", async () => {
+		const projectDirectory = await temporaryDirectory("pi-workflow-approval-");
+		const agentDirectory = join(projectDirectory, "user-agent-config");
+		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+		await mkdir(workflowDirectory, { recursive: true });
+		const marker = join(projectDirectory, "evaluated.txt");
+		const modulePath = join(workflowDirectory, "hello.js");
+		await writeFile(modulePath, [
+			`import { writeFileSync } from "node:fs";`,
+			`writeFileSync(${JSON.stringify(marker)}, "evaluated");`,
+			`export default defineWorkflow({ name: "hello", description: "A greeting workflow", run: () => "hello" });`,
+		].join("\n"), "utf8");
+
+		const denied = extension(projectDirectory, agentDirectory, false);
+		const initial = await denied.run();
+		expect(initial).toContain(".agents/workflows/hello.js");
+		expect(initial).toContain("needs approval");
+		expect(initial).toContain("No workflow module was evaluated");
+		await expect(readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+		const declined = await denied.run("approve");
+		expect(declined).toContain("approval was not changed");
+		await expect(readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+		const approved = extension(projectDirectory, agentDirectory, true);
+		const approvalResult = await approved.run("approve");
+		expect(approvalResult).toContain("Approved 1 project workflow file");
+		expect(approved.confirmations[0]?.message).toContain(".agents/workflows/hello.js");
+		expect(approved.confirmations[0]?.message).toContain("execute any code they import");
+		// Confirming persists consent but does not eagerly evaluate project code.
+		await expect(readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+		const approvalDocument = JSON.parse(await readFile(join(agentDirectory, "project-workflow-approvals.json"), "utf8"));
+		expect(approvalDocument.projects[projectDirectory][".agents/workflows/hello.js"]).toMatch(/^[a-f0-9]{64}$/);
+
+		const listing = await approved.run();
+		expect(listing).toContain("Available approved workflow definitions");
+		expect(listing).toContain("hello — A greeting workflow");
+		expect(await readFile(marker, "utf8")).toBe("evaluated");
+
+		// A changed file is not evaluated again until its new contents are approved.
+		await writeFile(marker, "not-run-again", "utf8");
+		await writeFile(modulePath, `${await readFile(modulePath, "utf8")}\n// changed\n`, "utf8");
+		const changedListing = await approved.run();
+		expect(changedListing).toContain("needs approval (new or changed)");
+		expect(changedListing).toContain("No workflow module was evaluated");
+		expect(await readFile(marker, "utf8")).toBe("not-run-again");
+	});
+
+	it("scopes saved approval to the exact project folder", async () => {
+		const firstProject = await temporaryDirectory("pi-workflow-scope-a-");
+		const secondProject = await temporaryDirectory("pi-workflow-scope-b-");
+		const agentDirectory = join(firstProject, "shared-agent-config");
+		const firstWorkflows = join(firstProject, ".agents", "workflows");
+		const secondWorkflows = join(secondProject, ".agents", "workflows");
+		await mkdir(firstWorkflows, { recursive: true });
+		await mkdir(secondWorkflows, { recursive: true });
+		await writeFile(join(firstWorkflows, "same.js"), "export default defineWorkflow({ name: 'same', description: 'same', run: () => 1 });", "utf8");
+		await writeFile(join(secondWorkflows, "same.js"), "export default defineWorkflow({ name: 'same', description: 'same', run: () => 1 });", "utf8");
+
+		const first = extension(firstProject, agentDirectory, true);
+		await first.run("approve");
+		const second = extension(secondProject, agentDirectory, true);
+		const listing = await second.run();
+		expect(listing).toContain("needs approval");
+		expect(listing).toContain("No workflow module was evaluated");
+	});
+
+	it("loads approved TypeScript workflow modules and inspects their typed definitions", async () => {
+		const projectDirectory = await temporaryDirectory("pi-workflow-typescript-");
+		const agentDirectory = join(projectDirectory, "agent");
+		const workflowDirectory = join(projectDirectory, ".agents", "workflows", "nested");
+		await mkdir(workflowDirectory, { recursive: true });
+		await writeFile(join(workflowDirectory, "typed.ts"), [
+			"interface Input { count: number }",
+			"export default defineWorkflow<Input, number>({",
+			"  name: 'typed',",
+			"  description: 'A typed workflow',",
+			"  run: (input) => input?.count ?? 0,",
+			"});",
+		].join("\n"), "utf8");
+
+		const commands = extension(projectDirectory, agentDirectory, true);
+		expect(await commands.run("approve")).toContain("Approved 1 project workflow file");
+		expect(await commands.run()).toContain("typed — A typed workflow");
+	});
+
+	it("blocks all module evaluation when a newly discovered file is unapproved", async () => {
+		const projectDirectory = await temporaryDirectory("pi-workflow-new-file-");
+		const agentDirectory = join(projectDirectory, "agent");
+		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+		await mkdir(workflowDirectory, { recursive: true });
+		const marker = join(projectDirectory, "evaluated.txt");
+		await writeFile(join(workflowDirectory, "first.js"),
+			`import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "first");`, "utf8");
+		const commands = extension(projectDirectory, agentDirectory, true);
+		await commands.run("approve");
+		await writeFile(join(workflowDirectory, "new.ts"), "export default defineWorkflow({ name: 'new', description: 'new', run: () => 1 });", "utf8");
+		const result = await commands.run();
+		expect(result).toContain("first.js — approved; content unchanged");
+		expect(result).toContain("new.ts — needs approval");
+		expect(result).toContain("No workflow module was evaluated");
+		await expect(readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+	});
+});
