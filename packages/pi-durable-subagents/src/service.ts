@@ -57,6 +57,9 @@ export interface SpawnAgentRequest {
 	instructions?: string;
 }
 
+/** An accepted request returned by spawn() or send(), usable with waitForReport(). */
+export type ManagedAgentRequest = SpawnResult | MessageResult;
+
 export interface ManagedAgentServiceOptions {
 	harness: Harness;
 	root: Conversation;
@@ -212,6 +215,21 @@ export class ManagedAgentService {
 				return { reporterTaskId, requestId: `managed-agent:${operationId}`, conversationId: agent.conversationId };
 			}, context);
 		});
+	}
+
+	/** Wait for the report produced by one accepted request. Aborted requests may finish without a report. */
+	async waitForReport(request: ManagedAgentRequest): Promise<ManagedReportRecord | undefined> {
+		const task = await this.harness.getTask(request.reporterTaskId, BACKGROUND_CONTEXT);
+		const input = task?.input;
+		const reportId = input !== null && typeof input === "object" && !Array.isArray(input)
+			&& typeof input.reportId === "string" ? input.reportId : undefined;
+		if (task === undefined || reportId === undefined) {
+			throw new Error(`Task ${request.reporterTaskId} is not an accepted managed-agent request.`);
+		}
+
+		await this.harness.waitForTask(request.reporterTaskId, BACKGROUND_CONTEXT);
+		const state = await this.#state();
+		return Object.hasOwn(state.reports, reportId) ? state.reports[reportId] : undefined;
 	}
 
 	async list(): Promise<AgentSummary[]> {
