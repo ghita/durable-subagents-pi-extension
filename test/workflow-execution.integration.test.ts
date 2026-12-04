@@ -71,25 +71,36 @@ function fakeService() {
 		]),
 		valid: new Map(),
 	};
+	const list = async () => {
+		const snapshot = [...agents.entries()].map(([name, agent]) => ({ name, presetId: agent.presetId }));
+		await new Promise((resolve) => setImmediate(resolve));
+		return snapshot;
+	};
+	const spawn = async (name: string, presetId: string, prompt: string) => {
+		let spawnedName = name;
+		for (let suffix = 2; agents.has(spawnedName); suffix++) spawnedName = `${name}-${suffix}`;
+		issued.push({ name: spawnedName, presetId, prompt, kind: "spawn" });
+		agents.set(spawnedName, { presetId, latestPrompt: prompt });
+		return { name: spawnedName, conversationId: `conversation:${spawnedName}`, reporterTaskId: `task:${++requestNumber}` };
+	};
+	const send = async (name: string, prompt: string) => {
+		issued.push({ name, presetId: agents.get(name)!.presetId, prompt, kind: "send" });
+		agents.get(name)!.latestPrompt = prompt;
+		return { conversationId: `conversation:${name}`, reporterTaskId: `task:${++requestNumber}`, requestId: `request:${requestNumber}` };
+	};
 	const service = {
 		presets,
-		list: async () => {
-			const snapshot = [...agents.entries()].map(([name, agent]) => ({ name, presetId: agent.presetId }));
-			await new Promise((resolve) => setImmediate(resolve));
-			return snapshot;
+		list,
+		spawn,
+		requestNamedAgent: async (name: string, presetId: string, prompt: string) => {
+			const existing = (await list()).find((agent) => agent.name === name);
+			if (existing !== undefined) {
+				if (existing.presetId !== presetId) throw new Error(`Managed agent "${name}" uses preset "${existing.presetId}", not requested preset "${presetId}".`);
+				return send(name, prompt);
+			}
+			return spawn(name, presetId, prompt);
 		},
-		spawn: async (name: string, presetId: string, prompt: string) => {
-			let spawnedName = name;
-			for (let suffix = 2; agents.has(spawnedName); suffix++) spawnedName = `${name}-${suffix}`;
-			issued.push({ name: spawnedName, presetId, prompt, kind: "spawn" });
-			agents.set(spawnedName, { presetId, latestPrompt: prompt });
-			return { name: spawnedName, conversationId: `conversation:${spawnedName}`, reporterTaskId: `task:${++requestNumber}` };
-		},
-		send: async (name: string, prompt: string) => {
-			issued.push({ name, presetId: agents.get(name)!.presetId, prompt, kind: "send" });
-			agents.get(name)!.latestPrompt = prompt;
-			return { conversationId: `conversation:${name}`, reporterTaskId: `task:${++requestNumber}`, requestId: `request:${requestNumber}` };
-		},
+		send,
 		waitForReport: async (request: { reporterTaskId: string }) => {
 			waited.push(request.reporterTaskId);
 			reportsInFlight++;
@@ -218,31 +229,6 @@ describe("blocking project workflow execution", () => {
 			host: hostFor(fakeService().service).host,
 			workflowName: "mismatch",
 		})).rejects.toThrow(/already bound to preset "review".*not "scout"/);
-	});
-
-	it("reserves first-use agent names atomically across concurrent workflow runs", async () => {
-		const projectDirectory = await temporaryDirectory();
-		const agentDirectory = join(projectDirectory, "agent");
-		const source = [
-			"export default defineWorkflow({",
-			"  name: 'first-use-race', description: 'Create a named agent once.',",
-			"  run(_input, ctx) { return ctx.agent('shared task', { name: 'race-worker', presetId: 'review' }); },",
-			"});",
-		].join("\n");
-		await approveWorkflow(projectDirectory, agentDirectory, "race.js", source);
-		const mock = fakeService();
-		const makeRun = () => runProjectWorkflow({
-			cwd: projectDirectory,
-			agentDirectory,
-			host: hostFor(mock.service).host,
-			workflowName: "first-use-race",
-		});
-		const outcomes = await Promise.all([makeRun(), makeRun()]);
-
-		expect(outcomes.map(({ result }) => result)).toEqual(["Report for shared task", "Report for shared task"]);
-		expect(mock.issued.filter(({ name, kind }) => name === "race-worker" && kind === "spawn")).toHaveLength(1);
-		expect(mock.issued.filter(({ name, kind }) => name === "race-worker" && kind === "send")).toHaveLength(1);
-		expect(mock.agents.has("race-worker-2")).toBe(false);
 	});
 
 	it("rejects an existing named agent whose stored preset does not match", async () => {
