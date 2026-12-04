@@ -221,6 +221,41 @@ describe("project-local workflow discovery and approval", () => {
 		expect(await commands.run()).toContain("typed — A typed workflow");
 	});
 
+	it("reloads a changed CommonJS workflow after the new contents are approved", async () => {
+		const projectDirectory = await temporaryDirectory("pi-workflow-cjs-reapproval-");
+		const agentDirectory = join(projectDirectory, "agent");
+		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+		await mkdir(workflowDirectory, { recursive: true });
+		const workflowPath = join(workflowDirectory, "commonjs.cjs");
+		await writeFile(workflowPath, "module.exports = defineWorkflow({ name: 'commonjs', description: 'CommonJS version one', run: () => undefined });", "utf8");
+
+		const extensionUrl = pathToFileURL(resolve("src/project-workflows.ts")).href;
+		const script = `
+			import { writeFile } from "node:fs/promises";
+			import { registerProjectWorkflows } from ${JSON.stringify(extensionUrl)};
+			process.env.PI_CODING_AGENT_DIR = ${JSON.stringify(agentDirectory)};
+			const notifications = [];
+			let command;
+			registerProjectWorkflows({ registerCommand: (_name, options) => { command = options; } });
+			const context = {
+				cwd: ${JSON.stringify(projectDirectory)},
+				hasUI: true,
+				ui: { confirm: async () => true, notify: (message) => notifications.push(message) },
+			};
+			await command.handler("approve", context);
+			await command.handler("list", context);
+			const firstListing = notifications.at(-1);
+			await writeFile(${JSON.stringify(workflowPath)}, "module.exports = defineWorkflow({ name: 'commonjs', description: 'CommonJS version two', run: () => undefined });", "utf8");
+			await command.handler("approve", context);
+			await command.handler("list", context);
+			console.log(JSON.stringify({ firstListing, secondListing: notifications.at(-1) }));
+		`;
+		const output = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { encoding: "utf8" });
+		const listings = JSON.parse(output) as { firstListing: string; secondListing: string };
+		expect(listings.firstListing).toContain("CommonJS version one");
+		expect(listings.secondListing).toContain("CommonJS version two");
+	});
+
 	it("blocks all module evaluation when a newly discovered file is unapproved", async () => {
 		const projectDirectory = await temporaryDirectory("pi-workflow-new-file-");
 		const agentDirectory = join(projectDirectory, "agent");

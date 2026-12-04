@@ -1,5 +1,5 @@
-import { lstatSync } from "node:fs";
-import { registerHooks } from "node:module";
+import { lstatSync, realpathSync } from "node:fs";
+import { createRequire, registerHooks } from "node:module";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
@@ -105,6 +105,14 @@ export async function importWorkflowModuleSnapshots(
 		.join("\n");
 	// The snapshot ID invalidates all module identities when any approved workflow file changes.
 	const snapshotId = await import("node:crypto").then(({ createHash }) => createHash("sha256").update(snapshot).digest("hex"));
+
+	// Node's CommonJS cache keys by resolved filename, not the content-addressed file URL query.
+	const workflowRequire = createRequire(join(directory, "package.json"));
+	for (const file of files) {
+		assertWorkflowPath(file.path, directory, true);
+		delete workflowRequire.cache[resolve(file.path)];
+		delete workflowRequire.cache[realpathSync(file.path)];
+	}
 
 	const hooks = registerHooks({
 		resolve(specifier, context, nextResolve) {
