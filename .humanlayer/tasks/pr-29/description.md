@@ -6,8 +6,7 @@ Hosts need to await the report for one accepted managed-agent request while keep
 
 ## Special things to note
 
-- `waitForReport()` returns `undefined` if a request completes without a report and does not acknowledge delivery; hosts still call `markReportDelivered()` separately.
-- The concurrency test covers successful reports; the documented no-report/abort case is not explicitly tested.
+- `waitForReport()` returns `undefined` for aborted or completed-without-report requests and throws for faulted/orphaned reporter tasks; it does not acknowledge delivery, so hosts still call `markReportDelivered()` separately.
 - This PR targets `issue/21-extract-durable-subagent-runtime`, the base branch of open PR #23, rather than `main`.
 
 ## Change outline
