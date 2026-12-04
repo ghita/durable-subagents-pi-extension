@@ -92,6 +92,10 @@ function fakeService() {
 				await new Promise((resolve) => setImmediate(resolve));
 				const issuedCall = issued[Number(request.reporterTaskId.split(":")[1]) - 1]!;
 				if (issuedCall.prompt === "ordinary failure") throw new Error("This agent request failed.");
+				if (issuedCall.prompt === "ordinary no report") return undefined;
+				if (issuedCall.prompt === "hard failure") {
+					throw Object.assign(new Error("Faulted managed-agent reporter."), { code: "managed_agent_runtime_failure" });
+				}
 				return { id: `report:${request.reporterTaskId}`, agentName: issuedCall.name, text: `Report for ${issuedCall.prompt}`, traceContext: null, delivered: false };
 			} finally {
 				reportsInFlight--;
@@ -238,18 +242,19 @@ describe("blocking project workflow execution", () => {
 			"export default defineWorkflow({",
 			"  name: 'ordinary-errors', description: 'Failures are local.',",
 			"  async run(_input, ctx) {",
-			"    const [failed, succeeded] = await ctx.parallel([",
+			"    const [failed, succeeded, noReport] = await ctx.parallel([",
 			"      () => ctx.agent('ordinary failure', { name: 'failed', presetId: 'review' }),",
 			"      () => ctx.agent('okay', { name: 'okay', presetId: 'review' }),",
+			"      () => ctx.agent('ordinary no report', { name: 'no-report', presetId: 'review' }),",
 			"    ]);",
-			"    return { failed, succeeded };",
+			"    return { failed, succeeded, noReport };",
 			"  },",
 			"});",
 		].join("\n");
 		await approveWorkflow(projectDirectory, agentDirectory, "errors.js", source);
 		const mock = fakeService();
 		const result = await runProjectWorkflow({ cwd: projectDirectory, agentDirectory, host: hostFor(mock.service).host, workflowName: "ordinary-errors" });
-		expect(result.result).toEqual({ failed: null, succeeded: "Report for okay" });
+		expect(result.result).toEqual({ failed: null, succeeded: "Report for okay", noReport: null });
 
 		const hardSource = [
 			"export default defineWorkflow({",
@@ -266,11 +271,8 @@ describe("blocking project workflow execution", () => {
 			projects: { [projectDirectory]: { ".agents/workflows/errors.js": hardDigest } },
 		}), "utf8");
 		const hardMock = fakeService();
-		vi.spyOn(hardMock.service, "spawn").mockImplementation(async () => {
-			throw Object.assign(new Error("Durable runtime failed."), { code: "managed_agent_runtime_failure" });
-		});
 		await expect(runProjectWorkflow({ cwd: projectDirectory, agentDirectory, host: hostFor(hardMock.service).host, workflowName: "hard-error" }))
-			.rejects.toThrow("Durable runtime failed.");
+			.rejects.toThrow("Faulted managed-agent reporter.");
 
 		const noResultSource = "export default defineWorkflow({ name: 'no-result', description: 'No value.', run: () => undefined });";
 		await writeFile(join(projectDirectory, ".agents", "workflows", "errors.js"), noResultSource, "utf8");
