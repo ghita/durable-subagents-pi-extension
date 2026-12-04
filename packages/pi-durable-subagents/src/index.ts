@@ -5,7 +5,8 @@ export type { ManagedAgentExtensions, ManagedAgentRuntime, OpenManagedAgentRunti
 export { ManagedAgentService, aggregateUsage, orderStatsRows } from "./service.ts";
 
 export type {
-	AgentFooterSummary, AgentSummary, ManagedAgentActivitySummary, ManagedAgentServiceOptions, ManagedAgentStats,
+	AgentFooterSummary, AgentSummary, ManagedAgentActivitySummary, ManagedAgentRequest, ManagedAgentServiceOptions,
+	ManagedAgentStats,
 	MessageResult, SpawnAgentRequest, SpawnResult, StatsRow, UsageTotals,
 } from "./service.ts";
 

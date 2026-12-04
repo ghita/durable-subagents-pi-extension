@@ -88,6 +88,38 @@ describe("independent Durable managed-agent runtime package", () => {
 		expect(closeStorage).toHaveBeenCalledTimes(1);
 	});
 
+	it("waits for reports by accepted request without changing acknowledgement or delivery semantics", async () => {
+		const path = join(await directory(), "awaitable-reports.sqlite");
+		const setup = modelSetup(["First managed report.", "Second managed report.", "Follow-up managed report."]);
+		const runtime = await openManagedAgentRuntime(openOptions(await openNodeSqliteStorage(path), setup));
+		try {
+			const first = await runtime.service.spawn({ name: "first-request", message: "First request." });
+			const second = await runtime.service.spawn({ name: "second-request", message: "Second request." });
+			const followUp = await runtime.service.send(first.name, "Follow-up request.");
+
+			// These existing APIs still return only their asynchronous acceptance acknowledgements.
+			expect(Object.keys(first).sort()).toEqual(["conversationId", "name", "reporterTaskId"]);
+			expect(Object.keys(second).sort()).toEqual(["conversationId", "name", "reporterTaskId"]);
+			expect(Object.keys(followUp).sort()).toEqual(["conversationId", "reporterTaskId", "requestId"]);
+
+			const requests = [first, second, followUp];
+			const expectedReportIds = await Promise.all(requests.map(async ({ reporterTaskId }) => {
+				const task = await runtime.harness.getTask(reporterTaskId, BACKGROUND_CONTEXT);
+				return (task?.input as { reportId: string } | undefined)?.reportId;
+			}));
+			const reports = await Promise.all(requests.map((request) => runtime.service.waitForReport(request)));
+			expect(reports.map((report) => report?.id)).toEqual(expectedReportIds);
+			expect(reports.map((report) => report?.agentName)).toEqual([first.name, second.name, first.name]);
+			expect(reports.every((report) => report?.delivered === false)).toBe(true);
+			expect(await runtime.service.pendingReports()).toHaveLength(3);
+			expect(await runtime.service.status(first.name)).toMatchObject({ incomingCount: 2, outgoingCount: 0 });
+
+			await runtime.service.markReportDelivered(reports[0]!.id);
+			expect((await runtime.service.pendingReports()).map(({ id }) => id)).not.toContain(reports[0]!.id);
+			expect(await runtime.service.status(first.name)).toMatchObject({ outgoingCount: 1 });
+		} finally { await runtime.close(); }
+	});
+
 	it("recovers stable pending report IDs and supports explicit idempotent acknowledgement", async () => {
 		const path = join(await directory(), "reports.sqlite");
 		const setup = modelSetup(["A durable report."]);
