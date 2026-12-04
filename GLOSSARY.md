@@ -86,3 +86,20 @@ The exact set of tools enabled for a managed agent. The model may call each dire
 
 **Code Mode**:
 An optional managed-agent capability for composing calls to tools in that agent's tool set into a script.
+
+## Workflows
+
+**Workflow definition**:
+A project-local executable JS/TS module that declares a named workflow and its orchestration function.
+
+**Workflow approval**:
+A user's consent for the extension to load a specific set of workflow files from a project folder, tied to the approved file contents.
+
+**Workflow agent binding**:
+A workflow's use of a named managed agent with a specific preset ID; later calls reuse that managed agent.
+
+**Workflow run**:
+One execution of a workflow within a Pi session, with a run ID and minimal lifecycle state.
+
+**Workflow phase update**:
+A transient, user-visible status about the current workflow phase that is not added to the Pi conversation or model context.
