@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
@@ -27,6 +27,7 @@ import { InMemoryTelemetryContext, type TelemetryContext } from "@earendil-works
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentService } from "../src/agent-service.ts";
 import { runProjectWorkflow } from "../src/workflow-execution.ts";
+import { WorkflowRunStore } from "../src/workflow-lifecycle.ts";
 import type { AgentPreset, PresetCatalog } from "../src/presets.ts";
 import { PiManagedAgentsDoc, SubagentsDoc } from "../src/agent-state.ts";
 import { SubagentTasksExtension } from "../src/tasks.ts";
@@ -101,6 +102,24 @@ async function setup(
 }
 
 describe("AgentService durable lifecycle", () => {
+	it("keeps workflow run manifests isolated from managed-agent persistence documents", async () => {
+		const { harness, root, directory } = await setup([]);
+		const before = await harness.snapshot(SubagentsDoc, root.id, BACKGROUND_CONTEXT);
+		const store = new WorkflowRunStore(join(directory, "transcript.jsonl"));
+		const run = await store.create("manifest-only", "c".repeat(64));
+		await store.addAgent(run.runId, "named-worker");
+		await store.setStatus(run.runId, "completed");
+		const after = await harness.snapshot(SubagentsDoc, root.id, BACKGROUND_CONTEXT);
+		expect(after).toEqual(before);
+		expect(JSON.parse(await readFile(store.path, "utf8"))).toMatchObject([{
+			runId: run.runId,
+			workflowName: "manifest-only",
+			workflowHash: "c".repeat(64),
+			involvedAgents: ["named-worker"],
+			status: "completed",
+		}]);
+	});
+
 	it("persists the per-root pane creation guard and keeps unchanged reads/writes silent", async () => {
 		const { service, harness, root } = await setup([]);
 		expect(await service.herdrPaneCreationPending()).toBe(false);

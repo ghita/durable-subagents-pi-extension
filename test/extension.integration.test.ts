@@ -87,10 +87,21 @@ describe("Pi extension integration", () => {
 			"});",
 		].join("\n");
 		await writeFile(join(workflowDirectory, "integration.js"), workflowSource, "utf8");
+		const asyncWorkflowSource = [
+			"export default defineWorkflow({",
+			"  name: 'async-ui-progress', description: 'Exercise asynchronous UI-only progress.',",
+			"  run(_input, ctx) { ctx.phase('prepare'); ctx.log('transient detail'); return { completed: true }; },",
+			"});",
+		].join("\n");
+		await writeFile(join(workflowDirectory, "async.js"), asyncWorkflowSource, "utf8");
 		const workflowDigest = createHash("sha256").update(workflowSource).digest("hex");
+		const asyncWorkflowDigest = createHash("sha256").update(asyncWorkflowSource).digest("hex");
 		await writeFile(join(agentDirectory, "project-workflow-approvals.json"), JSON.stringify({
 			version: 1,
-			projects: { [directory]: { ".agents/workflows/integration.js": workflowDigest } },
+			projects: { [directory]: {
+				".agents/workflows/integration.js": workflowDigest,
+				".agents/workflows/async.js": asyncWorkflowDigest,
+			} },
 		}), "utf8");
 
 		const faux = fauxProvider({
@@ -303,18 +314,40 @@ describe("Pi extension integration", () => {
 		await new Promise((resolve) => setTimeout(resolve, 200));
 		expect(messages).toHaveLength(2);
 
+		const asyncMessageCount = messages.length;
+		await commands.get("workflows")!.handler("start async-ui-progress", commandContext);
+		const startNotice = notifications.at(-1)!;
+		const runId = startNotice.match(/run ID: ([0-9a-f-]+)/i)?.[1];
+		expect(runId).toBeDefined();
+		expect(startNotice).toContain("Use /workflows status");
+		const asyncDeadline = Date.now() + 5_000;
+		while (messages.length === asyncMessageCount && Date.now() < asyncDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(messages).toHaveLength(asyncMessageCount + 1);
+		expect(messages[asyncMessageCount]?.message).toMatchObject({
+			customType: "project-workflow-result",
+			details: { runId, workflowName: "async-ui-progress" },
+			content: expect.stringContaining('{"completed":true}'),
+		});
+		expect(notifications.join("\n")).toContain("prepare");
+		expect(notifications.join("\n")).toContain("transient detail");
+		expect(JSON.stringify(entries)).not.toContain("transient detail");
+		await commands.get("workflows")!.handler(`status ${runId}`, commandContext);
+		expect(notifications.at(-1)).toContain("Completed");
 		await handlers.get("session_shutdown")?.[0]?.({ type: "session_shutdown", reason: "quit" }, context);
 		await handlers.get("session_start")?.[0]?.({ type: "session_start", reason: "resume" }, context);
 		expect(existsSync(databasePath)).toBe(true);
 		expect(display.attach).toHaveBeenCalledTimes(2);
+		await commands.get("workflows")!.handler(`status ${runId}`, commandContext);
+		expect(notifications.at(-1)).toContain("Completed");
+		expect(messages).toHaveLength(asyncMessageCount + 1);
 		await commands.get("agents")!.handler("list", commandContext);
 		expect(notifications.at(-1)).toContain("analyst");
 		faux.appendResponses([fauxAssistantMessage("Recovered after reopening the existing sidecar.")]);
 		await commands.get("agents")!.handler("send analyst Continue after resuming.", commandContext);
 		const resumedDeadline = Date.now() + 5_000;
-		while (messages.length < 3 && Date.now() < resumedDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
-		expect(messages).toHaveLength(3);
-		expect(messages[2]?.message).toMatchObject({
+		while (messages.length < asyncMessageCount + 2 && Date.now() < resumedDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(messages).toHaveLength(asyncMessageCount + 2);
+		expect(messages.at(-1)?.message).toMatchObject({
 			content: expect.stringContaining("Recovered after reopening the existing sidecar."),
 		});
 		// Even a stale UI throwing while a display close fails must not poison

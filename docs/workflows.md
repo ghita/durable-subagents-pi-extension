@@ -16,7 +16,7 @@ Use these Pi commands:
 
 Approvals are stored in the user's Pi agent directory (`getAgentDir()/project-workflow-approvals.json`), not in project files or a managed-agent session. The approval is scoped to the resolved project folder and the SHA-256 digest of each exact workflow file. Unchanged files remain approved when a file is added or changed; however, no module from the current set is loaded until every discovered file has been approved. Confirming the new set approves its new and changed content.
 
-Approval is consent to evaluate the listed modules and execute code they import. Imported code is not sandboxed. Modules can perform top-level side effects, and imports can execute additional project or package code. Approve only files and dependencies you trust. Discovery and approval do not run a workflow's `run` function; `/workflows run` and the `project_workflow` main-agent tool run it synchronously after approval.
+Approval is consent to evaluate the listed modules and execute code they import. Imported code is not sandboxed. Modules can perform top-level side effects, and imports can execute additional project or package code. Approve only files and dependencies you trust. Discovery and approval do not run a workflow's `run` function; `/workflows run` executes synchronously and `/workflows start` executes in the background after approval.
 
 ## Define and run a workflow
 
@@ -52,15 +52,21 @@ export const inspect = defineWorkflow<{ path: string }, { summary: string }>({
 });
 ```
 
-Every definition needs a non-empty name, a non-empty description, and a `run` function. Workflow results must be strict JSON values (`null`, booleans, finite numbers, strings, arrays, or plain objects) or `undefined` for no result. A workflow receives `{}` when its arguments are omitted. `ctx.signal` is aborted when the blocking invocation is cancelled.
+Every definition needs a non-empty name, a non-empty description, and a `run` function. Workflow results must be strict JSON values (`null`, booleans, finite numbers, strings, arrays, or plain objects) or `undefined` for no result. A workflow receives `{}` when its arguments are omitted. `ctx.signal` is aborted when the invocation is cancelled or interrupted. `ctx.phase(message)` and `ctx.log(message)` show transient Pi UI notifications; they do not enter the transcript, model context, session history, or workflow-run manifest.
 
-Run a workflow with JSON arguments using the blocking command or the main-agent tool:
+Run a workflow with JSON arguments using the blocking or asynchronous command:
 
 ```text
 /workflows run inspect {"path":"src"}
+/workflows start inspect {"path":"src"}
+/workflows runs
+/workflows status <run-id>
+/workflows cancel <run-id>
 ```
 
-The `project_workflow` tool uses `action: "run"`, a workflow `name`, and optional JSON-compatible `args`. Both forms wait for completion and return the workflow result once. Modules and imports are still trusted project code; approval is required before execution.
+`/workflows run` remains blocking. `/workflows start` records a run and returns its ID without waiting for completion; the completed result is delivered once to the initiating Pi conversation as an extension-authored message. `runs`, `status`, and `cancel` inspect or control runs for the current session. Cancelling a run stops every involved named managed agent, including any other work those named agents may have.
+
+Each session has a separate workflow-owned manifest under `durable-subagents-extension/`. It stores only the run ID, workflow name and approved content hash, involved agent names, and lifecycle status. It does not add state to managed-agent persistence documents. After Pi or the extension restarts, unfinished runs are marked interrupted and their involved agents are stopped. Workflows are never resumed automatically; **v1 does not support manual resume**. The `project_workflow` main-agent tool continues to use `action: "run"`, a workflow `name`, and optional JSON-compatible `args`, and waits for completion. Modules and imports are trusted project code; approval is required before execution.
 
 `ctx.agent(prompt, { name, presetId })` creates that named managed agent with the preset on first use and reuses it for later calls during or after the workflow. An existing agent must already use the requested preset ID. The call waits for and returns the report from that specific request. Two calls to the same named agent cannot overlap in one workflow run; calls to different names can overlap.
 

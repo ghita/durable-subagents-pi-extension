@@ -62,6 +62,7 @@ function fakeService() {
 	const issued: Array<{ name: string; presetId: string; prompt: string; kind: "spawn" | "send" }> = [];
 	const waited: string[] = [];
 	const delivered: string[] = [];
+	const stopped: string[] = [];
 	let reportsInFlight = 0;
 	let maximumConcurrentReports = 0;
 	const presets = {
@@ -119,8 +120,9 @@ function fakeService() {
 			}
 		},
 		markReportDelivered: async (reportId: string) => { delivered.push(reportId); },
+		stop: async (name: string) => { stopped.push(name); },
 	};
-	return { service: service as unknown as AgentService, issued, waited, delivered, agents, maximumConcurrentReports: () => maximumConcurrentReports };
+	return { service: service as unknown as AgentService, issued, waited, delivered, stopped, agents, maximumConcurrentReports: () => maximumConcurrentReports };
 }
 
 const hostFor = (service: AgentService) => {

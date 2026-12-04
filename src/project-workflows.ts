@@ -16,8 +16,12 @@ export interface WorkflowAgentOptions {
 }
 
 export interface WorkflowContext {
-	/** The signal for the current blocking workflow invocation. */
+	/** The signal for this workflow invocation. */
 	signal: AbortSignal;
+	/** Show a transient phase update in Pi's UI; this is not added to session history or model context. */
+	phase(message: string): void;
+	/** Show a transient log update in Pi's UI; this is not added to session history or model context. */
+	log(message: string): void;
 	/** Run a named managed agent and return the report produced by this request. */
 	agent(prompt: string, options: WorkflowAgentOptions): Promise<string>;
 	/** Run calls concurrently; ordinary per-call failures are returned as null. */
@@ -32,7 +36,7 @@ export interface WorkflowDefinition<TInput = unknown, TResult = unknown> {
 
 export type ProjectWorkflowRunHandler = (args: string, context: ExtensionContext) => Promise<string>;
 
-/** Define a named project-local workflow. Definitions are inspected before an explicit blocking run. */
+/** Define a named project-local workflow. Definitions are inspected before an explicit run. */
 export function defineWorkflow<TInput = unknown, TResult = unknown>(
 	definition: WorkflowDefinition<TInput, TResult>,
 ): WorkflowDefinition<TInput, TResult> {
@@ -285,11 +289,16 @@ function projectPath(cwd: string): string {
 	return resolve(cwd);
 }
 
+export interface LoadedProjectWorkflow {
+	definition: WorkflowDefinition;
+	workflowHash: string;
+}
+
 /** Load definitions for execution only after every current workflow file has exact-content approval. */
-export async function loadApprovedProjectWorkflowDefinitions(
+export async function loadApprovedProjectWorkflowEntries(
 	cwd: string,
 	agentDirectory: string,
-): Promise<WorkflowDefinition[]> {
+): Promise<LoadedProjectWorkflow[]> {
 	const directory = projectPath(cwd);
 	const files = await discoverProjectWorkflowFiles(directory);
 	if (files.length === 0) return [];
@@ -302,7 +311,8 @@ export async function loadApprovedProjectWorkflowDefinitions(
 
 	(globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow }).defineWorkflow = defineWorkflow;
 	const imported = await importWorkflowModuleSnapshots(files, directory);
-	const definitions: WorkflowDefinition[] = [];
+	const fileHashes = new Map(files.map((file) => [file.relativePath, file.sha256]));
+	const definitions: LoadedProjectWorkflow[] = [];
 	const errors: string[] = [];
 	const names = new Set<string>();
 	for (const module of imported) {
@@ -318,11 +328,36 @@ export async function loadApprovedProjectWorkflowDefinitions(
 				continue;
 			}
 			names.add(definition.name);
-			definitions.push(definition);
+			const workflowHash = fileHashes.get(module.file);
+			if (workflowHash === undefined) {
+				errors.push(`${module.file}: no approved content hash was found`);
+				continue;
+			}
+			definitions.push({ definition, workflowHash });
 		}
 	}
 	if (errors.length > 0) throw new Error(`Could not load approved project workflows:\n${errors.join("\n")}`);
-	return definitions.sort((left, right) => left.name.localeCompare(right.name));
+	return definitions.sort((left, right) => left.definition.name.localeCompare(right.definition.name));
+}
+
+export async function loadApprovedProjectWorkflowDefinitions(
+	cwd: string,
+	agentDirectory: string,
+): Promise<WorkflowDefinition[]> {
+	return (await loadApprovedProjectWorkflowEntries(cwd, agentDirectory)).map(({ definition }) => definition);
+}
+
+export async function loadApprovedProjectWorkflow(
+	cwd: string,
+	agentDirectory: string,
+	workflowName: string,
+): Promise<LoadedProjectWorkflow> {
+	const workflow = (await loadApprovedProjectWorkflowEntries(cwd, agentDirectory))
+		.find(({ definition }) => definition.name === workflowName);
+	if (workflow === undefined) {
+		throw new Error(`No approved project workflow named "${workflowName}" was found. Run /workflows list to inspect available workflows.`);
+	}
+	return workflow;
 }
 
 async function inspectWorkflows(cwd: string, agentDirectory: string): Promise<string> {
@@ -391,8 +426,19 @@ async function approveWorkflows(context: ExtensionContext, agentDirectory: strin
 	return `Approved ${latest.length} project workflow file${latest.length === 1 ? "" : "s"} for ${directory}. Use /workflows to inspect approved definitions.`;
 }
 
+export interface ProjectWorkflowLifecycleCommands {
+	start(args: string, context: ExtensionContext): Promise<string>;
+	runs(context: ExtensionContext): Promise<string>;
+	status(runId: string, context: ExtensionContext): Promise<string>;
+	cancel(runId: string, context: ExtensionContext): Promise<string>;
+}
+
 /** Register the isolated project-local workflow discovery/approval command. */
-export function registerProjectWorkflows(pi: ExtensionAPI, runWorkflow?: ProjectWorkflowRunHandler): void {
+export function registerProjectWorkflows(
+	pi: ExtensionAPI,
+	runWorkflow?: ProjectWorkflowRunHandler,
+	lifecycle?: ProjectWorkflowLifecycleCommands,
+): void {
 	(globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow }).defineWorkflow = defineWorkflow;
 	pi.registerCommand("workflows", {
 		description: "Discover, approve, inspect, and run project-local JavaScript/TypeScript workflows.",
@@ -400,13 +446,34 @@ export function registerProjectWorkflows(pi: ExtensionAPI, runWorkflow?: Project
 			try {
 				const input = args.trim();
 				const action = input === "" ? "list" : input.match(/^\S+/)?.[0] ?? "list";
+				const tail = input.slice(action.length).trim();
 				if (action === "run") {
 					if (runWorkflow === undefined) throw new Error("Project workflow execution is unavailable.");
-					context.ui.notify(await runWorkflow(input.slice(action.length).trim(), context), "info");
+					context.ui.notify(await runWorkflow(tail, context), "info");
+					return;
+				}
+				if (action === "start") {
+					if (lifecycle === undefined) throw new Error("Asynchronous project workflow execution is unavailable.");
+					context.ui.notify(await lifecycle.start(tail, context), "info");
+					return;
+				}
+				if (action === "runs") {
+					if (tail !== "") throw new Error("Usage: /workflows runs");
+					if (lifecycle === undefined) throw new Error("Workflow run status is unavailable.");
+					context.ui.notify(await lifecycle.runs(context), "info");
+					return;
+				}
+				if (action === "status" || action === "cancel") {
+					if (tail === "" || /\s/.test(tail)) throw new Error(`Usage: /workflows ${action} <run-id>`);
+					if (lifecycle === undefined) throw new Error("Workflow run status is unavailable.");
+					const message = action === "status"
+						? await lifecycle.status(tail, context)
+						: await lifecycle.cancel(tail, context);
+					context.ui.notify(message, "info");
 					return;
 				}
 				if ((action !== "list" && action !== "approve") || input !== action) {
-					context.ui.notify("Usage: /workflows [list|approve|run <name> [JSON arguments]]", "error");
+					context.ui.notify("Usage: /workflows [list|approve|run <name> [JSON arguments]|start <name> [JSON arguments]|runs|status <run-id>|cancel <run-id>]", "error");
 					return;
 				}
 				const agentDirectory = getAgentDir();

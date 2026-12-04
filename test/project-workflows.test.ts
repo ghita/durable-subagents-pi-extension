@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
-import { defineWorkflow, discoverProjectWorkflowFiles, registerProjectWorkflows } from "../src/project-workflows.ts";
+import { defineWorkflow, discoverProjectWorkflowFiles, registerProjectWorkflows, type ProjectWorkflowLifecycleCommands } from "../src/project-workflows.ts";
 
 const temporaryDirectories: string[] = [];
 let priorAgentDirectory: string | undefined;
@@ -21,6 +21,7 @@ function extension(
 	agentDirectory: string,
 	confirmed = false,
 	runWorkflow?: (args: string, context: ExtensionContext) => Promise<string>,
+	lifecycle?: ProjectWorkflowLifecycleCommands,
 ) {
 	process.env.PI_CODING_AGENT_DIR = agentDirectory;
 	const commands = new Map<string, { handler(args: string, context: ExtensionContext): Promise<void> }>();
@@ -40,7 +41,7 @@ function extension(
 	const pi = {
 		registerCommand: (name: string, command: { handler(args: string, context: ExtensionContext): Promise<void> }) => commands.set(name, command),
 	} as unknown as ExtensionAPI;
-	registerProjectWorkflows(pi, runWorkflow);
+	registerProjectWorkflows(pi, runWorkflow, lifecycle);
 	return {
 		async run(args = "list") {
 			await commands.get("workflows")!.handler(args, context);
@@ -77,6 +78,29 @@ describe("project-local workflow discovery and approval", () => {
 		expect(await commands.run('run "router" {"input":"value"}')).toBe("Workflow completed.");
 		expect(delegated).toEqual(['"router" {"input":"value"}']);
 		expect(commands.confirmations).toHaveLength(1);
+	});
+
+	it("routes asynchronous start, run-list, status, and cancellation controls", async () => {
+		const projectDirectory = await temporaryDirectory("pi-workflow-lifecycle-commands-");
+		const agentDirectory = join(projectDirectory, "agent");
+		const calls: string[] = [];
+		const lifecycle: ProjectWorkflowLifecycleCommands = {
+			start: async (args) => { calls.push(`start:${args}`); return "Started workflow; run ID: run-123."; },
+			runs: async () => { calls.push("runs"); return "Workflow runs: run-123"; },
+			status: async (runId) => { calls.push(`status:${runId}`); return "Workflow run status"; },
+			cancel: async (runId) => { calls.push(`cancel:${runId}`); return "Workflow run cancelled"; },
+		};
+		const commands = extension(projectDirectory, agentDirectory, false, undefined, lifecycle);
+		expect(await commands.run('start "review this" {"path":"src"}')).toContain("run ID: run-123");
+		expect(await commands.run("runs")).toContain("run-123");
+		expect(await commands.run("status run-123")).toContain("status");
+		expect(await commands.run("cancel run-123")).toContain("cancelled");
+		expect(calls).toEqual([
+			'start:"review this" {"path":"src"}',
+			"runs",
+			"status:run-123",
+			"cancel:run-123",
+		]);
 	});
 
 	it("validates and brands definitions through defineWorkflow", () => {
