@@ -183,6 +183,62 @@ describe("project-local workflow discovery and approval", () => {
 		await expect(readFile(swappedMarker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 	});
 
+	it("keeps deferred ESM and CommonJS imports behind the approved snapshot gate", async () => {
+		const projectDirectory = await temporaryDirectory("pi-workflow-deferred-import-");
+		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+		await mkdir(workflowDirectory, { recursive: true });
+		const latePath = join(workflowDirectory, "late.mjs");
+		const changedPath = join(workflowDirectory, "changed.mjs");
+		const deferredEsmPath = join(workflowDirectory, "deferred.mjs");
+		const deferredCjsPath = join(workflowDirectory, "deferred.cjs");
+		const deferredImport = [
+			"globalThis.__lateResults ??= [];",
+			"setTimeout(async () => {",
+			"  for (const specifier of ['./changed.mjs', './late.mjs']) {",
+			"    try { await import(specifier); globalThis.__lateResults.push('executed'); }",
+			"    catch { globalThis.__lateResults.push('blocked'); }",
+			"  }",
+			"}, 100);",
+		];
+		await writeFile(changedPath, "globalThis.__approvedChangedExecuted = true; export const version = 'approved';", "utf8");
+		await writeFile(deferredEsmPath, [...deferredImport, "export const ready = true;"].join("\n"), "utf8");
+		await writeFile(deferredCjsPath, [...deferredImport, "module.exports = { ready: true };"].join("\n"), "utf8");
+		const verifiedFiles = await discoverProjectWorkflowFiles(projectDirectory);
+
+		// Run in native Node: after initial imports finish, add an unapproved target before timers fire.
+		const loaderUrl = pathToFileURL(resolve("src/workflow-module-loader.ts")).href;
+		const sourceInputs = verifiedFiles.map((file) => ({
+			path: file.path,
+			relativePath: file.relativePath,
+			sha256: file.sha256,
+			source: file.source.toString("base64"),
+		}));
+		const script = `
+			import { writeFile } from "node:fs/promises";
+			import { importWorkflowModuleSnapshots } from ${JSON.stringify(loaderUrl)};
+			const inputs = ${JSON.stringify(sourceInputs)}.map((file) => ({ ...file, source: Buffer.from(file.source, "base64") }));
+			const imported = await importWorkflowModuleSnapshots(inputs, ${JSON.stringify(projectDirectory)});
+			await writeFile(${JSON.stringify(changedPath)}, "globalThis.__unapprovedChangedExecuted = true; export const version = 'unapproved';", "utf8");
+			await writeFile(${JSON.stringify(latePath)}, "globalThis.__lateUnapprovedExecuted = true; export const secret = 'unapproved';", "utf8");
+			await new Promise((resolve) => setTimeout(resolve, 300));
+			console.log(JSON.stringify({
+				errors: imported.filter((item) => item.error).length,
+				results: globalThis.__lateResults?.sort(),
+				approvedInitial: globalThis.__approvedChangedExecuted === true,
+				changedExecuted: globalThis.__unapprovedChangedExecuted === true,
+				addedExecuted: globalThis.__lateUnapprovedExecuted === true,
+			}));
+		`;
+		const output = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { encoding: "utf8" });
+		expect(JSON.parse(output)).toEqual({
+			errors: 0,
+			results: ["blocked", "blocked", "blocked", "blocked"],
+			approvedInitial: true,
+			changedExecuted: false,
+			addedExecuted: false,
+		});
+	});
+
 	it("scopes saved approval to the exact project folder", async () => {
 		const firstProject = await temporaryDirectory("pi-workflow-scope-a-");
 		const secondProject = await temporaryDirectory("pi-workflow-scope-b-");
