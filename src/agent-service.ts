@@ -17,6 +17,8 @@ import {
 	type AgentFooterSummary as RuntimeAgentFooterSummary,
 	type AgentSummary as RuntimeAgentSummary,
 	type ManagedAgentActivitySummary,
+	type ManagedAgentRequest,
+	type ManagedReportRecord,
 	type MessageResult,
 	type SpawnResult,
 	type StatsRow,
@@ -25,6 +27,7 @@ import {
 import { getPresetOrFallback, type AgentPreset, type PresetCatalog } from "./presets.ts";
 import { PiManagedAgentsDoc, SubagentsDoc, type PiManagedAgentMetadata, type PiManagedAgentsState } from "./agent-state.ts";
 import { validateAgentName } from "./names.ts";
+import { withAgentNameReservation } from "./agent-name-reservations.ts";
 
 export interface AgentSummary extends RuntimeAgentSummary { presetId: string | null }
 export interface AgentFooterSummary extends RuntimeAgentFooterSummary { presetId: string | null }
@@ -121,7 +124,35 @@ export class AgentService {
 	}
 
 	async spawn(requestedName: string | undefined, requestedPresetId: string | undefined, message: string): Promise<SpawnResult> {
-		const { preset, presetId, baseName } = choosePreset(this.presets, requestedName, requestedPresetId);
+		const selected = choosePreset(this.presets, requestedName, requestedPresetId);
+		return withAgentNameReservation(this, selected.baseName, () => this.#spawnSelected(selected, message));
+	}
+
+	/** Atomically reuse an exact named agent with the requested preset, or create it once. */
+	async requestNamedAgent(name: string, presetId: string, message: string): Promise<SpawnResult | MessageResult> {
+		const agentName = validateAgentName(name);
+		const selected = choosePreset(this.presets, agentName, presetId);
+		return withAgentNameReservation(this, agentName, async () => {
+			const existing = (await this.list()).find((agent) => agent.name === agentName);
+			if (existing !== undefined) {
+				if (existing.presetId !== selected.presetId) {
+					throw new Error(`Managed agent "${agentName}" uses preset "${existing.presetId ?? "(none)"}", not requested preset "${selected.presetId}".`);
+				}
+				return this.send(agentName, message);
+			}
+
+			const spawned = await this.#spawnSelected(selected, message);
+			if (spawned.name !== agentName) {
+				throw new Error(`Managed agent name "${agentName}" is already in use; the runtime selected "${spawned.name}" instead.`);
+			}
+			return spawned;
+		});
+	}
+
+	async #spawnSelected(
+		{ preset, presetId, baseName }: ReturnType<typeof choosePreset>,
+		message: string,
+	): Promise<SpawnResult> {
 		const model = preset?.model ?? this.#parentModel;
 		const thinkingLevel = preset?.thinking ?? this.#parentThinking;
 		validateModelReference(this.#modelRegistry, model, preset?.model === undefined ? "Inherited" : `Preset "${preset.id}"`);
@@ -166,6 +197,7 @@ export class AgentService {
 	activityAgents(): Promise<ManagedAgentActivitySummary[]> { return this.#runtime.activityAgents(); }
 	herdrDisplayAgents(): Promise<HerdrDisplayAgent[]> { return this.activityAgents(); }
 	pendingReports() { return this.#runtime.pendingReports(); }
+	waitForReport(request: ManagedAgentRequest): Promise<ManagedReportRecord | undefined> { return this.#runtime.waitForReport(request); }
 	markReportDelivered(reportId: string) { return this.#runtime.markReportDelivered(reportId); }
 	stats() { return this.#runtime.stats(); }
 	stop(name: string) { return this.#runtime.stop(name); }

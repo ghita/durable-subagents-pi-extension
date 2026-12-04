@@ -10,7 +10,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ManagedAgentsDoc, openManagedAgentRuntime } from "pi-durable-subagents";
+import { ManagedAgentService, ManagedAgentsDoc, openManagedAgentRuntime, type ManagedAgentRequest } from "pi-durable-subagents";
 
 type JsonValue = null | string | number | boolean | JsonValue[] | { [key: string]: JsonValue };
 const directories: string[] = [];
@@ -75,6 +75,57 @@ describe("independent Durable managed-agent runtime package", () => {
 			expect(Object.values(state!.agents)[0]).not.toHaveProperty("inheritModel");
 		} finally { await runtime.close(); }
 		expect(closeStorage).toHaveBeenCalledTimes(1);
+	});
+
+	it("waits for reports by accepted request without changing acknowledgement or delivery semantics", async () => {
+		const path = join(await directory(), "awaitable-reports.sqlite");
+		const setup = modelSetup(["First managed report.", "Second managed report.", "Follow-up managed report."]);
+		const runtime = await openManagedAgentRuntime(openOptions(await openNodeSqliteStorage(path), setup));
+		try {
+			const first = await runtime.service.spawn({ name: "first-request", message: "First request." });
+			const second = await runtime.service.spawn({ name: "second-request", message: "Second request." });
+			const followUp = await runtime.service.send(first.name, "Follow-up request.");
+
+			// These existing APIs still return only their asynchronous acceptance acknowledgements.
+			expect(Object.keys(first).sort()).toEqual(["conversationId", "name", "reporterTaskId"]);
+			expect(Object.keys(second).sort()).toEqual(["conversationId", "name", "reporterTaskId"]);
+			expect(Object.keys(followUp).sort()).toEqual(["conversationId", "reporterTaskId", "requestId"]);
+
+			const requests = [first, second, followUp];
+			const expectedReportIds = await Promise.all(requests.map(async ({ reporterTaskId }) => {
+				const task = await runtime.harness.getTask(reporterTaskId, BACKGROUND_CONTEXT);
+				return (task?.input as { reportId: string } | undefined)?.reportId;
+			}));
+			const reports = await Promise.all(requests.map((request) => runtime.service.waitForReport(request)));
+			expect(reports.map((report) => report?.id)).toEqual(expectedReportIds);
+			expect(reports.map((report) => report?.agentName)).toEqual([first.name, second.name, first.name]);
+			expect(reports.every((report) => report?.delivered === false)).toBe(true);
+			expect(await runtime.service.pendingReports()).toHaveLength(3);
+			expect(await runtime.service.status(first.name)).toMatchObject({ incomingCount: 2, outgoingCount: 0 });
+
+			await runtime.service.markReportDelivered(reports[0]!.id);
+			expect((await runtime.service.pendingReports()).map(({ id }) => id)).not.toContain(reports[0]!.id);
+			expect(await runtime.service.status(first.name)).toMatchObject({ outgoingCount: 1 });
+		} finally { await runtime.close(); }
+	});
+
+	it("distinguishes aborted or unanswered reporters from faulted runtime tasks", async () => {
+		const request = { reporterTaskId: "task-id" } as unknown as ManagedAgentRequest;
+		const serviceFor = (outcome: unknown) => new ManagedAgentService({
+			harness: {
+				getTask: async () => ({ input: { reportId: "report-id" } }),
+				waitForTask: async () => ({ state: { status: "terminal", outcome } }),
+				snapshot: async () => ({ agents: {}, reports: {} }),
+			} as unknown as Harness,
+			root: { id: "root" } as never,
+		});
+
+		await expect(serviceFor({ status: "aborted", reason: "stopped" }).waitForReport(request)).resolves.toBeUndefined();
+		await expect(serviceFor({ status: "completed", result: null }).waitForReport(request)).resolves.toBeUndefined();
+		await expect(serviceFor({ status: "faulted", error: { message: "injected reporter fault" } }).waitForReport(request))
+			.rejects.toMatchObject({ code: "managed_agent_runtime_failure", message: expect.stringContaining("injected reporter fault") });
+		await expect(serviceFor({ status: "orphaned", reason: "definition unavailable" }).waitForReport(request))
+			.rejects.toMatchObject({ code: "managed_agent_runtime_failure", message: expect.stringContaining("definition unavailable") });
 	});
 
 	it("recovers stable pending report IDs and supports explicit idempotent acknowledgement", async () => {

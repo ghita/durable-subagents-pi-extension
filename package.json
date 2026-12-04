@@ -65,7 +65,7 @@
     "vitest": "^4.1.12"
   },
   "dependencies": {
-    "pi-durable-subagents": "1.0.0",
+    "pi-durable-subagents": "2.0.0",
     "@earendil-works/pi-codemode": "^1.5.2",
     "@earendil-works/pi-durable": "^1.5.2",
     "@opentelemetry/api": "^1.9.1",

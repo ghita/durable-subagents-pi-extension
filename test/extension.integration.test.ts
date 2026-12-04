@@ -1,5 +1,6 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ExtensionToolContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
@@ -60,7 +61,37 @@ describe("Pi extension integration", () => {
 		directories.push(directory);
 		const sessionFile = join(directory, "transcript.jsonl");
 		await writeFile(sessionFile, "", "utf8");
-		process.env.PI_CODING_AGENT_DIR = join(directory, "user-agent");
+		const agentDirectory = join(directory, "user-agent");
+		process.env.PI_CODING_AGENT_DIR = agentDirectory;
+		const workflowDirectory = join(directory, ".agents", "workflows");
+		await mkdir(workflowDirectory, { recursive: true });
+		await mkdir(join(agentDirectory, "agents"), { recursive: true });
+		await writeFile(join(agentDirectory, "agents", "workflow-test.md"), [
+			"---",
+			"name: workflow-test",
+			"description: Integration-test workflow preset.",
+			"effort: inherit",
+			"---",
+			"Return a short useful report.",
+		].join("\n"), "utf8");
+		const workflowSource = [
+			"export default defineWorkflow({",
+			"  name: 'workflow-integration', description: 'Exercise blocking workflow runs.',",
+			"  async run(input, ctx) {",
+			"    const [left, right] = await ctx.parallel([",
+			"      () => ctx.agent(`Left: ${input.topic}`, { name: 'workflow-left', presetId: 'workflow-test' }),",
+			"      () => ctx.agent(`Right: ${input.topic}`, { name: 'workflow-right', presetId: 'workflow-test' }),",
+			"    ]);",
+			"    return { topic: input.topic, left, right };",
+			"  },",
+			"});",
+		].join("\n");
+		await writeFile(join(workflowDirectory, "integration.js"), workflowSource, "utf8");
+		const workflowDigest = createHash("sha256").update(workflowSource).digest("hex");
+		await writeFile(join(agentDirectory, "project-workflow-approvals.json"), JSON.stringify({
+			version: 1,
+			projects: { [directory]: { ".agents/workflows/integration.js": workflowDigest } },
+		}), "utf8");
 
 		const faux = fauxProvider({
 			tokensPerSecond: 100_000,
@@ -109,7 +140,7 @@ describe("Pi extension integration", () => {
 			ui,
 			mode: "print",
 			hasUI: false,
-			cwd: process.cwd(),
+			cwd: directory,
 			sessionManager,
 			modelRegistry,
 			model,
@@ -243,6 +274,34 @@ describe("Pi extension integration", () => {
 			content: expect.stringContaining("Follow-up on the updated model."),
 		});
 		expect(streamSimple.mock.calls.some(([usedModel]) => usedModel.id === "faux-next")).toBe(true);
+
+		faux.appendResponses([
+			fauxAssistantMessage("The left workflow report."),
+			fauxAssistantMessage("The right workflow report."),
+			fauxAssistantMessage("The reused left workflow report."),
+			fauxAssistantMessage("The reused right workflow report."),
+		]);
+		await commands.get("workflows")!.handler('run workflow-integration {"topic":"blocking command"}', commandContext);
+		expect(notifications.at(-1)).toContain('"topic":"blocking command"');
+		expect(notifications.at(-1)).toContain("The left workflow report.");
+		expect(notifications.at(-1)).toContain("The right workflow report.");
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		expect(messages).toHaveLength(2);
+		const workflowTool = tools.get("project_workflow")!;
+		const workflowToolResult = await workflowTool.execute(
+			"workflow-tool-1",
+			{ action: "run", name: "workflow-integration", args: { topic: "main-agent tool" } },
+			undefined,
+			undefined,
+			context as ExtensionToolContext,
+		) as AgentToolResult;
+		expect(workflowToolResult.content?.[0]).toMatchObject({
+			type: "text",
+			text: expect.stringContaining("The reused left workflow report."),
+		});
+		expect(workflowToolResult.details).toMatchObject({ workflowName: "workflow-integration", completed: true, hasResult: true });
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		expect(messages).toHaveLength(2);
 
 		await handlers.get("session_shutdown")?.[0]?.({ type: "session_shutdown", reason: "quit" }, context);
 		await handlers.get("session_start")?.[0]?.({ type: "session_start", reason: "resume" }, context);

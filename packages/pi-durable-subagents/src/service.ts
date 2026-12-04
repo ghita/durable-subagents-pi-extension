@@ -57,6 +57,9 @@ export interface SpawnAgentRequest {
 	instructions?: string;
 }
 
+/** An accepted request returned by spawn() or send(), usable with waitForReport(). */
+export type ManagedAgentRequest = SpawnResult | MessageResult;
+
 export interface ManagedAgentServiceOptions {
 	harness: Harness;
 	root: Conversation;
@@ -212,6 +215,33 @@ export class ManagedAgentService {
 				return { reporterTaskId, requestId: `managed-agent:${operationId}`, conversationId: agent.conversationId };
 			}, context);
 		});
+	}
+
+	/** Wait for the report produced by one accepted request. Aborted requests may finish without a report. */
+	async waitForReport(request: ManagedAgentRequest): Promise<ManagedReportRecord | undefined> {
+		const task = await this.harness.getTask(request.reporterTaskId, BACKGROUND_CONTEXT);
+		const input = task?.input;
+		const reportId = input !== null && typeof input === "object" && !Array.isArray(input)
+			&& typeof input.reportId === "string" ? input.reportId : undefined;
+		if (task === undefined || reportId === undefined) {
+			throw new Error(`Task ${request.reporterTaskId} is not an accepted managed-agent request.`);
+		}
+
+		const settled = await this.harness.waitForTask(request.reporterTaskId, BACKGROUND_CONTEXT);
+		const state = await this.#state();
+		const report = Object.hasOwn(state.reports, reportId) ? state.reports[reportId] : undefined;
+		if (report !== undefined) return report;
+
+		const outcome = settled.state.outcome;
+		if (outcome.status === "faulted" || outcome.status === "orphaned" || outcome.status === "failed") {
+			const detail = outcome.status === "orphaned" ? outcome.reason : outcome.error.message;
+			throw Object.assign(
+				new Error(`Managed-agent reporter task ${request.reporterTaskId} ${outcome.status}: ${detail}`),
+				{ code: "managed_agent_runtime_failure" },
+			);
+		}
+		// An explicitly aborted reporter or a completed reporter with no answer is an ordinary no-report result.
+		return undefined;
 	}
 
 	async list(): Promise<AgentSummary[]> {

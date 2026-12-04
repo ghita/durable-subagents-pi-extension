@@ -16,7 +16,7 @@ import { SubagentsDoc } from "./agent-state.ts";
 import { createPiModelBridge, modelReference } from "./model-bridge.ts";
 import { loadPresetCatalog } from "./presets.ts";
 import { requireSessionFile, resolveDurableDatabasePath } from "./storage-path.ts";
-import { deliverPiReportWithTelemetry, hasPiReportEntry, type ReportEntryLike } from "./report-delivery.ts";
+import { deliverPendingReports, deliverPiReportWithTelemetry, hasPiReportEntry, type ReportEntryLike } from "./report-delivery.ts";
 import { createOptInTelemetry, type OptInTelemetry } from "./telemetry.ts";
 
 export { durableDatabasePath, requireSessionFile } from "./storage-path.ts";
@@ -30,6 +30,8 @@ export interface ManagedSessionRuntime {
 	hcObserver?: HcActivityObserver;
 	telemetry?: TelemetryContext;
 	reportDisplayError(error: unknown): void;
+	/** Temporarily keep named-agent reports out of the main transcript while a workflow awaits them. */
+	suppressReportDelivery(name: string): () => void;
 	close(): Promise<void>;
 }
 
@@ -123,21 +125,25 @@ export async function openManagedSessionRuntime(
 		let drainTail: Promise<void> = Promise.resolve();
 		let isClosed = false;
 		let refreshInFlight: Promise<void> | undefined;
+		const suppressedReportAgents = new Map<string, number>();
 		const drainReports = (): void => {
 			drainTail = drainTail.then(async () => {
 				if (isClosed) return;
-				const reports = await service.pendingReports();
-				for (const report of reports) await deliverPiReportWithTelemetry(report, optInTelemetry?.context, {
-					getEntries: () => context.sessionManager.getEntries() as ReportEntryLike[],
-					sendMessage: (message, options) => pi.sendMessage(message, options),
-					waitForRecorded: async (reportId) => {
-						while (!isClosed) {
-							if (hasPiReportEntry(context.sessionManager.getEntries() as ReportEntryLike[], reportId)) return true;
-						await new Promise((resolve) => setTimeout(resolve, 50));
-						}
-						return false;
-					},
-				}, (reportId) => service.markReportDelivered(reportId));
+				await deliverPendingReports(
+					() => service.pendingReports(),
+					(name) => suppressedReportAgents.has(name),
+					(report) => deliverPiReportWithTelemetry(report, optInTelemetry?.context, {
+						getEntries: () => context.sessionManager.getEntries() as ReportEntryLike[],
+						sendMessage: (message, options) => pi.sendMessage(message, options),
+						waitForRecorded: async (reportId) => {
+							while (!isClosed) {
+								if (hasPiReportEntry(context.sessionManager.getEntries() as ReportEntryLike[], reportId)) return true;
+								await new Promise((resolve) => setTimeout(resolve, 50));
+							}
+							return false;
+						},
+					}, (reportId) => service.markReportDelivered(reportId)),
+				);
 			}).catch((error) => {
 				if (!isClosed) context.ui.notify(`Managed-agent report delivery failed: ${error instanceof Error ? error.message : String(error)}`, "error");
 			});
@@ -159,6 +165,18 @@ export async function openManagedSessionRuntime(
 
 		return {
 			sessionFile, databasePath, service, herdrMonitor, activityFeed: activityFeed!, hcObserver, telemetry: optInTelemetry?.context, reportDisplayError,
+			suppressReportDelivery(name: string) {
+				suppressedReportAgents.set(name, (suppressedReportAgents.get(name) ?? 0) + 1);
+				let released = false;
+				return () => {
+					if (released) return;
+					released = true;
+					const remaining = (suppressedReportAgents.get(name) ?? 1) - 1;
+					if (remaining === 0) suppressedReportAgents.delete(name);
+					else suppressedReportAgents.set(name, remaining);
+					drainReports();
+				};
+			},
 			async close() {
 				if (isClosed) return;
 				isClosed = true;

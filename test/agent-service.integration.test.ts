@@ -1,4 +1,5 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
@@ -25,6 +26,7 @@ import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { InMemoryTelemetryContext, type TelemetryContext } from "@earendil-works/pi-telemetry";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentService } from "../src/agent-service.ts";
+import { runProjectWorkflow } from "../src/workflow-execution.ts";
 import type { AgentPreset, PresetCatalog } from "../src/presets.ts";
 import { PiManagedAgentsDoc, SubagentsDoc } from "../src/agent-state.ts";
 import { SubagentTasksExtension } from "../src/tasks.ts";
@@ -570,6 +572,106 @@ describe("AgentService durable lifecycle", () => {
 
 		expect(second.name).toBe("worker-2");
 		expect((await service.list()).map((agent) => agent.name)).toEqual(["worker", "worker-2"]);
+	});
+
+	it("coordinates a workflow first-use request with an in-flight main-agent spawn", async () => {
+		const preset: AgentPreset = {
+			id: "workflow-race",
+			description: "Shared workflow race preset.",
+			instructions: "Return a brief useful report.",
+			thinking: "off",
+		};
+		const otherPreset: AgentPreset = {
+			id: "other-workflow-preset",
+			description: "A different preset for mismatch validation.",
+			instructions: "Use a different configuration.",
+		};
+		const presets: PresetCatalog = {
+			entries: new Map([[preset.id, { preset }], [otherPreset.id, { preset: otherPreset }]]),
+			valid: new Map([[preset.id, preset], [otherPreset.id, otherPreset]]),
+		};
+		const { service, harness, directory, faux } = await setup([
+			"The main-agent spawn report.",
+			"The workflow request report.",
+		], 100_000, presets);
+		const projectDirectory = join(directory, "project");
+		const agentDirectory = join(directory, "pi-agent");
+		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+		await mkdir(workflowDirectory, { recursive: true });
+		await mkdir(agentDirectory, { recursive: true });
+		const source = [
+			"export default defineWorkflow({",
+			"  name: 'spawn-race', description: 'Reuse a concurrently spawned agent.',",
+			"  run(_input, ctx) {",
+			"    globalThis.__workflowSpawnRaceStarted = true;",
+			"    return ctx.agent('Workflow request.', { name: 'spawn-race-agent', presetId: 'workflow-race' });",
+			"  },",
+			"});",
+		].join("\n");
+		await writeFile(join(workflowDirectory, "spawn-race.js"), source, "utf8");
+		const digest = createHash("sha256").update(source).digest("hex");
+		await writeFile(join(agentDirectory, "project-workflow-approvals.json"), JSON.stringify({
+			version: 1,
+			projects: { [projectDirectory]: { ".agents/workflows/spawn-race.js": digest } },
+		}), "utf8");
+
+		let announceCommit!: () => void;
+		const directSpawnCommitStarted = new Promise<void>((resolve) => { announceCommit = resolve; });
+		let releaseCommit!: () => void;
+		const directSpawnCommitGate = new Promise<void>((resolve) => { releaseCommit = resolve; });
+		const originalCommit = service.root.commit.bind(service.root);
+		let blockedFirstCommit = false;
+		const commitSpy = vi.spyOn(service.root, "commit").mockImplementation(async (...args) => {
+			if (!blockedFirstCommit) {
+				blockedFirstCommit = true;
+				announceCommit();
+				await directSpawnCommitGate;
+			}
+			return originalCommit(...args);
+		});
+		let listedDuringDirectSpawn = false;
+		const originalList = service.list.bind(service);
+		const listSpy = vi.spyOn(service, "list").mockImplementation(async () => {
+			listedDuringDirectSpawn = true;
+			return originalList();
+		});
+		const previousMarker = (globalThis as typeof globalThis & { __workflowSpawnRaceStarted?: boolean }).__workflowSpawnRaceStarted;
+		delete (globalThis as typeof globalThis & { __workflowSpawnRaceStarted?: boolean }).__workflowSpawnRaceStarted;
+		try {
+			// This is the same AgentService.spawn path used by durable_subagent action=spawn.
+			const directSpawnPromise = service.spawn("spawn-race-agent", preset.id, "Main-agent direct spawn.");
+			await directSpawnCommitStarted;
+			const workflowPromise = runProjectWorkflow({
+				cwd: projectDirectory,
+				agentDirectory,
+				host: { service, suppressReportDelivery: () => () => undefined },
+				workflowName: "spawn-race",
+			});
+			await vi.waitFor(() => expect((globalThis as typeof globalThis & { __workflowSpawnRaceStarted?: boolean }).__workflowSpawnRaceStarted).toBe(true));
+			// The workflow is now at ctx.agent while the direct spawn holds the name reservation.
+			const listedBeforeDirectSpawnCommitted = listedDuringDirectSpawn;
+			releaseCommit();
+			const [directSpawn, workflowOutcome] = await Promise.all([directSpawnPromise, workflowPromise]);
+			expect(listedBeforeDirectSpawnCommitted).toBe(false);
+			commitSpy.mockRestore();
+			listSpy.mockRestore();
+
+			expect(directSpawn.name).toBe("spawn-race-agent");
+			expect(workflowOutcome.result).toBe("The workflow request report.");
+			await harness.waitForTask(directSpawn.reporterTaskId, BACKGROUND_CONTEXT);
+			await expect(service.waitForReport(directSpawn)).resolves.toMatchObject({ text: "The main-agent spawn report." });
+			expect((await service.list()).map(({ name }) => name)).toEqual(["spawn-race-agent"]);
+			expect(await service.status("spawn-race-agent")).toMatchObject({ incomingCount: 2 });
+			await expect(service.requestNamedAgent("spawn-race-agent", otherPreset.id, "Should not change preset."))
+				.rejects.toThrow(/uses preset "workflow-race", not requested preset "other-workflow-preset"/);
+			expect(faux.state.callCount).toBe(2);
+		} finally {
+			releaseCommit();
+			commitSpy.mockRestore();
+			listSpy.mockRestore();
+			if (previousMarker === undefined) delete (globalThis as typeof globalThis & { __workflowSpawnRaceStarted?: boolean }).__workflowSpawnRaceStarted;
+			else (globalThis as typeof globalThis & { __workflowSpawnRaceStarted?: boolean }).__workflowSpawnRaceStarted = previousMarker;
+		}
 	});
 
 	it("defaults missing persisted message counters to zero", async () => {

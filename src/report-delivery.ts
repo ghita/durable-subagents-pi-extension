@@ -36,6 +36,22 @@ export interface ManagedReport {
 	traceContext?: Record<string, string> | null;
 }
 
+/** Deliver only reports that remain pending when their turn in the serialized drain arrives. */
+export async function deliverPendingReports(
+	readPending: () => Promise<readonly ManagedReport[]>,
+	isSuppressed: (agentName: string) => boolean,
+	deliver: (report: ManagedReport) => Promise<unknown>,
+): Promise<void> {
+	const snapshot = await readPending();
+	for (const report of snapshot) {
+		if (isSuppressed(report.agentName)) continue;
+		// Earlier deliveries may block while a workflow consumes a later report from this snapshot.
+		const current = await readPending();
+		if (isSuppressed(report.agentName) || !current.some(({ id }) => id === report.id)) continue;
+		await deliver(report);
+	}
+}
+
 export function hasPiReportEntry(entries: readonly ReportEntryLike[], reportId: string): boolean {
 	return entries.some((entry) => {
 		if (entry.type !== "custom_message" || entry.customType !== SUBAGENT_REPORT_TYPE) return false;
