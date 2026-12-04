@@ -11,7 +11,10 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ManagedAgentsDoc, openManagedAgentRuntime } from "@ghita-m/pi-durable-subagents";
+import {
+	ManagedAgentService, ManagedAgentsDoc, openManagedAgentRuntime,
+	type ManagedAgentRequest,
+} from "@ghita-m/pi-durable-subagents";
 
 type JsonValue = null | string | number | boolean | Array<JsonValue> | { [key: string]: JsonValue };
 
@@ -118,6 +121,25 @@ describe("independent Durable managed-agent runtime package", () => {
 			expect((await runtime.service.pendingReports()).map(({ id }) => id)).not.toContain(reports[0]!.id);
 			expect(await runtime.service.status(first.name)).toMatchObject({ outgoingCount: 1 });
 		} finally { await runtime.close(); }
+	});
+
+	it("distinguishes aborted or unanswered reporters from faulted runtime tasks", async () => {
+		const request = { reporterTaskId: "task-id" } as unknown as ManagedAgentRequest;
+		const serviceFor = (outcome: unknown) => new ManagedAgentService({
+			harness: {
+				getTask: async () => ({ input: { reportId: "report-id" } }),
+				waitForTask: async () => ({ state: { status: "terminal", outcome } }),
+				snapshot: async () => ({ agents: {}, reports: {} }),
+			} as unknown as Harness,
+			root: { id: "root" } as never,
+		});
+
+		await expect(serviceFor({ status: "aborted", reason: "stopped" }).waitForReport(request)).resolves.toBeUndefined();
+		await expect(serviceFor({ status: "completed", result: null }).waitForReport(request)).resolves.toBeUndefined();
+		await expect(serviceFor({ status: "faulted", error: { message: "injected reporter fault" } }).waitForReport(request))
+			.rejects.toMatchObject({ code: "managed_agent_runtime_failure", message: expect.stringContaining("injected reporter fault") });
+		await expect(serviceFor({ status: "orphaned", reason: "definition unavailable" }).waitForReport(request))
+			.rejects.toMatchObject({ code: "managed_agent_runtime_failure", message: expect.stringContaining("definition unavailable") });
 	});
 
 	it("recovers stable pending report IDs and supports explicit idempotent acknowledgement", async () => {

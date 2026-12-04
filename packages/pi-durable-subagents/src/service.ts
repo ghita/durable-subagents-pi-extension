@@ -404,9 +404,21 @@ export class ManagedAgentService {
 			throw new Error(`Task ${request.reporterTaskId} is not an accepted managed-agent request.`);
 		}
 
-		await this.harness.waitForTask(request.reporterTaskId, BACKGROUND_CONTEXT);
+		const settled = await this.harness.waitForTask(request.reporterTaskId, BACKGROUND_CONTEXT);
 		const state = await this.#state();
-		return Object.hasOwn(state.reports, reportId) ? state.reports[reportId] : undefined;
+		const report = Object.hasOwn(state.reports, reportId) ? state.reports[reportId] : undefined;
+		if (report !== undefined) return report;
+
+		const outcome = settled.state.outcome;
+		if (outcome.status === "faulted" || outcome.status === "orphaned" || outcome.status === "failed") {
+			const detail = outcome.status === "orphaned" ? outcome.reason : outcome.error.message;
+			throw Object.assign(
+				new Error(`Managed-agent reporter task ${request.reporterTaskId} ${outcome.status}: ${detail}`),
+				{ code: "managed_agent_runtime_failure" },
+			);
+		}
+		// An explicitly aborted reporter or a completed reporter with no answer is an ordinary no-report result.
+		return undefined;
 	}
 
 	/** List all managed agents with activity and cumulative usage summaries. */
