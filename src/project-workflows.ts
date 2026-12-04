@@ -10,13 +10,29 @@ const APPROVALS_SCHEMA_VERSION = 1;
 const WORKFLOW_BRAND = Symbol.for("pi-durable-subagents.workflow-definition");
 const WORKFLOW_FILE_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"]);
 
+export interface WorkflowAgentOptions {
+	name: string;
+	presetId: string;
+}
+
+export interface WorkflowContext {
+	/** The signal for the current blocking workflow invocation. */
+	signal: AbortSignal;
+	/** Run a named managed agent and return the report produced by this request. */
+	agent(prompt: string, options: WorkflowAgentOptions): Promise<string>;
+	/** Run calls concurrently; ordinary per-call failures are returned as null. */
+	parallel<T>(calls: readonly (() => T | Promise<T>)[]): Promise<Array<T | null>>;
+}
+
 export interface WorkflowDefinition<TInput = unknown, TResult = unknown> {
 	name: string;
 	description: string;
-	run: (input?: TInput) => TResult | Promise<TResult>;
+	run: (input: TInput | undefined, context: WorkflowContext) => TResult | Promise<TResult>;
 }
 
-/** Define a named project-local workflow. Definitions are inspected, not run, by this extension. */
+export type ProjectWorkflowRunHandler = (args: string, context: ExtensionContext) => Promise<string>;
+
+/** Define a named project-local workflow. Definitions are inspected before an explicit blocking run. */
 export function defineWorkflow<TInput = unknown, TResult = unknown>(
 	definition: WorkflowDefinition<TInput, TResult>,
 ): WorkflowDefinition<TInput, TResult> {
@@ -269,6 +285,46 @@ function projectPath(cwd: string): string {
 	return resolve(cwd);
 }
 
+/** Load definitions for execution only after every current workflow file has exact-content approval. */
+export async function loadApprovedProjectWorkflowDefinitions(
+	cwd: string,
+	agentDirectory: string,
+): Promise<WorkflowDefinition[]> {
+	const directory = projectPath(cwd);
+	const files = await discoverProjectWorkflowFiles(directory);
+	if (files.length === 0) return [];
+
+	const approvals = (await readApprovalStore(agentDirectory)).projects[directory] ?? {};
+	const unapproved = files.filter((file) => !isApproved(file, approvals));
+	if (unapproved.length > 0) {
+		throw new Error(`Project workflow files need approval: ${unapproved.map((file) => file.relativePath).join(", ")}. Run /workflows approve to review the complete file set.`);
+	}
+
+	(globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow }).defineWorkflow = defineWorkflow;
+	const imported = await importWorkflowModuleSnapshots(files, directory);
+	const definitions: WorkflowDefinition[] = [];
+	const errors: string[] = [];
+	const names = new Set<string>();
+	for (const module of imported) {
+		if (module.error !== undefined) {
+			errors.push(`${module.file}: ${module.error}`);
+			continue;
+		}
+		for (const value of Object.values(module.namespace ?? {})) {
+			if (value === null || typeof value !== "object" || (value as Record<PropertyKey, unknown>)[WORKFLOW_BRAND] !== true) continue;
+			const definition = value as WorkflowDefinition;
+			if (names.has(definition.name)) {
+				errors.push(`${module.file}: duplicate workflow name "${definition.name}"`);
+				continue;
+			}
+			names.add(definition.name);
+			definitions.push(definition);
+		}
+	}
+	if (errors.length > 0) throw new Error(`Could not load approved project workflows:\n${errors.join("\n")}`);
+	return definitions.sort((left, right) => left.name.localeCompare(right.name));
+}
+
 async function inspectWorkflows(cwd: string, agentDirectory: string): Promise<string> {
 	const directory = projectPath(cwd);
 	const files = await discoverProjectWorkflowFiles(directory);
@@ -336,15 +392,21 @@ async function approveWorkflows(context: ExtensionContext, agentDirectory: strin
 }
 
 /** Register the isolated project-local workflow discovery/approval command. */
-export function registerProjectWorkflows(pi: ExtensionAPI): void {
+export function registerProjectWorkflows(pi: ExtensionAPI, runWorkflow?: ProjectWorkflowRunHandler): void {
 	(globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow }).defineWorkflow = defineWorkflow;
 	pi.registerCommand("workflows", {
-		description: "Discover, approve, and inspect project-local JavaScript/TypeScript workflows.",
+		description: "Discover, approve, inspect, and run project-local JavaScript/TypeScript workflows.",
 		handler: async (args, context) => {
 			try {
-				const action = args.trim() || "list";
-				if (action !== "list" && action !== "approve") {
-					context.ui.notify("Usage: /workflows [list|approve]", "error");
+				const input = args.trim();
+				const action = input === "" ? "list" : input.match(/^\S+/)?.[0] ?? "list";
+				if (action === "run") {
+					if (runWorkflow === undefined) throw new Error("Project workflow execution is unavailable.");
+					context.ui.notify(await runWorkflow(input.slice(action.length).trim(), context), "info");
+					return;
+				}
+				if ((action !== "list" && action !== "approve") || input !== action) {
+					context.ui.notify("Usage: /workflows [list|approve|run <name> [JSON arguments]]", "error");
 					return;
 				}
 				const agentDirectory = getAgentDir();

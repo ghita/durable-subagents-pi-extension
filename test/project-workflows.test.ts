@@ -16,7 +16,12 @@ async function temporaryDirectory(prefix: string): Promise<string> {
 	return directory;
 }
 
-function extension(projectDirectory: string, agentDirectory: string, confirmed = false) {
+function extension(
+	projectDirectory: string,
+	agentDirectory: string,
+	confirmed = false,
+	runWorkflow?: (args: string, context: ExtensionContext) => Promise<string>,
+) {
 	process.env.PI_CODING_AGENT_DIR = agentDirectory;
 	const commands = new Map<string, { handler(args: string, context: ExtensionContext): Promise<void> }>();
 	const notifications: string[] = [];
@@ -35,7 +40,7 @@ function extension(projectDirectory: string, agentDirectory: string, confirmed =
 	const pi = {
 		registerCommand: (name: string, command: { handler(args: string, context: ExtensionContext): Promise<void> }) => commands.set(name, command),
 	} as unknown as ExtensionAPI;
-	registerProjectWorkflows(pi);
+	registerProjectWorkflows(pi, runWorkflow);
 	return {
 		async run(args = "list") {
 			await commands.get("workflows")!.handler(args, context);
@@ -54,6 +59,26 @@ afterEach(async () => {
 priorAgentDirectory = process.env.PI_CODING_AGENT_DIR;
 
 describe("project-local workflow discovery and approval", () => {
+	it("routes blocking run through the shared command without changing list or approval behavior", async () => {
+		const projectDirectory = await temporaryDirectory("pi-workflow-run-command-");
+		const agentDirectory = join(projectDirectory, "agent");
+		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+		await mkdir(workflowDirectory, { recursive: true });
+		await writeFile(join(workflowDirectory, "router.js"),
+			"export default defineWorkflow({ name: 'router', description: 'Exercise the command router.', run: () => 'done' });", "utf8");
+		const delegated: string[] = [];
+		const commands = extension(projectDirectory, agentDirectory, true, async (args) => {
+			delegated.push(args);
+			return "Workflow completed.";
+		});
+
+		expect(await commands.run("approve")).toContain("Approved 1 project workflow file");
+		expect(await commands.run("list")).toContain("router — Exercise the command router.");
+		expect(await commands.run('run "router" {"input":"value"}')).toBe("Workflow completed.");
+		expect(delegated).toEqual(['"router" {"input":"value"}']);
+		expect(commands.confirmations).toHaveLength(1);
+	});
+
 	it("validates and brands definitions through defineWorkflow", () => {
 		const definition = defineWorkflow({ name: "review", description: "Review changes", run: async () => "done" });
 		expect(definition.name).toBe("review");

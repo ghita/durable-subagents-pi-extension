@@ -16,19 +16,22 @@ Use these Pi commands:
 
 Approvals are stored in the user's Pi agent directory (`getAgentDir()/project-workflow-approvals.json`), not in project files or a managed-agent session. The approval is scoped to the resolved project folder and the SHA-256 digest of each exact workflow file. Unchanged files remain approved when a file is added or changed; however, no module from the current set is loaded until every discovered file has been approved. Confirming the new set approves its new and changed content.
 
-Approval is consent to evaluate the listed modules and execute code they import. Imported code is not sandboxed. Modules can perform top-level side effects, and imports can execute additional project or package code. Approve only files and dependencies you trust. Discovery and approval do not run a workflow's `run` function; this extension currently inspects definitions only.
+Approval is consent to evaluate the listed modules and execute code they import. Imported code is not sandboxed. Modules can perform top-level side effects, and imports can execute additional project or package code. Approve only files and dependencies you trust. Discovery and approval do not run a workflow's `run` function; `/workflows run` and the `project_workflow` main-agent tool run it synchronously after approval.
 
-## Define a workflow
+## Define and run a workflow
 
-The extension provides `defineWorkflow` as a global when it loads. A JS module can default-export one definition:
+The extension provides `defineWorkflow` as a global when it loads. A JS module can default-export one definition. The first `run` argument is the JSON-compatible invocation input; the second is a workflow context with managed-agent and parallel helpers:
 
 ```js
 export default defineWorkflow({
   name: "summarize",
   description: "Summarize a project area with useful file references.",
-  async run(input) {
-    // The run function is declared here for a host to use; /workflows only inspects it.
-    return { input };
+  async run(input, ctx) {
+    const report = await ctx.agent(`Summarize ${input.path}`, {
+      name: "project-summarizer",
+      presetId: "scout",
+    });
+    return { path: input.path, report };
   },
 });
 ```
@@ -39,10 +42,28 @@ TypeScript modules use the same API and may export named definitions instead:
 export const inspect = defineWorkflow<{ path: string }, { summary: string }>({
   name: "inspect",
   description: "Inspect a project path and return a summary.",
-  async run(input) {
-    return { summary: `Inspect ${input?.path ?? "the project"}` };
+  async run(input, ctx) {
+    const report = await ctx.agent(`Inspect ${input?.path ?? "the project"}`, {
+      name: "inspector",
+      presetId: "review",
+    });
+    return { summary: report };
   },
 });
 ```
 
-Every definition needs a non-empty name, a non-empty description, and a `run` function. `/workflows list` evaluates only a fully approved file set and reports the definitions it finds; it does not call `run`.
+Every definition needs a non-empty name, a non-empty description, and a `run` function. Workflow results must be strict JSON values (`null`, booleans, finite numbers, strings, arrays, or plain objects) or `undefined` for no result. A workflow receives `{}` when its arguments are omitted. `ctx.signal` is aborted when the blocking invocation is cancelled.
+
+Run a workflow with JSON arguments using the blocking command or the main-agent tool:
+
+```text
+/workflows run inspect {"path":"src"}
+```
+
+The `project_workflow` tool uses `action: "run"`, a workflow `name`, and optional JSON-compatible `args`. Both forms wait for completion and return the workflow result once. Modules and imports are still trusted project code; approval is required before execution.
+
+`ctx.agent(prompt, { name, presetId })` creates that named managed agent with the preset on first use and reuses it for later calls during or after the workflow. An existing agent must already use the requested preset ID. The call waits for and returns the report from that specific request. Two calls to the same named agent cannot overlap in one workflow run; calls to different names can overlap.
+
+`ctx.parallel(thunks)` runs calls concurrently, waits for all of them, and keeps each ordinary per-call failure as `null` in its result array. Cancellation and hard Durable runtime failures reject the parallel operation and fail the workflow. A `ctx.agent` failure outside `ctx.parallel` rejects the workflow. Workflow-awaited reports are consumed by the workflow and are not also delivered as separate managed-agent steering messages. Use `value !== null` when filtering parallel results so valid `false`, `0`, or empty strings are preserved.
+
+See [`examples/workflows/compare-reports.ts`](../examples/workflows/compare-reports.ts) for a workflow that fans out to distinct agents and combines their reports. `/workflows list` evaluates only a fully approved file set and reports the definitions it finds; it does not call `run`.

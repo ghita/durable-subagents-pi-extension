@@ -17,6 +17,8 @@ import {
 	type AgentFooterSummary as RuntimeAgentFooterSummary,
 	type AgentSummary as RuntimeAgentSummary,
 	type ManagedAgentActivitySummary,
+	type ManagedAgentRequest,
+	type ManagedReportRecord,
 	type MessageResult,
 	type SpawnResult,
 	type StatsRow,
@@ -166,6 +168,7 @@ export class AgentService {
 	activityAgents(): Promise<ManagedAgentActivitySummary[]> { return this.#runtime.activityAgents(); }
 	herdrDisplayAgents(): Promise<HerdrDisplayAgent[]> { return this.activityAgents(); }
 	pendingReports() { return this.#runtime.pendingReports(); }
+	waitForReport(request: ManagedAgentRequest): Promise<ManagedReportRecord | undefined> { return this.#runtime.waitForReport(request); }
 	markReportDelivered(reportId: string) { return this.#runtime.markReportDelivered(reportId); }
 	stats() { return this.#runtime.stats(); }
 	stop(name: string) { return this.#runtime.stop(name); }
