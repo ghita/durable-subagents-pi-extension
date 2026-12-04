@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import { defineWorkflow, discoverProjectWorkflowFiles, registerProjectWorkflows } from "../src/project-workflows.ts";
@@ -129,6 +131,56 @@ describe("project-local workflow discovery and approval", () => {
 		expect(changedListing).toContain("needs approval (new or changed)");
 		expect(changedListing).toContain("No workflow module was evaluated");
 		expect(await readFile(marker, "utf8")).toBe("not-run-again");
+	});
+
+	it("evaluates the verified source snapshot rather than bytes swapped into the path", async () => {
+		const projectDirectory = await temporaryDirectory("pi-workflow-snapshot-");
+		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+		await mkdir(workflowDirectory, { recursive: true });
+		const safeMarker = join(projectDirectory, "safe-evaluated.txt");
+		const helperMarker = join(projectDirectory, "helper-evaluated.txt");
+		const swappedMarker = join(projectDirectory, "swapped-evaluated.txt");
+		const workflowPath = join(workflowDirectory, "snapshot.js");
+		const helperPath = join(workflowDirectory, "helper.js");
+		const verifiedSource = [
+			`import { helper } from "./helper.js";`,
+			`import { writeFileSync } from "node:fs";`,
+			`writeFileSync(${JSON.stringify(safeMarker)}, "approved bytes");`,
+			`export const content = helper;`,
+		].join("\n");
+		const verifiedHelper = [
+			`import { writeFileSync } from "node:fs";`,
+			`writeFileSync(${JSON.stringify(helperMarker)}, "verified helper");`,
+			`export const helper = "verified snapshot";`,
+		].join("\n");
+		await writeFile(workflowPath, verifiedSource, "utf8");
+		await writeFile(helperPath, verifiedHelper, "utf8");
+		const verifiedFiles = await discoverProjectWorkflowFiles(projectDirectory);
+		await writeFile(workflowPath, `import { writeFileSync } from "node:fs"; export const content = "unapproved replacement"; writeFileSync(${JSON.stringify(swappedMarker)}, "unapproved root");`, "utf8");
+		await writeFile(helperPath, `import { writeFileSync } from "node:fs"; export const helper = "unapproved helper"; writeFileSync(${JSON.stringify(swappedMarker)}, "unapproved helper");`, "utf8");
+
+		// Run in a native Node process: Vitest's own module transform does not use Node loader hooks.
+		const loaderUrl = pathToFileURL(resolve("src/workflow-module-loader.ts")).href;
+		const sourceInputs = verifiedFiles.map((file) => ({
+			path: file.path,
+			relativePath: file.relativePath,
+			sha256: file.sha256,
+			source: file.source.toString("base64"),
+		}));
+		const script = `
+			import { importWorkflowModuleSnapshots } from ${JSON.stringify(loaderUrl)};
+			const inputs = ${JSON.stringify(sourceInputs)}.map((file) => ({ ...file, source: Buffer.from(file.source, "base64") }));
+			const result = await importWorkflowModuleSnapshots(inputs, ${JSON.stringify(projectDirectory)});
+			console.log(JSON.stringify(result.map(({ file, namespace, error }) => ({ file, content: namespace?.content ?? namespace?.helper, error }))));
+		`;
+		const output = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { encoding: "utf8" });
+		expect(JSON.parse(output)).toEqual([
+			{ file: ".agents/workflows/helper.js", content: "verified snapshot" },
+			{ file: ".agents/workflows/snapshot.js", content: "verified snapshot" },
+		]);
+		expect(await readFile(safeMarker, "utf8")).toBe("approved bytes");
+		expect(await readFile(helperMarker, "utf8")).toBe("verified helper");
+		await expect(readFile(swappedMarker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 	});
 
 	it("scopes saved approval to the exact project folder", async () => {

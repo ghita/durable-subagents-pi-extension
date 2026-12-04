@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { importWorkflowModuleSnapshots, type WorkflowSourceFile } from "./workflow-module-loader.ts";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const APPROVALS_FILENAME = "project-workflow-approvals.json";
@@ -40,11 +41,7 @@ declare global {
 	var defineWorkflow: typeof import("./project-workflows.ts").defineWorkflow;
 }
 
-interface DiscoveredWorkflowFile {
-	path: string;
-	relativePath: string;
-	sha256: string;
-}
+interface DiscoveredWorkflowFile extends WorkflowSourceFile {}
 
 interface ApprovalStore {
 	version: typeof APPROVALS_SCHEMA_VERSION;
@@ -59,6 +56,53 @@ interface WorkflowListEntry {
 
 function hash(content: Uint8Array): string {
 	return createHash("sha256").update(content).digest("hex");
+}
+
+async function assertWorkflowPath(path: string, projectDirectory: string, expected: "directory" | "file"): Promise<void> {
+	const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+	const absolutePath = resolve(path);
+	const relativePath = relative(projectDirectory, absolutePath);
+	if (!isInside(workflowDirectory, absolutePath) || relativePath === "") {
+		throw new Error(`Workflow path escaped its project directory: ${path}`);
+	}
+	const components = relativePath.split(sep).filter(Boolean);
+	let current = projectDirectory;
+	for (let index = 0; index < components.length; index++) {
+		current = join(current, components[index]!);
+		const stat = await lstat(current);
+		if (stat.isSymbolicLink()) throw new Error(`Refusing symlinked workflow path: ${current}`);
+		const isLast = index === components.length - 1;
+		if (isLast && expected === "file" && !stat.isFile()) throw new Error(`Workflow path is no longer a regular file: ${current}`);
+		if ((isLast && expected === "directory") || !isLast) {
+			if (!stat.isDirectory()) throw new Error(`Workflow path is no longer a directory: ${current}`);
+		}
+	}
+}
+
+function sameFile(left: Awaited<ReturnType<typeof lstat>>, right: Awaited<ReturnType<typeof lstat>>): boolean {
+	return BigInt(left.dev) === BigInt(right.dev) && BigInt(left.ino) === BigInt(right.ino) &&
+		(BigInt(left.mode) & 0o170000n) === (BigInt(right.mode) & 0o170000n);
+}
+
+async function readWorkflowSource(path: string, projectDirectory: string, realWorkflowDirectory: string): Promise<Buffer> {
+	await assertWorkflowPath(path, projectDirectory, "file");
+	const before = await lstat(path);
+	const noFollow = constants.O_NOFOLLOW ?? 0;
+	const handle = await open(path, constants.O_RDONLY | noFollow);
+	try {
+		const opened = await handle.stat();
+		if (!opened.isFile() || !sameFile(before, opened)) throw new Error(`Workflow file changed while opening: ${path}`);
+		const source = await handle.readFile();
+		const after = await lstat(path);
+		const realPath = await realpath(path);
+		if (!sameFile(opened, after) || after.isSymbolicLink() || !isInside(realWorkflowDirectory, realPath)) {
+			throw new Error(`Workflow file changed while reading: ${path}`);
+		}
+		await assertWorkflowPath(path, projectDirectory, "file");
+		return source;
+	} finally {
+		await handle.close();
+	}
 }
 
 function isInside(parent: string, child: string): boolean {
@@ -92,6 +136,9 @@ export async function discoverProjectWorkflowFiles(cwd: string): Promise<Discove
 	const realWorkflowDirectory = await realpath(workflowDirectory);
 	const files: DiscoveredWorkflowFile[] = [];
 	async function visit(directory: string): Promise<void> {
+		await assertWorkflowPath(directory, projectDirectory, "directory");
+		const currentRealDirectory = await realpath(directory);
+		if (!isInside(realWorkflowDirectory, currentRealDirectory)) return;
 		const entries = await readdir(directory, { withFileTypes: true });
 		entries.sort((left, right) => left.name.localeCompare(right.name));
 		for (const entry of entries) {
@@ -105,13 +152,12 @@ export async function discoverProjectWorkflowFiles(cwd: string): Promise<Discove
 			}
 			const fileExtension = extension(absolutePath);
 			if (!stat.isFile() || !WORKFLOW_FILE_EXTENSIONS.has(fileExtension) || /\.d\.(?:ts|mts|cts)$/i.test(absolutePath)) continue;
-			const realFile = await realpath(absolutePath);
-			if (!isInside(realWorkflowDirectory, realFile)) continue;
-			const content = await readFile(absolutePath);
+			const content = await readWorkflowSource(absolutePath, projectDirectory, realWorkflowDirectory);
 			files.push({
 				path: absolutePath,
 				relativePath: relative(projectDirectory, absolutePath).split(sep).join("/"),
 				sha256: hash(content),
+				source: content,
 			});
 		}
 	}
@@ -200,52 +246,20 @@ async function loadApprovedDefinitions(
 	const definitions: WorkflowListEntry[] = [];
 	const errors: string[] = [];
 	const names = new Set<string>();
-	const currentFiles = await discoverProjectWorkflowFiles(projectDirectory);
-	const sameFileSet = JSON.stringify(currentFiles.map(({ relativePath, sha256 }) => [relativePath, sha256])) ===
-		JSON.stringify(files.map(({ relativePath, sha256 }) => [relativePath, sha256]));
-	if (!sameFileSet) {
-		return {
-			definitions,
-			errors: ["workflow files changed after the approval check; no workflow module was evaluated"],
-		};
-	}
-	// Verify the entire set before evaluating any module, so a change discovered during preflight fails closed.
-	for (const file of files) {
-		const stat = await lstat(file.path);
-		if (!stat.isFile() || stat.isSymbolicLink() || hash(await readFile(file.path)) !== file.sha256) {
-			return {
-				definitions,
-				errors: [`${file.relativePath}: contents or file type changed after approval; no workflow module was evaluated`],
-			};
-		}
-	}
-	for (const file of files) {
-		// Recheck immediately before the import. The module is never imported when its approved bytes changed.
-		const stat = await lstat(file.path);
-		if (!stat.isFile() || stat.isSymbolicLink()) {
-			errors.push(`${file.relativePath}: file is no longer a regular, non-symlink file`);
+	(globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow }).defineWorkflow = defineWorkflow;
+	const imported = await importWorkflowModuleSnapshots(files, projectDirectory);
+	for (const module of imported) {
+		if (module.error !== undefined) {
+			errors.push(`${module.file}: ${module.error}`);
 			continue;
 		}
-		const bytes = await readFile(file.path);
-		if (hash(bytes) !== file.sha256) {
-			errors.push(`${file.relativePath}: contents changed after approval; approve the new file set first`);
-			continue;
-		}
-		try {
-			// Use a content-addressed URL so a changed module cannot be hidden by ESM's import cache.
-			const url = `${pathToFileURL(file.path).href}?pi-workflow-sha256=${file.sha256}`;
-			(globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow }).defineWorkflow = defineWorkflow;
-			const namespace = await import(url) as Record<string, unknown>;
-			for (const definition of listDefinitions(namespace, file.relativePath)) {
-				if (names.has(definition.name)) {
-					errors.push(`${file.relativePath}: duplicate workflow name "${definition.name}"`);
-					continue;
-				}
-				names.add(definition.name);
-				definitions.push(definition);
+		for (const definition of listDefinitions(module.namespace ?? {}, module.file)) {
+			if (names.has(definition.name)) {
+				errors.push(`${module.file}: duplicate workflow name "${definition.name}"`);
+				continue;
 			}
-		} catch (error) {
-			errors.push(`${file.relativePath}: ${error instanceof Error ? error.message : String(error)}`);
+			names.add(definition.name);
+			definitions.push(definition);
 		}
 	}
 	return { definitions: definitions.sort((left, right) => left.name.localeCompare(right.name)), errors };
