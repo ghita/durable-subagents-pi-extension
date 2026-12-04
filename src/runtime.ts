@@ -16,7 +16,7 @@ import { SubagentsDoc } from "./agent-state.ts";
 import { createPiModelBridge, modelReference } from "./model-bridge.ts";
 import { loadPresetCatalog } from "./presets.ts";
 import { requireSessionFile, resolveDurableDatabasePath } from "./storage-path.ts";
-import { deliverPiReportWithTelemetry, hasPiReportEntry, type ReportEntryLike } from "./report-delivery.ts";
+import { deliverPendingReports, deliverPiReportWithTelemetry, hasPiReportEntry, type ReportEntryLike } from "./report-delivery.ts";
 import { createOptInTelemetry, type OptInTelemetry } from "./telemetry.ts";
 
 export { durableDatabasePath, requireSessionFile } from "./storage-path.ts";
@@ -129,10 +129,10 @@ export async function openManagedSessionRuntime(
 		const drainReports = (): void => {
 			drainTail = drainTail.then(async () => {
 				if (isClosed) return;
-				const reports = await service.pendingReports();
-				for (const report of reports) {
-					if (suppressedReportAgents.has(report.agentName)) continue;
-					await deliverPiReportWithTelemetry(report, optInTelemetry?.context, {
+				await deliverPendingReports(
+					() => service.pendingReports(),
+					(name) => suppressedReportAgents.has(name),
+					(report) => deliverPiReportWithTelemetry(report, optInTelemetry?.context, {
 						getEntries: () => context.sessionManager.getEntries() as ReportEntryLike[],
 						sendMessage: (message, options) => pi.sendMessage(message, options),
 						waitForRecorded: async (reportId) => {
@@ -142,8 +142,8 @@ export async function openManagedSessionRuntime(
 							}
 							return false;
 						},
-					}, (reportId) => service.markReportDelivered(reportId));
-				}
+					}, (reportId) => service.markReportDelivered(reportId)),
+				);
 			}).catch((error) => {
 				if (!isClosed) context.ui.notify(`Managed-agent report delivery failed: ${error instanceof Error ? error.message : String(error)}`, "error");
 			});
