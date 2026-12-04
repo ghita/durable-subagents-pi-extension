@@ -17,6 +17,28 @@ export interface WorkflowRunOutcome {
 	result: JsonValue | undefined;
 }
 
+const workflowAgentNameReservations = new WeakMap<AgentService, Map<string, Promise<void>>>();
+
+async function reserveWorkflowAgentName<T>(service: AgentService, name: string, operation: () => Promise<T>): Promise<T> {
+	let reservations = workflowAgentNameReservations.get(service);
+	if (reservations === undefined) {
+		reservations = new Map();
+		workflowAgentNameReservations.set(service, reservations);
+	}
+	const previous = reservations.get(name);
+	let release!: () => void;
+	const current = new Promise<void>((resolve) => { release = resolve; });
+	reservations.set(name, current);
+	try {
+		if (previous !== undefined) await previous;
+		return await operation();
+	} finally {
+		if (reservations.get(name) === current) reservations.delete(name);
+		release();
+		if (reservations.size === 0) workflowAgentNameReservations.delete(service);
+	}
+}
+
 function abortError(signal: AbortSignal): Error {
 	return signal.reason instanceof Error ? signal.reason : new DOMException("The workflow run was cancelled.", "AbortError");
 }
@@ -106,19 +128,20 @@ export async function runProjectWorkflow(
 			if (previousPreset !== undefined) {
 				request = await host.service.send(name, prompt);
 			} else {
-				const existing = (await host.service.list()).find((candidate) => candidate.name === name);
-				if (existing !== undefined) {
-					if (existing.presetId !== presetId) {
-						throw new Error(`Managed agent "${name}" uses preset "${existing.presetId ?? "(none)"}", not requested preset "${presetId}".`);
+				request = await reserveWorkflowAgentName(host.service, name, async () => {
+					const existing = (await host.service.list()).find((candidate) => candidate.name === name);
+					if (existing !== undefined) {
+						if (existing.presetId !== presetId) {
+							throw new Error(`Managed agent "${name}" uses preset "${existing.presetId ?? "(none)"}", not requested preset "${presetId}".`);
+						}
+						return host.service.send(name, prompt);
 					}
-					request = await host.service.send(name, prompt);
-				} else {
 					const spawned = await host.service.spawn(name, presetId, prompt);
 					if (spawned.name !== name) {
 						throw new Error(`Managed agent name "${name}" is already in use; the runtime selected "${spawned.name}" instead.`);
 					}
-					request = spawned;
-				}
+					return spawned;
+				});
 				namedAgents.set(name, presetId);
 			}
 
