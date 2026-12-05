@@ -33,9 +33,11 @@ describe("Phase A model bridge", () => {
 	it("forwards model lookup and streaming to Pi's registry without owning credentials", async () => {
 		const requestContext = { messages: [] } as never;
 		const requestOptions = { signal: new AbortController().signal };
+
 		const stream = { result: vi.fn().mockResolvedValue(answer) } as unknown as {
 			result(): Promise<AssistantMessage>;
 		};
+
 		const registry = {
 			find: vi.fn().mockReturnValue(model),
 			streamSimple: vi.fn().mockReturnValue(stream),
@@ -68,6 +70,7 @@ describe("Phase A model bridge", () => {
 			generateImages: vi.fn(),
 			classify: vi.fn(),
 		} as unknown as ModelRegistry;
+
 		const bridge = createPiModelBridge(registry);
 
 		await expect(bridge.fetchDeferred(model, {} as never)).rejects.toThrow(/public ModelRegistry/);
@@ -84,6 +87,7 @@ describe("Phase A Pi report delivery spike", () => {
 	function makeTransport() {
 		const entries: Array<ReportEntryLike> = [];
 		const sent: Array<PiReportMessage> = [];
+
 		const transport = {
 			getEntries: () => [...entries],
 			sendMessage: vi.fn((message: PiReportMessage) => {
@@ -93,6 +97,7 @@ describe("Phase A Pi report delivery spike", () => {
 			}),
 			waitForRecorded: async (id: string) => hasPiReportEntry(entries, id),
 		};
+
 		return { entries, sent, transport };
 	}
 
@@ -138,11 +143,13 @@ describe("Phase A Pi report delivery spike", () => {
 		const entries: Array<ReportEntryLike> = [];
 		const sendMessage = vi.fn();
 		let release!: (recorded: boolean) => void;
+
 		const transport = {
 			getEntries: () => [...entries],
 			sendMessage,
 			waitForRecorded: () => new Promise<boolean>((resolve) => (release = resolve)),
 		};
+
 		const acknowledge = vi.fn(async () => {});
 		const delivery = deliverPiReport(report, transport, acknowledge);
 		await Promise.resolve();

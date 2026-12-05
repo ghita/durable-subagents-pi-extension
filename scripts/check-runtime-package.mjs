@@ -8,7 +8,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const repository = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const packageDirectory = join(repository, "packages", "pi-durable-subagents");
 const metadata = JSON.parse(await readFile(join(packageDirectory, "package.json"), "utf8"));
+
 if (metadata.name !== "pi-durable-subagents") {throw new Error("Unexpected managed-agent runtime package name.");}
+
 if ([...Object.keys(metadata.dependencies ?? {}), ...Object.keys(metadata.peerDependencies ?? {})]
 	.some((name) => name.includes("pi-coding-agent"))) {
 	throw new Error("The reusable managed-agent runtime must not depend on pi-coding-agent.");
@@ -17,37 +19,50 @@ if ([...Object.keys(metadata.dependencies ?? {}), ...Object.keys(metadata.peerDe
 const temporary = await mkdtemp(join(tmpdir(), "pi-durable-subagents-package-check-"));
 const extraction = await mkdtemp(join(repository, "node_modules", ".runtime-package-check-"));
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+
 try {
 	execFileSync(npm, ["pack", "--workspace", "pi-durable-subagents", "--pack-destination", temporary], {
 		cwd: repository, stdio: "inherit", shell: process.platform === "win32",
 	});
 	const archiveName = (await readdir(temporary)).find((name) => name.endsWith(".tgz"));
+
 	if (archiveName === undefined) {throw new Error("npm pack did not produce the runtime package tarball.");}
+
 	const archive = gunzipSync(await readFile(join(temporary, archiveName)));
 	let offset = 0;
+
 	while (offset + 512 <= archive.length) {
 		const header = archive.subarray(offset, offset + 512);
+
 		if (header.every((byte) => byte === 0)) {break;}
+
 		const readField = (start, length) => header.subarray(start, start + length).toString("utf8").replace(/\0.*$/s, "");
 		const baseName = readField(0, 100);
 		const prefix = readField(345, 155);
 		const name = `${prefix ? `${prefix}/` : ""}${baseName}`;
 		const size = Number.parseInt(readField(124, 12).trim() || "0", 8);
 		const contentStart = offset + 512;
+
 		if ((header[156] === 0 || header[156] === 48) && name.startsWith("package/")) {
 			const destination = join(extraction, name.slice("package/".length));
 			await mkdir(dirname(destination), { recursive: true });
 			await writeFile(destination, archive.subarray(contentStart, contentStart + size));
 		}
+
 		offset = contentStart + Math.ceil(size / 512) * 512;
 	}
+
 	const packedMetadata = JSON.parse(await readFile(join(extraction, "package.json"), "utf8"));
+
 	if (packedMetadata.name !== metadata.name || packedMetadata.version !== metadata.version) {throw new Error("Packed runtime metadata differs from the workspace package.");}
+
 	const piCodingAgent = join(repository, "node_modules", "@earendil-works", "pi-coding-agent");
 	const unavailablePiCodingAgent = join(extraction, ".pi-coding-agent-unavailable");
 	await rename(piCodingAgent, unavailablePiCodingAgent);
+
 	try {
 		const runtime = await import(pathToFileURL(join(extraction, "dist", "index.js")).href);
+
 		if (typeof runtime.openManagedAgentRuntime !== "function") {throw new Error("Runtime open API is not exported by the package tarball.");}
 	} finally {
 		await rename(unavailablePiCodingAgent, piCodingAgent);

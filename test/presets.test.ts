@@ -10,6 +10,7 @@ const tempDirectories: Array<string> = [];
 async function temporaryDirectory(): Promise<string> {
 	const directory = await mkdtemp(join(tmpdir(), "durable-subagent-presets-"));
 	tempDirectories.push(directory);
+
 	return directory;
 }
 
@@ -73,6 +74,7 @@ describe("agent presets", () => {
 	it("describes default and empty tool allowlists and disabled Code Mode", () => {
 		const allTools = parseAgentPreset(validDefinition("all-tools"));
 		const noTools = parseAgentPreset(validDefinition("no-tools", "tools: []\n"));
+
 		const catalog = {
 			entries: new Map([[allTools.id, { preset: allTools }], [noTools.id, { preset: noTools }]]),
 			valid: new Map([[allTools.id, allTools], [noTools.id, noTools]]),
@@ -90,6 +92,7 @@ describe("agent presets", () => {
 			{ id: "review", thinking: "high", tools: ["read", "bash"], codemode: true },
 			{ id: "scout", thinking: "low", tools: ["read", "bash"], codemode: true },
 		]);
+
 		for (const { preset } of packaged) {expect(preset.model).toBeUndefined();}
 	});
 
@@ -113,23 +116,28 @@ describe("agent presets", () => {
 	it("serializes concurrent installers through atomic publication without duplicate preset IDs", async () => {
 		const agentDir = await temporaryDirectory();
 		const packaged = await loadPackagedPresets();
+
 		const [first, second] = await Promise.all([
 			installPackagedPresets(agentDir, packaged),
 			installPackagedPresets(agentDir, packaged),
 		]);
+
 		expect([...first.installed, ...second.installed].sort()).toEqual(["review", "scout"]);
 		expect([...first.skipped, ...second.skipped].sort()).toEqual(["review", "scout"]);
 
 		const ids: Array<string> = [];
+
 		const visit = async (directory: string): Promise<void> => {
 			for (const child of await readdir(directory, { withFileTypes: true })) {
 				const path = join(directory, child.name);
+
 				if (child.isDirectory()) {await visit(path);}
 				else if (child.isFile() && child.name.endsWith(".md")) {
 					ids.push(parseAgentPreset(await readFile(path, "utf8")).id);
 				}
 			}
 		};
+
 		await visit(join(agentDir, "agents"));
 		expect(ids.sort()).toEqual(["review", "scout"]);
 		const catalog = await loadPresetCatalog(agentDir);

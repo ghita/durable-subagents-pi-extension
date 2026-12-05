@@ -25,18 +25,22 @@ const PRIVATE_ARGUMENT_KEY = /authorization|api[_-]?key|access[_-]?token|refresh
 
 function redactArguments(value: unknown): unknown {
 	if (Array.isArray(value)) {return value.map(redactArguments);}
+
 	if (value !== null && typeof value === "object") {
 		return Object.fromEntries(Object.entries(value).map(([key, item]) => [
 			key,
 			PRIVATE_ARGUMENT_KEY.test(key) ? "[REDACTED]" : redactArguments(item),
 		]));
 	}
+
 	return value;
 }
 
 function textContent(value: { content?: unknown } | undefined): string {
 	if (typeof value?.content === "string") {return value.content;}
+
 	if (!Array.isArray(value?.content)) {return "";}
+
 	return value.content.flatMap((part) =>
 		part !== null && typeof part === "object" && (part as { type?: unknown }).type === "text"
 			&& typeof (part as { text?: unknown }).text === "string"
@@ -48,9 +52,11 @@ function textContent(value: { content?: unknown } | undefined): string {
 function entriesForSubmission(view: ContextView, inputEntryId: EntryId, answerEntryId?: EntryId): ContextView["entries"] {
 	const entries = view.entries;
 	const start = entries.findIndex((entry) => entry.id === inputEntryId);
+
 	const answer = answerEntryId === undefined
 		? entries.length - 1
 		: entries.findIndex((entry) => entry.id === answerEntryId);
+
 	if (start < 0 || answer < start) {return [];}
 
 	// A run may answer several steered submissions together. Assign each transcript segment to the
@@ -58,6 +64,7 @@ function entriesForSubmission(view: ContextView, inputEntryId: EntryId, answerEn
 	// the latest input. This avoids replaying prior turns or claiming shared run activity repeatedly.
 	const nextInput = entries.findIndex((entry, index) => index > start && UserEntry.is(entry));
 	const end = nextInput < 0 ? answer : Math.min(answer, nextInput - 1);
+
 	return entries.slice(start, end + 1);
 }
 
@@ -68,15 +75,22 @@ function captureConversationContent(
 	answerEntryId?: EntryId,
 ): void {
 	if (span === undefined) {return;}
+
 	const calls = new Map<string, ToolCall>();
+
 	for (const entry of entriesForSubmission(view, inputEntryId, answerEntryId)) {
 		if (AssistantEntry.is(entry)) {
 			const message = entry.model?.[0] as AssistantMessage | undefined;
+
 			if (message?.role !== "assistant") {continue;}
+
 			const response = message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
+
 			if (response.trim() !== "") {safeAddEvent(span, "managed_agent.assistant_response", cappedContentAttributes("content", response));}
+
 			for (const part of message.content) {
 				if (part.type !== "toolCall") {continue;}
+
 				calls.set(part.id, part);
 				const argumentsText = JSON.stringify(redactArguments(part.arguments));
 				safeAddEvent(span, "managed_agent.tool_call", {
@@ -85,17 +99,24 @@ function captureConversationContent(
 					...cappedContentAttributes("tool.arguments", argumentsText),
 				});
 			}
+
 			continue;
 		}
+
 		if (UserEntry.is(entry)) {
 			const message = entry.model?.[0] as UserMessage | undefined;
 			const text = textContent(message);
+
 			if (text.trim() !== "") {safeAddEvent(span, "managed_agent.user_message", cappedContentAttributes("content", text));}
+
 			continue;
 		}
+
 		if (ToolResultEntry.is(entry)) {
 			const result = entry.model?.[0] as ToolResultMessage | undefined;
+
 			if (result?.role !== "toolResult") {continue;}
+
 			const call = calls.get(result.toolCallId);
 			const output = textContent(result);
 			safeAddEvent(span, "managed_agent.tool_result", {
@@ -104,6 +125,7 @@ function captureConversationContent(
 				"tool.error": result.isError,
 				...cappedContentAttributes("tool.output", output),
 			});
+
 			for (const nested of result.nestedCalls?.calls ?? []) {
 				safeAddEvent(span, "managed_agent.nested_tool_call", {
 					"tool.name": nested.name,
@@ -124,6 +146,7 @@ async function captureSubmissionContentBestEffort(
 	readView: () => Promise<ContextView>,
 ): Promise<void> {
 	if (span === undefined || inputEntryId === undefined) {return;}
+
 	try {
 		captureConversationContent(span, await readView(), inputEntryId, answerEntryId);
 	} catch {
@@ -169,13 +192,16 @@ export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 				async (span) => {
 					const executionContext = span === undefined ? context : withTelemetry(span, context);
 					const child = await runtime.conversation(conversationId, executionContext);
+
 					if (child === undefined) {throw new Error(`Managed agent "${agentName}" has no durable conversation.`);}
 
 					const submission = await child.submit(
 						{ type: "input", content: message, whenBusy: "steer", requestId },
 						executionContext,
 					);
+
 					let settled: SettledSubmissionRecord;
+
 					try {
 						settled = await submission.wait(executionContext);
 					} catch (error) {
@@ -183,6 +209,7 @@ export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 						// Capture it best-effort, without replacing the original failure.
 						try {
 							const status = await submission.status(executionContext);
+
 							if (status.type === "input") {
 								const answerEntryId = status.status === "done" ? status.answer : undefined;
 								await captureSubmissionContentBestEffort(
@@ -199,11 +226,13 @@ export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 						} catch {
 							// A failed status read must not replace the original submission failure.
 						}
+
 						safeAddEvent(span, "managed_agent.execution_failed", {
 							"error.type": error instanceof Error ? error.name : typeof error,
 						});
 						throw error;
 					}
+
 					let reportText: string | undefined;
 
 					if (settled.status === "unanswered") {
@@ -215,17 +244,21 @@ export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 								() => runtime.context(conversationId, executionContext),
 							);
 						}
+
 						safeAddEvent(span, "managed_agent.execution_unanswered", {
 							"managed_agent.execution.reason": settled.reason,
 						});
+
 						// Stop removes the current request without creating an outgoing report.
 						if (settled.reason !== "aborted") {reportText = `The request ended without an answer (${settled.reason}).`;}
 					} else if (settled.type === "input") {
 						// Read the child's context at the settled answer so later turns or compaction cannot change the lookup.
 						const answerContext = await runtime.context(conversationId, executionContext, { at: settled.answer });
+
 						const answerEntry = answerContext.entries.find((entry) =>
 							entry.id === settled.answer && AssistantEntry.is(entry),
 						);
+
 						const answer = answerEntry?.model?.[0] as AssistantMessage | undefined;
 						reportText = assistantText(answer) || "The agent finished without a text response.";
 						await captureSubmissionContentBestEffort(span, settled.entry, settled.answer, async () => answerContext);
@@ -234,10 +267,12 @@ export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 					if (reportText !== undefined) {
 						safeAddEvent(span, "managed_agent.report_created", cappedContentAttributes("managed_agent.report.text", reportText));
 					}
+
 					const traceContext = injectTelemetryContext(span);
 					await runtime.commit(async (tx) => {
 						if (reportText !== undefined) {
 							const state = await tx.doc(ManagedAgentsDoc, runtime.conversationId);
+
 							if (!Object.hasOwn(state.reports, reportId)) {
 								state.reports[reportId] = {
 									id: reportId,
@@ -248,6 +283,7 @@ export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 								};
 							}
 						}
+
 						return { status: "terminal", outcome: { status: "completed", result: null } };
 					}, executionContext);
 				},

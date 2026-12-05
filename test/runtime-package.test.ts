@@ -14,7 +14,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ManagedAgentsDoc, openManagedAgentRuntime } from "pi-durable-subagents";
 
 type JsonValue = null | string | number | boolean | Array<JsonValue> | { [key: string]: JsonValue };
+
 const directories: Array<string> = [];
+
 afterEach(async () => { await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))); });
 
 function modelSetup(responses: Array<string> = []) {
@@ -22,11 +24,16 @@ function modelSetup(responses: Array<string> = []) {
 	faux.setResponses(responses.map((response) => fauxAssistantMessage(response)));
 	const models = createModels(); models.setProvider(faux.provider);
 	const model = faux.getModel();
+
 	return { faux, models, modelRef: { provider: model.provider, modelId: model.id } };
 }
+
 async function directory(): Promise<string> {
-	const result = await mkdtemp(join(tmpdir(), "pi-durable-subagents-package-")); directories.push(result); return result;
+	const result = await mkdtemp(join(tmpdir(), "pi-durable-subagents-package-")); directories.push(result);
+
+ return result;
 }
+
 function openOptions(storage: Storage, modelSetupResult: ReturnType<typeof modelSetup>, extra: Array<Extension> = []) {
 	return {
 		storage,
@@ -45,6 +52,7 @@ describe("independent Durable managed-agent runtime package", () => {
 		const setup = modelSetup(["Default agent finished.", "Selected agent finished."]);
 		const extra: Extension = { name: "host-extra", tools: [] };
 		const runtime = await openManagedAgentRuntime(openOptions(storage, setup, [extra]));
+
 		try {
 			expect(runtime.root).toBeDefined();
 			expect(runtime.harness).toBeDefined();
@@ -54,6 +62,7 @@ describe("independent Durable managed-agent runtime package", () => {
 
 			const selected = await runtime.service.spawn({ name: "selected-tools", message: "Test selected extensions.",
 				config: { extensions: [runtime.extensions.codingTools, runtime.extensions.codeMode, extra] } });
+
 			const selectedConversation = await runtime.harness.conversation(selected.conversationId, BACKGROUND_CONTEXT);
 			expect((await selectedConversation?.agent(BACKGROUND_CONTEXT))?.extensions.map(({ name }) => name))
 				.toEqual(["coding-tools", "codemode", "host-extra"]);
@@ -75,6 +84,7 @@ describe("independent Durable managed-agent runtime package", () => {
 			expect(Object.values(state!.agents)[0]).not.toHaveProperty("presetId");
 			expect(Object.values(state!.agents)[0]).not.toHaveProperty("inheritModel");
 		} finally { await runtime.close(); }
+
 		expect(closeStorage).toHaveBeenCalledTimes(1);
 	});
 
@@ -91,6 +101,7 @@ describe("independent Durable managed-agent runtime package", () => {
 		await firstRuntime.close();
 
 		const resumed = await openManagedAgentRuntime(openOptions(await openNodeSqliteStorage(path), setup));
+
 		try {
 			const recovered = await resumed.service.pendingReports();
 			expect(recovered.map(({ id }) => id)).toEqual([stableId]);
@@ -113,13 +124,17 @@ describe("independent Durable managed-agent runtime package", () => {
 		const storage = new MemoryStorage();
 		const closeStorage = vi.spyOn(storage, "close");
 		const failOpenTasks = vi.fn(async () => { throw new Error("injected scheduler-open failure"); });
+
 		const failingStorage = new Proxy(storage, {
 			get(target, property) {
 				if (property === "scanTasks") {return failOpenTasks;}
+
 				const value = Reflect.get(target, property, target) as unknown;
+
 				return typeof value === "function" ? value.bind(target) : value;
 			},
 		}) as Storage;
+
 		await expect(openManagedAgentRuntime(openOptions(failingStorage, modelSetup())))
 			.rejects.toThrow(/injected scheduler-open failure/);
 		expect(failOpenTasks).toHaveBeenCalledOnce();
@@ -128,16 +143,20 @@ describe("independent Durable managed-agent runtime package", () => {
 
 	it("explicitly rejects v1 documents without migration or parallel v2 initialization and cleans acquired resources", async () => {
 		interface LegacyState extends JsonObject { agents: Record<string, JsonValue>; reports: Record<string, JsonValue>; herdrPaneCreationPending: boolean }
+
 		const legacyDoc = defineDoc<LegacyState>({
 			kind: "app.durable-subagents", version: 1, scope: "conversation", history: "latest", fork: "initial",
 			checkpointWhen: () => false, initial: () => ({ agents: {}, reports: {}, herdrPaneCreationPending: false }),
 		});
+
 		const path = join(await directory(), "legacy.sqlite");
 		const setup = modelSetup();
 		const firstStorage = await openNodeSqliteStorage(path);
 		const registry = createRegistry(); registry.install(CodingTools);
+
 		const legacyHarness = await Harness.open(firstStorage, { models: setup.models, registry, settings: { extensions: [CodingTools] },
 			env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? process.cwd() }) }, BACKGROUND_CONTEXT);
+
 		const legacyRoot = await legacyHarness.root(BACKGROUND_CONTEXT, { agent: { model: setup.modelRef, extensions: [CodingTools] } });
 		await legacyRoot.commit(async (tx) => { await tx.doc(legacyDoc, legacyRoot.id); }, BACKGROUND_CONTEXT);
 		const legacyRootId = legacyRoot.id;
@@ -152,6 +171,7 @@ describe("independent Durable managed-agent runtime package", () => {
 		sandboxClose.mockRestore();
 
 		const inspect = await openNodeSqliteStorage(path);
+
 		try {
 			const record = await inspect.findDocument({ kind: "app.durable-subagents", scope: { kind: "conversation", conversationId: legacyRootId } }, "current", BACKGROUND_CONTEXT);
 			expect(record).toBeDefined();

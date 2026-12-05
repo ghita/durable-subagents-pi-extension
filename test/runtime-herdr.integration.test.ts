@@ -27,25 +27,32 @@ it("real Durable work yields its display while its completed report is still pen
 	registry.install(CodingTools);
 	registry.install(SubagentTasksExtension);
 	const cwd = process.cwd();
+
 	const harness = await Harness.open(await openNodeSqliteStorage(join(directory, "session.sqlite")), {
 		models, registry, settings: { extensions: [CodingTools] },
 		env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? cwd }),
 	}, BACKGROUND_CONTEXT);
+
 	let monitor: HerdrAgentMonitor | undefined;
 	let feed: ManagedAgentActivityFeed | undefined;
 	let detach: (() => void) | undefined;
 	let unsubscribeHerdr: (() => void) | undefined;
+
 	try {
 		const model = faux.getModel();
 		const parentModel = { provider: model.provider, modelId: model.id };
+
 		const root = await harness.root(BACKGROUND_CONTEXT, {
 			agent: { model: parentModel, thinkingLevel: "off", extensions: [CodingTools] },
 		});
+
 		await root.commit(async (tx) => { await tx.doc(SubagentsDoc, root.id); }, BACKGROUND_CONTEXT);
+
 		const service = new AgentService({ harness, root, cwd, presets: { entries: new Map(), valid: new Map() },
 			modelRegistry: { find: () => model, hasConfiguredAuth: () => true } as unknown as ModelRegistry,
 			parentModel, parentThinking: "off",
 		});
+
 		feed = new ManagedAgentActivityFeed(harness, service);
 		await feed.start();
 		const initial = feed.subscribe(() => undefined);
@@ -59,10 +66,12 @@ it("real Durable work yields its display while its completed report is still pen
 		feed.subscribe(async (event) => { await slowGate; });
 		feed.subscribe((event) => {
 			fastEvents.push(event.type);
+
 			if (event.type === "state" && event.active) {seeActive();}
 		});
 		feed.subscribe(() => { throw new Error("observer failure"); });
 		const target = { tabId: "w1:t1", paneId: "w1:p2" };
+
 		const api: HerdrApi = {
 			createPane: vi.fn(async () => target), getPane: vi.fn(async () => target),
 			movePane: vi.fn(async () => target), paneLayout: vi.fn(async () => []),
@@ -70,6 +79,7 @@ it("real Durable work yields its display while its completed report is still pen
 			appendText: vi.fn(async () => undefined), resetText: vi.fn(async () => undefined),
 			closePane: vi.fn(async () => undefined),
 		};
+
 		const onError = vi.fn();
 		monitor = new HerdrAgentMonitor({ api, service, harness, cwd, paneLimit: 1, onError,
 			activityView: (name, conversationId) => feed!.currentView(name, conversationId),
@@ -91,11 +101,13 @@ it("real Durable work yields its display while its completed report is still pen
 		await feed.refresh();
 		const reconnected = feed.subscribe(() => undefined).snapshot;
 		expect(reconnected.type).toBe("snapshot");
+
 		if (reconnected.type === "snapshot") {
 			const firstActivity = reconnected.agents.find((agent) => agent.name === "first");
 			expect(firstActivity?.lines.join("\n")).toContain("Finish this short task.");
 			expect(firstActivity?.lines.join("\n")).toContain("Done.");
 		}
+
 		expect((await service.pendingReports()).map((report) => report.agentName)).toContain("first");
 		const second = await service.spawn("second", undefined, "Keep working on the next task.");
 		await feed.refresh();
@@ -108,7 +120,9 @@ it("real Durable work yields its display while its completed report is still pen
 		const advance = vi.fn();
 		const observation = await harness.observeDoc(SubagentsDoc, root.id, { advance, end: () => undefined }, BACKGROUND_CONTEXT);
 		detach = () => observation?.detach();
+
 		for (let index = 0; index < 5; index++) {await monitor.refresh();}
+
 		expect(advance).not.toHaveBeenCalled();
 		expect(onError).not.toHaveBeenCalled();
 		await monitor.setPaneLimit(0);

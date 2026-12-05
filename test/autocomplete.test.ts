@@ -22,6 +22,7 @@ describe("/agents completions", () => {
 		const provider = new CombinedAutocompleteProvider([
 			{ name: "agents", getArgumentCompletions: (prefix) => getAgentCompletions(prefix, presets, agents) },
 		], process.cwd());
+
 		const line = `/agents ${action} sc`;
 		const suggestions = await provider.getSuggestions([line], 0, line.length, { signal: new AbortController().signal });
 		expect(suggestions?.items).toEqual([{ value: `${action} scout`, label: "scout" }]);

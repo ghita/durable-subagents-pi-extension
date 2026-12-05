@@ -29,6 +29,7 @@ const protoRoot = otlpProto as unknown as {
 };
 
 const openTelemetryAdapters: Array<{ close(): Promise<void> }> = [];
+
 afterEach(async () => {
 	await Promise.all(openTelemetryAdapters.splice(0).map((adapter) => adapter.close()));
 });
@@ -114,6 +115,7 @@ describe("opt-in OpenTelemetry", () => {
 			contentType: string | undefined;
 			body: Buffer;
 		}> = [];
+
 		const server = createServer((request, response) => {
 			const chunks: Array<Buffer> = [];
 			request.on("data", (chunk: Buffer) => { chunks.push(Buffer.from(chunk)); });
@@ -127,17 +129,23 @@ describe("opt-in OpenTelemetry", () => {
 				response.writeHead(200, { "content-type": "application/x-protobuf" }).end();
 			});
 		});
+
 		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 		const address = server.address();
+
 		if (address === null || typeof address === "string") {throw new Error("Test OTLP server did not bind a TCP port.");}
+
 		const warn = vi.fn();
+
 		const telemetry = createOptInTelemetry({
 			DURABLE_SUBAGENTS_OTLP_ENDPOINT: `http://127.0.0.1:${address.port}`,
 			OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf",
 			OTEL_EXPORTER_OTLP_HEADERS: "x-test-header=collector%20token",
 			OTEL_METRIC_EXPORT_INTERVAL: "60000",
 		}, warn);
+
 		if (telemetry === undefined) {throw new Error("Expected opt-in telemetry adapter.");}
+
 		openTelemetryAdapters.push(telemetry);
 
 		try {
@@ -157,17 +165,21 @@ describe("opt-in OpenTelemetry", () => {
 			const traceRequest = requests.find(({ path }) => path === "/v1/traces");
 			expect(traceRequest?.contentType).toBe("application/x-protobuf");
 			const tracePayload = protoRoot.opentelemetry.proto.collector.trace.v1.ExportTraceServiceRequest.decode(traceRequest!.body);
+
 			const spanNames = tracePayload.resourceSpans?.flatMap((resource) =>
 				resource.scopeSpans?.flatMap((scope) => scope.spans?.map((span) => span.name) ?? []) ?? [],
 			) ?? [];
+
 			expect(spanNames).toContain("managed_agent.test");
 
 			const metricRequest = requests.find(({ path }) => path === "/v1/metrics");
 			expect(metricRequest?.contentType).toBe("application/x-protobuf");
 			const metricPayload = protoRoot.opentelemetry.proto.collector.metrics.v1.ExportMetricsServiceRequest.decode(metricRequest!.body);
+
 			const metricNames = metricPayload.resourceMetrics?.flatMap((resource) =>
 				resource.scopeMetrics?.flatMap((scope) => scope.metrics?.map((metric) => metric.name) ?? []) ?? [],
 			) ?? [];
+
 			expect(metricNames).toContain("managed_agent.test.count");
 			expect(warn).not.toHaveBeenCalled();
 		} finally {

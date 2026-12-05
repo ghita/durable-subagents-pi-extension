@@ -36,6 +36,7 @@ describe("durable subagent domain helpers", () => {
 
 	it("reuses legacy sidecars in place and prefers the grouped location when both exist", async () => {
 		const directory = await mkdtemp(join(tmpdir(), "durable-subagents-storage-path-"));
+
 		try {
 			const sessionFile = join(directory, "session.jsonl");
 			const groupedPath = durableDatabasePath(sessionFile);
@@ -102,6 +103,7 @@ describe("durable subagent domain helpers", () => {
 			models: { "provider/model": usage(11, 7, 0.125) },
 			tools: { bash: usage(900, 900, 500) },
 		});
+
 		expect(totals).toEqual({ input: 11, output: 7, cacheRead: 2, cacheWrite: 3, totalTokens: 23, cost: 0.125 });
 		expect(
 			orderStatsRows([

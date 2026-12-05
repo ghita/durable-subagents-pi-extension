@@ -12,6 +12,7 @@ function tokenLine(usage: UsageTotals): string {
 export function formatAgentSummary(agent: AgentSummary): string {
 	const state = agent.active ? "active" : "idle";
 	const preset = agent.presetId === null ? "unconfigured" : `preset ${agent.presetId}`;
+
 	return `${agent.name} — ${state}; ${preset}; cost ${money(agent.usage.cost)}; ${tokenLine(agent.usage)}; messages in/out ${agent.incomingCount}/${agent.outgoingCount}`;
 }
 
@@ -21,16 +22,20 @@ export function formatAgentList(agents: ReadonlyArray<AgentSummary>): string {
 
 export function formatStats(total: UsageTotals, rows: ReadonlyArray<StatsRow>): string {
 	const header = `Managed-agent total: cost ${money(total.cost)}; ${tokenLine(total)} (provider-reported and catalog-estimated costs may be mixed).`;
+
 	if (rows.length === 0) {return `${header}\nNo managed-agent usage recorded.`;}
+
 	return [header, ...rows.map(({ name, usage }) => `${name} — ${money(usage.cost)}; ${tokenLine(usage)}`)].join("\n");
 }
 
 export function describePresetsForAgent(catalog: PresetCatalog): string {
 	const presets = [...catalog.valid.values()].sort((a, b) => a.id.localeCompare(b.id));
+
 	return presets.length === 0
 		? "No configured presets are currently cached."
 		: `Cached presets (ID — purpose; allowed tools; Code Mode): ${presets.map((preset) => {
 			const tools = preset.tools === undefined ? "all durable tools" : preset.tools.length === 0 ? "none" : preset.tools.join(", ");
+
 			return `${preset.id} — ${preset.description}; tools: ${tools}; Code Mode: ${preset.codemode === true ? "enabled" : "disabled"}`;
 		}).join(" | ")}.`;
 }
@@ -40,20 +45,27 @@ export function formatPresets(catalog: PresetCatalog, packagedPresets: ReadonlyA
 		.sort(([a], [b]) => a.localeCompare(b))
 		.map(([id, entry]) => {
 			if (entry.error !== undefined) {return `${id} — INVALID: ${entry.error}${entry.file === undefined ? "" : ` (${entry.file})`}`;}
+
 			const preset = entry.preset!;
 			const tools = preset.tools === undefined ? "all durable tools" : `tools: ${preset.tools.join(", ")}`;
+
 			return `${id} — ${preset.description} (${tools})`;
 		});
+
 	const missing = packagedPresets.filter(({ preset }) => !catalog.entries.has(preset.id));
+
 	if (installed.length === 0) {installed.push("No presets found. Add user-global agent definitions under <Pi agent dir>/agents/**/*.md.");}
+
 	if (missing.length > 0) {
 		installed.push(`Packaged defaults missing: ${missing.map(({ preset }) => preset.id).join(", ")}. Run /agents install to add them.`);
 	}
+
 	return installed.join("\n");
 }
 
 export function formatHelp(presets: PresetCatalog): string {
 	const ids = [...presets.valid.keys()].sort((a, b) => a.localeCompare(b));
+
 	return [
 		"/agents help | presets | install | list | status <name> | spawn <name> [--preset <id>] -- <task>",
 		"/agents send <name> <message> | stop <name> | stop --all | stats",

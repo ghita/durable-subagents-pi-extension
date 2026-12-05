@@ -39,19 +39,24 @@ async function setup(
 ) {
 	const directory = await mkdtemp(join(tmpdir(), "durable-subagents-integration-"));
 	directories.push(directory);
+
 	const faux = fauxProvider({
 		tokensPerSecond,
 		tokenSize: { min: 1, max: 1 },
 		models: [{ id: "faux-parent" }, { id: "faux-pinned" }, { id: "faux-new-parent" }],
 	});
+
 	faux.setResponses(responses.map((text) => fauxAssistantMessage(text)));
 	const models = createModels();
 	models.setProvider(faux.provider);
 	const durableRegistry = createRegistry();
 	durableRegistry.install(CodingTools);
+
 	if (codemodeExtension !== undefined) {durableRegistry.install(codemodeExtension);}
+
 	durableRegistry.install(SubagentTasksExtension);
 	const cwd = process.cwd();
+
 	const harness = await Harness.open(await openNodeSqliteStorage(join(directory, "session.sqlite")), {
 		models,
 		registry: durableRegistry,
@@ -59,21 +64,26 @@ async function setup(
 		settings: { extensions: [CodingTools] },
 		env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? cwd }),
 	}, BACKGROUND_CONTEXT);
+
 	openHarnesses.push(harness);
 	const model = faux.getModel();
 	const parentModel: ModelRef = { provider: model.provider, modelId: model.id };
+
 	const root = await harness.root(BACKGROUND_CONTEXT, {
 		agent: { model: parentModel, thinkingLevel: "off", extensions: [CodingTools] },
 	});
+
 	await root.commit(async (tx) => {
 		await tx.doc(SubagentsDoc, root.id);
 	}, BACKGROUND_CONTEXT);
+
 	const modelRegistry = {
 		find: vi.fn((provider: string, modelId: string) =>
 			provider === model.provider ? faux.getModel(modelId) : undefined,
 		),
 		hasConfiguredAuth: vi.fn(() => true),
 	} as unknown as ModelRegistry;
+
 	const service = new AgentService({
 		harness,
 		root,
@@ -85,7 +95,9 @@ async function setup(
 		telemetry,
 		codemodeExtension,
 	});
+
 	harness.resume();
+
 	return { service, harness, root, modelRegistry, model, directory, faux, models, durableRegistry, cwd, parentModel, presets };
 }
 
@@ -108,12 +120,14 @@ describe("AgentService durable lifecycle", () => {
 			.resolves.toMatchObject({ herdrPaneCreationPending: true });
 		const advance = vi.fn();
 		const observation = await harness.observeDoc(PiManagedAgentsDoc, root.id, { advance, end: () => undefined }, BACKGROUND_CONTEXT);
+
 		try {
 			for (let index = 0; index < 3; index++) {
 				expect(await service.herdrPaneCreationPending()).toBe(true);
 				await service.setHerdrPaneCreationPending(true);
 				await service.herdrDisplayAgents();
 			}
+
 			expect(advance).not.toHaveBeenCalled();
 			await service.setHerdrPaneCreationPending(false);
 			expect(await service.herdrPaneCreationPending()).toBe(false);
@@ -133,10 +147,12 @@ describe("AgentService durable lifecycle", () => {
 		await service.setHerdrOutputVersion("pane-owner", 17);
 		const target = { tabId: "tab", paneId: "first-pane" };
 		const observed: Array<unknown> = [];
+
 		const observation = await harness.observeDoc(PiManagedAgentsDoc, root.id, {
 			advance: (call) => { if (call.kind === "value") {observed.push(call.value);} },
 			end: () => undefined,
 		}, BACKGROUND_CONTEXT);
+
 		try {
 			await service.setHerdrTarget("pane-owner", target, true);
 			expect(observed).toHaveLength(1);
@@ -147,6 +163,7 @@ describe("AgentService durable lifecycle", () => {
 		} finally {
 			observation?.detach();
 		}
+
 		await service.setHerdrOutputVersion("pane-owner", 18);
 		await service.setHerdrDisplayedWorkKey("pane-owner", "work-period-1");
 		await service.setHerdrDisplayedProjection("pane-owner", "projection-identity");
@@ -194,12 +211,15 @@ describe("AgentService durable lifecycle", () => {
 		});
 		const advance = vi.fn();
 		const observation = await harness.observeDoc(SubagentsDoc, root.id, { advance, end: () => undefined }, BACKGROUND_CONTEXT);
+
 		try {
 			for (let index = 0; index < 3; index++) {await service.herdrDisplayAgents();}
+
 			expect(advance).not.toHaveBeenCalled();
 		} finally {
 			observation?.detach();
 		}
+
 		await service.stopAll();
 	});
 
@@ -229,6 +249,7 @@ describe("AgentService durable lifecycle", () => {
 			service.send("display-worker", "First steer."),
 			service.send("display-worker", "Second steer."),
 		]);
+
 		expect((await service.herdrDisplayAgents())[0]).toEqual(running);
 		await Promise.all([first, ...steers].map(({ reporterTaskId }) => harness.waitForTask(reporterTaskId, BACKGROUND_CONTEXT)));
 		expect(await service.pendingReports()).toHaveLength(3);
@@ -256,6 +277,7 @@ describe("AgentService durable lifecycle", () => {
 		const live = await harness.snapshot(LiveDoc, spawned.conversationId, BACKGROUND_CONTEXT);
 		await root.commit(async (tx) => {
 			const agent = (await tx.doc(SubagentsDoc, root.id)).agents["legacy-display"];
+
 			for (const field of ["workKey", "workStart", "workReporterTaskIds"]) {delete agent[field];}
 		}, BACKGROUND_CONTEXT);
 		const migrated = (await service.herdrDisplayAgents())[0];
@@ -273,6 +295,7 @@ describe("AgentService durable lifecycle", () => {
 		const spawned = await service.spawn("report-only", undefined, "Finish this request.");
 		await harness.waitForTask(spawned.reporterTaskId, BACKGROUND_CONTEXT);
 		const original = (await harness.getTask(spawned.reporterTaskId, BACKGROUND_CONTEXT))!;
+
 		// Simulate a reporter paused after submission settlement but before its terminal commit.
 		const WaitingReporter = defineTask<typeof original.input, { phase: "wait" }, null>({
 			name: "test.report-only",
@@ -283,6 +306,7 @@ describe("AgentService durable lifecycle", () => {
 			}), context) },
 			abort: (_task, runtime, context) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
 		});
+
 		durableRegistry.install({ name: "test.report-only", tasks: [WaitingReporter] });
 		await root.commit(async (tx) => {
 			const state = await tx.doc(SubagentsDoc, root.id);
@@ -303,12 +327,16 @@ describe("AgentService durable lifecycle", () => {
 		// An accepted request still waiting to submit is eligible even with no child run.
 		const queuedTaskId = await root.commit(async (tx) => {
 			const state = await tx.doc(SubagentsDoc, root.id);
+
 			const taskId = await tx.createTask(WaitingReporter, { requestId: "not-submitted-yet" }, {
 				ownership: { kind: "conversation" }, background: true,
 			});
+
 			state.agents["report-only"].workReporterTaskIds!.push(taskId);
+
 			return taskId;
 		}, BACKGROUND_CONTEXT);
+
 		expect((await service.herdrDisplayAgents())[0]?.active).toBe(true);
 		await harness.abortTask(queuedTaskId, BACKGROUND_CONTEXT);
 		await harness.waitForTask(queuedTaskId, BACKGROUND_CONTEXT);
@@ -333,6 +361,7 @@ describe("AgentService durable lifecycle", () => {
 			span.name === "durable_subagents.execution"
 			&& span.attributes["managed_agent.task.text"] === "Read the file, then summarize it.",
 		);
+
 		const events = executionSpan?.events ?? [];
 		expect(events.map((event) => event.name)).toEqual([
 			"managed_agent.user_message",
@@ -396,6 +425,7 @@ describe("AgentService durable lifecycle", () => {
 			span.name === "durable_subagents.execution"
 			&& span.attributes["managed_agent.task.text"] === "Handle only this later request.",
 		);
+
 		const sendEvents = sendExecution?.events ?? [];
 		expect(sendEvents.map((event) => event.name)).toEqual([
 			"managed_agent.user_message",
@@ -420,10 +450,12 @@ describe("AgentService durable lifecycle", () => {
 
 		const first = await service.spawn("steering-worker", undefined, "Start the first request.");
 		const child = await harness.conversation(first.conversationId, BACKGROUND_CONTEXT);
+
 		if (child === undefined) {throw new Error("Expected the managed child conversation.");}
 
 		const deadline = Date.now() + 5000;
 		let toolCallVisible = false;
+
 		while (Date.now() < deadline) {
 			const view = await child.context(BACKGROUND_CONTEXT);
 			toolCallVisible = view.entries.some((entry) =>
@@ -433,9 +465,12 @@ describe("AgentService durable lifecycle", () => {
 					&& message.content.some((part) => part.type === "toolCall" && part.name === "bash"),
 				),
 			);
+
 			if (toolCallVisible) {break;}
+
 			await new Promise((resolve) => setTimeout(resolve, 10));
 		}
+
 		expect(toolCallVisible).toBe(true);
 
 		const second = await service.send("steering-worker", "Steer while the first request is running.");
@@ -493,7 +528,9 @@ describe("AgentService durable lifecycle", () => {
 		await harness.waitForTask(sent.reporterTaskId, BACKGROUND_CONTEXT);
 		const reports = await service.pendingReports();
 		expect(reports).toHaveLength(2);
+
 		for (const report of reports) {await service.markReportDelivered(report.id);}
+
 		for (const report of reports) {await service.markReportDelivered(report.id);}
 
 		const reused = await service.status("researcher");
@@ -524,10 +561,13 @@ describe("AgentService durable lifecycle", () => {
 		const sent = await service.send("footer-worker", "Check one more detail.");
 		const deadline = Date.now() + 5000;
 		let summary;
+
 		while (Date.now() < deadline) {
 			const summaries = await service.footerSummaries();
 			summary = summaries.find(({ name }) => name === "footer-worker");
+
 			if (faux.state.callCount >= 3 && summary?.turns === 2 && summary.toolUses === 1) {break;}
+
 			await new Promise((resolve) => setTimeout(resolve, 10));
 		}
 
@@ -586,10 +626,12 @@ describe("AgentService durable lifecycle", () => {
 			thinking: "low",
 			tools: ["read"],
 		};
+
 		const presets: PresetCatalog = {
 			entries: new Map([[preset.id, { preset }]]),
 			valid: new Map([[preset.id, preset]]),
 		};
+
 		const { service, harness } = await setup(["Done."], 100_000, presets);
 
 		const spawned = await service.spawn(preset.id, "", "Use the preset matching this name.");
@@ -613,16 +655,19 @@ describe("AgentService durable lifecycle", () => {
 		const sandbox = new CodemodeSandbox();
 		codemodeSandboxes.push(sandbox);
 		const codemodeExtension = createCodemodeExtension({ sandbox, models: false });
+
 		const preset: AgentPreset = {
 			id: "scout",
 			description: "A separate Code Mode preset.",
 			instructions: "Use Code Mode.",
 			codemode: true,
 		};
+
 		const presets: PresetCatalog = {
 			entries: new Map([[preset.id, { preset }]]),
 			valid: new Map([[preset.id, preset]]),
 		};
+
 		const { service, harness, parentModel } = await setup(["Done."], 100_000, presets, undefined, codemodeExtension);
 
 		const spawned = await service.spawn("unconfigured", "", "Use the generic configuration.");
@@ -644,6 +689,7 @@ describe("AgentService durable lifecycle", () => {
 			entries: new Map([["broken", { error: "Invalid fixture definition." }]]),
 			valid: new Map(),
 		};
+
 		const { service } = await setup([], 100_000, presets);
 
 		await expect(service.spawn("missing-worker", "missing", "Try a missing preset.")).rejects.toThrow(/Preset "missing" was not found/);
@@ -658,10 +704,12 @@ describe("AgentService durable lifecycle", () => {
 			instructions: "Invalid model must fail before creation.",
 			model: { provider: "faux", modelId: "not-installed" },
 		};
+
 		const presets: PresetCatalog = {
 			entries: new Map([[preset.id, { preset }]]),
 			valid: new Map([[preset.id, preset]]),
 		};
+
 		const { service } = await setup([], 100_000, presets);
 
 		await expect(service.spawn("unavailable", undefined, "Try this preset.")).rejects.toThrow(/not present in Pi's model registry/);
@@ -675,10 +723,12 @@ describe("AgentService durable lifecycle", () => {
 			instructions: "Never fall back to another provider.",
 			model: { provider: "faux", modelId: "faux-pinned" },
 		};
+
 		const presets: PresetCatalog = {
 			entries: new Map([[preset.id, { preset }]]),
 			valid: new Map([[preset.id, preset]]),
 		};
+
 		const { service, modelRegistry } = await setup([], 100_000, presets);
 		vi.spyOn(modelRegistry, "hasConfiguredAuth").mockReturnValue(false);
 
@@ -690,6 +740,7 @@ describe("AgentService durable lifecycle", () => {
 		const sandbox = new CodemodeSandbox();
 		codemodeSandboxes.push(sandbox);
 		const codemodeExtension = createCodemodeExtension({ sandbox, models: false });
+
 		const preset: AgentPreset = {
 			id: "scout",
 			description: "Explore read-only.",
@@ -698,10 +749,12 @@ describe("AgentService durable lifecycle", () => {
 			thinking: "low",
 			codemode: true,
 		};
+
 		const presets: PresetCatalog = {
 			entries: new Map([[preset.id, { preset }]]),
 			valid: new Map([[preset.id, preset]]),
 		};
+
 		const { service, harness } = await setup([], 100_000, presets, undefined, codemodeExtension);
 		const spawned = await service.spawn("scout", undefined, "Inspect the project.");
 		const child = await harness.conversation(spawned.conversationId, BACKGROUND_CONTEXT);
@@ -731,6 +784,7 @@ describe("AgentService durable lifecycle", () => {
 			totalTokens: input + 9,
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: cost },
 		});
+
 		for (const [conversationId, input, cost] of [
 			[first.conversationId, 10, 0.1],
 			[second.conversationId, 20, 0.4],
@@ -741,6 +795,7 @@ describe("AgentService durable lifecycle", () => {
 				state.models["faux/faux-parent"] = usage(input, cost);
 			}, BACKGROUND_CONTEXT);
 		}
+
 		await root.commit(async (tx) => {
 			const state = await tx.doc(UsageDoc, root.id);
 			state.models["faux/faux-parent"] = usage(999, 99);
@@ -772,6 +827,7 @@ describe("AgentService durable lifecycle", () => {
 			valid: new Map(),
 			entries: new Map(),
 		};
+
 		const preset: AgentPreset = {
 			id: "pinned",
 			description: "A pinned agent configuration.",
@@ -780,6 +836,7 @@ describe("AgentService durable lifecycle", () => {
 				thinking: "low",
 				tools: ["read"],
 			};
+
 		(catalog.entries as Map<string, { preset: AgentPreset }>).set("pinned", { preset });
 		(catalog.valid as Map<string, AgentPreset>).set("pinned", preset);
 		const { service, harness, model } = await setup(["inherited", "pinned", "generic"], 100_000, catalog);
@@ -809,6 +866,7 @@ describe("AgentService durable lifecycle", () => {
 
 	it("reopens a child run and pending reporter from the same SQLite sidecar", async () => {
 		const slowAnswer = "x".repeat(250);
+
 		const pinnedPreset: AgentPreset = {
 			id: "pinned-reopen",
 			description: "Keep the explicitly selected settings when the root changes.",
@@ -816,6 +874,7 @@ describe("AgentService durable lifecycle", () => {
 			model: { provider: "faux", modelId: "faux-pinned" },
 			thinking: "low",
 		};
+
 		const presets: PresetCatalog = { entries: new Map([[pinnedPreset.id, { preset: pinnedPreset }]]), valid: new Map([[pinnedPreset.id, pinnedPreset]]) };
 		const setupResult = await setup([slowAnswer], 1, presets);
 		const { service, harness, faux, models, durableRegistry, cwd, directory, modelRegistry, parentModel } = setupResult;
@@ -823,35 +882,44 @@ describe("AgentService durable lifecycle", () => {
 		const pinned = await service.spawn("pinned-agent", pinnedPreset.id, "Keep this agent pinned across restart.");
 		await service.stop("pinned-agent");
 		await harness.waitForTask(pinned.reporterTaskId, BACKGROUND_CONTEXT);
+
 		for (const report of await service.pendingReports()) {
 			if (report.agentName === "pinned-agent") {await service.markReportDelivered(report.id);}
 		}
 
 		const deadline = Date.now() + 3000;
+
 		while (!(await service.status("resumable")).active && Date.now() < deadline) {
 			await new Promise((resolve) => setTimeout(resolve, 10));
 		}
+
 		expect((await service.status("resumable")).active).toBe(true);
 		await service.setHerdrPaneCreationPending(true);
 		const displayBeforeRestart = (await service.herdrDisplayAgents()).find(({ name }) => name === "resumable")!;
 		expect(displayBeforeRestart.workStart).toEqual(expect.any(Number));
 
 		const openIndex = openHarnesses.indexOf(harness);
+
 		if (openIndex >= 0) {openHarnesses.splice(openIndex, 1);}
+
 		await harness.close(BACKGROUND_CONTEXT);
 		faux.appendResponses([fauxAssistantMessage("Recovered after restart.")]);
 
 		const refreshedParent = { provider: parentModel.provider, modelId: "faux-new-parent" };
+
 		const reopened = await Harness.open(await openNodeSqliteStorage(join(directory, "session.sqlite")), {
 			models,
 			registry: durableRegistry,
 			settings: { extensions: [CodingTools] },
 			env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? cwd }),
 		}, BACKGROUND_CONTEXT);
+
 		openHarnesses.push(reopened);
+
 		const root = await reopened.root(BACKGROUND_CONTEXT, {
 			agent: { model: refreshedParent, thinkingLevel: "high", extensions: [CodingTools] },
 		});
+
 		const reopenedService = new AgentService({
 			harness: reopened,
 			root,
@@ -861,6 +929,7 @@ describe("AgentService durable lifecycle", () => {
 			parentModel: refreshedParent,
 			parentThinking: "high",
 		});
+
 		expect(await root.agent(BACKGROUND_CONTEXT)).toMatchObject({ model: parentModel, thinkingLevel: "off" });
 		await reopenedService.initialize();
 		expect(await root.agent(BACKGROUND_CONTEXT)).toMatchObject({ model: refreshedParent, thinkingLevel: "high" });

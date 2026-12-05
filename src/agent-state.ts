@@ -5,7 +5,9 @@ import type { ManagedAgentRecord, ManagedAgentsState, ManagedReportRecord } from
 
 /** Compatibility aliases for the runtime-owned v2 document. */
 export const SubagentsDoc = ManagedAgentsDoc;
+
 export type SubagentsState = ManagedAgentsState;
+
 export type { ManagedAgentRecord, ManagedReportRecord };
 
 /** Pi/Herdr-owned observer and preset data is intentionally isolated from runtime execution state. */
@@ -18,10 +20,12 @@ export interface PiManagedAgentMetadata extends JsonObject {
 	herdrDisplayedWorkKey: string | null;
 	herdrDisplayedProjection: string | null;
 }
+
 export interface PiManagedAgentsState extends JsonObject {
 	herdrPaneCreationPending: boolean | null;
 	agents: Record<string, PiManagedAgentMetadata>;
 }
+
 export const PiManagedAgentsDoc = defineDoc<PiManagedAgentsState>({
 	kind: "app.durable-subagents-pi",
 	version: 1,

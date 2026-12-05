@@ -72,8 +72,10 @@ describe("agent footer formatting", () => {
 	it("keeps the footer installed for three seconds after the last agent becomes idle", async () => {
 		vi.useFakeTimers();
 		let controller: AgentFooterController | undefined;
+
 		try {
 			const setFooter = vi.fn();
+
 			const context = {
 				mode: "tui",
 				ui: { setFooter },
@@ -88,9 +90,11 @@ describe("agent footer formatting", () => {
 					getSessionName: () => undefined,
 				},
 			} as unknown as ExtensionContext;
+
 			const service = {
 				footerSummaries: vi.fn().mockResolvedValueOnce([summary("scout")]).mockResolvedValue([]),
 			} as unknown as AgentService;
+
 			controller = new AgentFooterController(context, service);
 			controller.wake();
 			await vi.advanceTimersByTimeAsync(0);
@@ -111,8 +115,10 @@ describe("agent footer formatting", () => {
 	it("keeps an empty footer installed in always-on mode and restores activity-only hiding when disabled", async () => {
 		vi.useFakeTimers();
 		let controller: AgentFooterController | undefined;
+
 		try {
 			const setFooter = vi.fn();
+
 			const context = {
 				mode: "tui",
 				ui: { setFooter },
@@ -127,6 +133,7 @@ describe("agent footer formatting", () => {
 					getSessionName: () => undefined,
 				},
 			} as unknown as ExtensionContext;
+
 			const service = { footerSummaries: vi.fn().mockResolvedValue([]) } as unknown as AgentService;
 			controller = new AgentFooterController(context, service);
 			controller.setAlwaysOn(true);
@@ -153,10 +160,12 @@ describe("agent footer formatting", () => {
 		let controller: AgentFooterController | undefined;
 		let factory: ((...args: Array<any>) => any) | undefined;
 		let component: any;
+
 		try {
 			const setFooter = vi.fn((value: unknown) => {
-				if (typeof value === "function") {factory = value as (...args: any[]) => any;}
+				if (typeof value === "function") {factory = value as (...args: Array<any>) => any;}
 			});
+
 			const context = {
 				mode: "tui",
 				ui: { setFooter },
@@ -171,12 +180,14 @@ describe("agent footer formatting", () => {
 					getSessionName: () => undefined,
 				},
 			} as unknown as ExtensionContext;
+
 			const service = {
 				footerSummaries: vi.fn()
 					.mockResolvedValueOnce([summary("scout")])
 					.mockResolvedValueOnce([summary("scout", { active: false })])
 					.mockResolvedValue([]),
 			} as unknown as AgentService;
+
 			controller = new AgentFooterController(context, service, true);
 			controller.wake();
 			await vi.advanceTimersByTimeAsync(0);
@@ -184,12 +195,14 @@ describe("agent footer formatting", () => {
 			expect(service.footerSummaries).toHaveBeenLastCalledWith(true);
 
 			const tui = { terminal: { rows: 30 }, requestRender: vi.fn() };
+
 			const footerData = {
 				getGitBranch: () => null,
 				getExtensionStatuses: () => new Map(),
 				getAvailableProviderCount: () => 1,
 				onBranchChange: () => () => undefined,
 			};
+
 			component = factory!(tui, theme, footerData);
 			expect(component.render(160).join("\n")).toContain("scout [fresh] · running");
 
@@ -207,9 +220,11 @@ describe("agent footer formatting", () => {
 
 	it("installs a structured footer for active agents and restores the default on disposal", async () => {
 		let factory: ((...args: Array<any>) => any) | undefined;
+
 		const setFooter = vi.fn((value: unknown) => {
-			if (typeof value === "function") {factory = value as (...args: any[]) => any;}
+			if (typeof value === "function") {factory = value as (...args: Array<any>) => any;}
 		});
+
 		const context = {
 			mode: "tui",
 			ui: { setFooter },
@@ -224,18 +239,21 @@ describe("agent footer formatting", () => {
 				getSessionName: () => undefined,
 			},
 		} as unknown as ExtensionContext;
+
 		const service = { footerSummaries: vi.fn().mockResolvedValue([summary("scout")]) } as unknown as AgentService;
 		const controller = new AgentFooterController(context, service);
 		controller.wake();
 		await vi.waitFor(() => expect(factory).toBeTypeOf("function"));
 
 		const tui = { terminal: { rows: 30 }, requestRender: vi.fn() };
+
 		const footerData = {
 			getGitBranch: () => null,
 			getExtensionStatuses: () => new Map(),
 			getAvailableProviderCount: () => 1,
 			onBranchChange: () => () => undefined,
 		};
+
 		const component = factory!(tui, theme, footerData);
 		const firstRender = component.render(160).join("\n");
 		expect(firstRender).toContain("scout [fresh]");

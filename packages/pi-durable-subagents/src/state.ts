@@ -31,6 +31,7 @@ export interface ManagedAgentsState extends JsonObject {
 
 /** Version 2 deliberately has no migration from the legacy v1 document. */
 export const MANAGED_AGENTS_DOCUMENT_VERSION = 2;
+
 export const ManagedAgentsDoc = defineDoc<ManagedAgentsState>({
 	kind: "app.durable-subagents",
 	version: MANAGED_AGENTS_DOCUMENT_VERSION,

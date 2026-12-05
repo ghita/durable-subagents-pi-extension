@@ -39,7 +39,9 @@ export interface ManagedReport {
 export function hasPiReportEntry(entries: ReadonlyArray<ReportEntryLike>, reportId: string): boolean {
 	return entries.some((entry) => {
 		if (entry.type !== "custom_message" || entry.customType !== SUBAGENT_REPORT_TYPE) {return false;}
+
 		if (entry.details === null || typeof entry.details !== "object") {return false;}
+
 		return (entry.details as { reportId?: unknown }).reportId === reportId;
 	});
 }
@@ -74,10 +76,12 @@ export async function deliverPiReport(
 			},
 			{ triggerTurn: true, deliverAs: "steer" },
 		);
+
 		if (!(await transport.waitForRecorded(report.id))) {return { deliveredNow: true, acknowledged: false };}
 	}
 
 	await acknowledge(report.id);
+
 	return { deliveredNow: !alreadyInTranscript, acknowledged: true };
 }
 
@@ -89,6 +93,7 @@ export async function deliverPiReportWithTelemetry(
 	acknowledge: (reportId: string) => Promise<void>,
 ): Promise<{ deliveredNow: boolean; acknowledged: boolean }> {
 	const parent = extractTelemetryContext(telemetry, report.traceContext ?? undefined);
+
 	return inTelemetrySpan(
 		parent,
 		{
@@ -102,9 +107,11 @@ export async function deliverPiReportWithTelemetry(
 		async (span) => {
 			safeAddEvent(span, "managed_agent.report.delivery_started", { "managed_agent.report.id": report.id });
 			const result = await deliverPiReport(report, transport, acknowledge);
+
 			if (result.acknowledged) {
 				safeAddEvent(span, "managed_agent.report.delivery_completed", { "managed_agent.report.id": report.id });
 			}
+
 			return result;
 		},
 	);

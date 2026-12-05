@@ -41,22 +41,31 @@ const LEGACY_DOCUMENT_KIND = "app.durable-subagents";
 /** Guard the caller-owned backend against Harness.open() cleanup followed by this wrapper's fallback cleanup. */
 function transferStorage(storage: Storage): Storage {
 	let closeResult: Promise<void> | undefined;
+
 	const closeOnce: Storage["close"] = (context) => {
 		closeResult ??= Promise.resolve().then(() => storage.close(context));
+
 		return closeResult;
 	};
+
 	return new Proxy(storage, {
 		get(target, property) {
 			if (property === "close") {return closeOnce;}
+
 			const value = Reflect.get(target, property, target) as unknown;
+
 			return typeof value === "function" ? value.bind(target) : value;
 		},
 	});
 }
+
 async function rejectLegacyDocument(storage: Storage, rootId: Conversation["id"]): Promise<void> {
 	const record = await storage.findDocument({ kind: LEGACY_DOCUMENT_KIND, scope: { kind: "conversation", conversationId: rootId } }, "current", BACKGROUND_CONTEXT);
+
 	if (record === undefined) {return;}
+
 	const stored = await storage.document(record.id, "current", BACKGROUND_CONTEXT);
+
 	if (stored?.version === 1) {
 		throw new Error(
 			`Found ${LEGACY_DOCUMENT_KIND} document version 1 for the managed-agent root. `
@@ -64,6 +73,7 @@ async function rejectLegacyDocument(storage: Storage, rootId: Conversation["id"]
 			+ "Back up and remove or relocate this session's Durable sidecar, or use a runtime release that supports this document version.",
 		);
 	}
+
 	if (stored !== undefined && stored.version !== MANAGED_AGENTS_DOCUMENT_VERSION) {
 		throw new Error(`${LEGACY_DOCUMENT_KIND} document version ${stored.version} is unsupported; this runtime requires version ${MANAGED_AGENTS_DOCUMENT_VERSION}.`);
 	}
@@ -78,6 +88,7 @@ export async function openManagedAgentRuntime(options: OpenManagedAgentRuntimeOp
 	let sandbox: CodemodeSandbox | undefined;
 	let harness: Awaited<ReturnType<typeof Harness.open>> | undefined;
 	let closed = false;
+
 	try {
 		sandbox = new CodemodeSandbox();
 		const codeMode = createCodemodeExtension({ sandbox, models: false });
@@ -86,11 +97,14 @@ export async function openManagedAgentRuntime(options: OpenManagedAgentRuntimeOp
 		registry.install(codeMode);
 		registry.install(SubagentTasksExtension);
 		const seen = new Set([CodingTools.name, codeMode.name, SubagentTasksExtension.name]);
+
 		for (const extension of options.extensions ?? []) {
 			if (seen.has(extension.name)) {throw new Error(`Additional Durable extension name "${extension.name}" is reserved or duplicated.`);}
+
 			seen.add(extension.name);
 			registry.install(extension);
 		}
+
 		harness = await Harness.open(storage, {
 			models: options.models,
 			registry,
@@ -98,23 +112,30 @@ export async function openManagedAgentRuntime(options: OpenManagedAgentRuntimeOp
 			settings: { ...options.settings, extensions: [CodingTools] },
 			env: options.env,
 		}, BACKGROUND_CONTEXT);
+
 		const rootAgent: AgentChange = {
 			...(options.rootAgent ?? {}),
 			extensions: options.rootAgent?.extensions ?? [CodingTools],
 		};
+
 		const root = await harness.root(BACKGROUND_CONTEXT, { agent: rootAgent });
 		await rejectLegacyDocument(storage, root.id);
 		await root.commit(async (tx) => { await tx.doc(ManagedAgentsDoc, root.id); }, BACKGROUND_CONTEXT);
+
 		const service = new ManagedAgentService({
 			harness, root, cwd: options.cwd, models: options.models, telemetry: options.telemetry,
 		});
+
 		harness.resume();
+
 		return {
 			service, harness, root,
 			extensions: { codingTools: CodingTools, codeMode, additional: options.extensions ?? [] },
 			async close() {
 				if (closed) {return;}
+
 				closed = true;
+
 				try { await harness!.close(BACKGROUND_CONTEXT); }
 				finally { await sandbox!.close(); }
 			},
@@ -125,7 +146,9 @@ export async function openManagedAgentRuntime(options: OpenManagedAgentRuntimeOp
 			if (harness !== undefined) {await harness.close(BACKGROUND_CONTEXT);}
 			else {await storage.close(BACKGROUND_CONTEXT);}
 		} catch { /* preserve the initialization failure */ }
+
 		try { await sandbox?.close(); } catch { /* preserve the initialization failure */ }
+
 		throw error;
 	}
 }

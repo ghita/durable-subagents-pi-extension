@@ -37,9 +37,12 @@ export interface ManagedSessionRuntime {
 
 function selectedModel(context: ExtensionContext) {
 	const model = context.model;
+
 	if (model === undefined) {throw new Error("Pi has no selected model; select a model before spawning managed agents.");}
+
 	return modelReference(model);
 }
+
 function selectedThinking(pi: ExtensionAPI, context: ExtensionContext) {
 	return (pi.getThinkingLevel() ?? context.thinkingLevel ?? "off");
 }
@@ -57,6 +60,7 @@ export async function openManagedSessionRuntime(
 	let observation: { detach(): void } | undefined;
 	let displayTimer: ReturnType<typeof setInterval> | undefined;
 	let herdrFeedSubscription: ReturnType<ManagedAgentActivityFeed["subscribe"]> | undefined;
+
 	try {
 		const sessionFile = requireSessionFile(context.sessionManager.getSessionFile());
 		const databasePath = await resolveDurableDatabasePath(sessionFile);
@@ -75,6 +79,7 @@ export async function openManagedSessionRuntime(
 			...(optInTelemetry === undefined ? {} : { telemetry: optInTelemetry.context }),
 			cwd,
 		});
+
 		const service = new AgentService({
 			harness: durable.harness,
 			root: durable.root,
@@ -86,20 +91,27 @@ export async function openManagedSessionRuntime(
 			telemetry: optInTelemetry?.context,
 			codemodeExtension: durable.extensions.codeMode,
 		});
+
 		await service.initialize();
 		activityFeed = new ManagedAgentActivityFeed(durable.harness, service);
+
 		try { await activityFeed.start(); }
 		catch (error) { console.error("[durable-subagents] Could not initialize the activity feed:", error); }
+
 		hcObserver = await HcActivityObserver.attach(activityFeed);
 
 		let lastDisplayWarning = -Infinity;
+
 		const reportDisplayError = (error: unknown): void => {
 			if (Date.now() - lastDisplayWarning < 30_000) {return;}
+
 			lastDisplayWarning = Date.now();
 			const message = `Managed-agent display failed (agent work continues): ${error instanceof Error ? error.message : String(error)}`;
+
 			try { if (context.hasUI) {context.ui.notify(message, "warning");} else {console.error(message);} }
 			catch { try { console.error(message); } catch { /* detached UI */ } }
 		};
+
 		const herdr = herdrApiFromEnvironment();
 		herdrMonitor = herdr === undefined ? undefined : new HerdrAgentMonitor({
 			api: herdr.api,
@@ -113,10 +125,13 @@ export async function openManagedSessionRuntime(
 		});
 		herdrFeedSubscription = herdrMonitor === undefined ? undefined : activityFeed.subscribe((event) => {
 			const monitor = herdrMonitor;
+
 			if (monitor === undefined) {return;}
+
 			monitor.applyActivity(event);
 			void monitor.refresh().catch(reportDisplayError);
 		});
+
 		if (herdrMonitor !== undefined && herdrFeedSubscription !== undefined) {
 			try { await herdrMonitor.applyActivity(herdrFeedSubscription.snapshot); await herdrMonitor.attachPersistedAgents(); }
 			catch (error) { reportDisplayError(error); }
@@ -125,18 +140,23 @@ export async function openManagedSessionRuntime(
 		let drainTail: Promise<void> = Promise.resolve();
 		let isClosed = false;
 		let refreshInFlight: Promise<void> | undefined;
+
 		const drainReports = (): void => {
 			drainTail = drainTail.then(async () => {
 				if (isClosed) {return;}
+
 				const reports = await service.pendingReports();
+
 				for (const report of reports) {await deliverPiReportWithTelemetry(report, optInTelemetry?.context, {
 					getEntries: () => context.sessionManager.getEntries(),
 					sendMessage: (message, options) => pi.sendMessage(message, options),
 					waitForRecorded: async (reportId) => {
 						while (!isClosed) {
 							if (hasPiReportEntry(context.sessionManager.getEntries(), reportId)) {return true;}
+
 						await new Promise((resolve) => setTimeout(resolve, 50));
 						}
+
 						return false;
 					},
 				}, (reportId) => service.markReportDelivered(reportId));}
@@ -144,14 +164,19 @@ export async function openManagedSessionRuntime(
 				if (!isClosed) {context.ui.notify(`Managed-agent report delivery failed: ${error instanceof Error ? error.message : String(error)}`, "error");}
 			});
 		};
+
 		const refreshDisplay = (): void => {
 			if (isClosed || herdrMonitor === undefined || refreshInFlight !== undefined) {return;}
+
 			refreshInFlight = herdrMonitor.refresh().catch(reportDisplayError).finally(() => { refreshInFlight = undefined; });
 		};
+
 		const attachedObservation = await durable.harness.observeDoc(SubagentsDoc, durable.root.id, {
 			advance: () => drainReports(), end: () => undefined,
 		}, BACKGROUND_CONTEXT);
+
 		if (attachedObservation === undefined) {throw new Error("Unable to observe the managed-agent registry document.");}
+
 		observation = attachedObservation;
 		displayTimer = herdrMonitor === undefined && hcObserver === undefined ? undefined : setInterval(() => {
 			void activityFeed!.refresh(); refreshDisplay();
@@ -163,25 +188,40 @@ export async function openManagedSessionRuntime(
 			sessionFile, databasePath, service, herdrMonitor, activityFeed, hcObserver, telemetry: optInTelemetry?.context, reportDisplayError,
 			async close() {
 				if (isClosed) {return;}
+
 				isClosed = true;
+
 				if (displayTimer !== undefined) {clearInterval(displayTimer);}
+
 				attachedObservation.detach(); herdrFeedSubscription?.unsubscribe();
 				await refreshInFlight;
+
 				try { await hcObserver?.close(); } catch (error) { reportDisplayError(error); }
+
 				try { await activityFeed!.close(); } catch (error) { reportDisplayError(error); }
+
 				try { await herdrMonitor?.close(); } catch (error) { reportDisplayError(error); }
+
 				await drainTail;
+
 				try { await durable!.close(); } finally { await optInTelemetry?.close(); }
 			},
 		};
 	} catch (error) {
 		try { observation?.detach(); } catch { /* cleanup */ }
+
 		try { await activityFeed?.close(); } catch { /* cleanup */ }
+
 		try { await hcObserver?.close(); } catch { /* cleanup */ }
+
 		try { await herdrMonitor?.close(); } catch { /* cleanup */ }
+
 		if (displayTimer !== undefined) {clearInterval(displayTimer);}
+
 		try { await durable?.close(); } catch { /* preserve initialization failure */ }
+
 		try { await optInTelemetry?.close(); } catch { /* preserve initialization failure */ }
+
 		throw error;
 	}
 }

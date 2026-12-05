@@ -14,10 +14,15 @@ import type { PiManagedAgentMetadata, PiManagedAgentsState } from './agent-state
 import { validateAgentName } from "./names.ts";
 
 export interface AgentSummary extends RuntimeAgentSummary { presetId: string | null }
+
 export interface AgentFooterSummary extends RuntimeAgentFooterSummary { presetId: string | null }
+
 export type { ManagedAgentActivitySummary, MessageResult, SpawnResult, StatsRow, UsageTotals };
+
 export { aggregateUsage, orderStatsRows } from "pi-durable-subagents";
+
 export interface HerdrTarget { tabId: string; paneId: string }
+
 export type HerdrDisplayAgent = ManagedAgentActivitySummary;
 
 export interface AgentServiceOptions {
@@ -33,34 +38,51 @@ export interface AgentServiceOptions {
 }
 
 const DURABLE_TOOL_NAMES = ["read", "write", "edit", "bash"] as const;
+
 function toolRegistrations(names: ReadonlyArray<string> | undefined): Array<ToolRegistration> | undefined {
 	if (names === undefined) {return undefined;}
+
 	const byName = new Map((CodingTools.tools ?? []).map((tool) => [tool.name, tool]));
+
 	return names.map((name) => {
 		if (!(DURABLE_TOOL_NAMES as ReadonlyArray<string>).includes(name)) {throw new Error(`Unsupported durable tool "${name}".`);}
+
 		const tool = byName.get(name);
+
 		if (tool === undefined) {throw new Error(`Durable coding tool "${name}" is unavailable.`);}
+
 		return tool;
 	});
 }
+
 function validateModelReference(registry: ModelRegistry, model: ModelRef, source: string): void {
 	const resolved = registry.find(model.provider, model.modelId);
+
 	if (resolved === undefined) {throw new Error(`${source} model "${model.provider}/${model.modelId}" is not present in Pi's model registry.`);}
+
 	if (!registry.hasConfiguredAuth(resolved)) {throw new Error(`${source} model "${model.provider}/${model.modelId}" is unavailable with Pi's configured provider authentication.`);}
 }
+
 function choosePreset(catalog: PresetCatalog, requestedName: string | undefined, requestedPresetId: string | undefined): {
 	preset?: AgentPreset; presetId: string | null; baseName: string;
 } {
 	const explicitPresetId = requestedPresetId === "" ? undefined : requestedPresetId;
+
 	if (explicitPresetId !== undefined && !catalog.entries.has(explicitPresetId)) {throw new Error(`Preset "${explicitPresetId}" was not found.`);}
+
 	const selectedId = explicitPresetId ?? (requestedName !== undefined && catalog.entries.has(requestedName) ? requestedName : undefined);
 	const preset = getPresetOrFallback(catalog, selectedId);
 	const baseName = requestedName ?? selectedId;
+
 	if (baseName === undefined) {throw new Error("Spawn needs a meaningful name, or a preset ID to use as its name.");}
+
 	return { preset, presetId: preset?.id ?? null, baseName: validateAgentName(baseName) };
 }
 
-function ensurePiState(state: PiManagedAgentsState): PiManagedAgentsState { state.agents ??= {}; return state; }
+function ensurePiState(state: PiManagedAgentsState): PiManagedAgentsState { state.agents ??= {};
+
+ return state; }
+
 function blankMetadata(presetId: string | null = null, inheritModel = true, inheritThinking = true): PiManagedAgentMetadata {
 	return { presetId, inheritModel, inheritThinking, herdrTarget: null, herdrOutputVersion: null, herdrDisplayedWorkKey: null, herdrDisplayedProjection: null };
 }
@@ -95,12 +117,15 @@ export class AgentService {
 
 	async #piState(): Promise<PiManagedAgentsState> {
 		const snapshot = await this.harness.snapshot(PiManagedAgentsDoc, this.root.id, BACKGROUND_CONTEXT);
+
 		return { agents: { ...(snapshot?.agents ?? {}) }, herdrPaneCreationPending: snapshot?.herdrPaneCreationPending ?? false };
 	}
 	async #setMetadata(name: string, update: (metadata: PiManagedAgentMetadata) => void): Promise<void> {
 		await this.root.commit(async (tx) => {
 			const runtime = await tx.doc(SubagentsDoc, this.root.id);
+
 			if (!Object.hasOwn(runtime.agents, name)) {throw new Error(`No managed agent named "${name}".`);}
+
 			const state = ensurePiState(await tx.doc(PiManagedAgentsDoc, this.root.id));
 			const metadata = state.agents[name] ?? blankMetadata();
 			update(metadata); state.agents[name] = metadata;
@@ -114,13 +139,17 @@ export class AgentService {
 		validateModelReference(this.#modelRegistry, model, preset?.model === undefined ? "Inherited" : `Preset "${preset.id}"`);
 		let tools = toolRegistrations(preset?.tools);
 		let extensions: Array<Extension> = [CodingTools];
+
 		if (preset?.codemode === true) {
 			const codeMode = this.#codemodeExtension?.tools?.find((tool) => tool.name === "codemode");
+
 			if (codeMode === undefined || this.#codemodeExtension === undefined) {throw new Error(`Preset "${preset.id}" enables Code Mode, but its runtime is unavailable.`);}
+
 			tools ??= [...(CodingTools.tools ?? [])];
 			tools = [...tools, codeMode];
 			extensions = [CodingTools, this.#codemodeExtension];
 		}
+
 		const config: AgentChange = {
 			extensions,
 			model,
@@ -128,26 +157,31 @@ export class AgentService {
 			...(preset === undefined ? {} : { instructions: preset.instructions }),
 			...(tools === undefined ? {} : { tools, modelTools: tools }),
 		};
+
 		const spawned = await this.#runtime.spawn({ name: baseName, message, config });
 		await this.root.commit(async (tx) => {
 			const state = ensurePiState(await tx.doc(PiManagedAgentsDoc, this.root.id));
 			state.agents[spawned.name] = { ...blankMetadata(presetId, preset?.model === undefined, preset?.thinking === undefined) };
 		}, BACKGROUND_CONTEXT);
+
 		return spawned;
 	}
 
 	send(name: string, message: string): Promise<MessageResult> { return this.#runtime.send(name, message); }
 	async list(): Promise<Array<AgentSummary>> {
 		const metadata = await this.#piState();
+
 		return (await this.#runtime.list()).map((agent) => ({ ...agent, presetId: metadata.agents[agent.name]?.presetId ?? null }));
 	}
 	async status(name: string): Promise<AgentSummary> {
 		const agent = await this.#runtime.status(name);
 		const metadata = await this.#piState();
+
 		return { ...agent, presetId: metadata.agents[agent.name]?.presetId ?? null };
 	}
 	async footerSummaries(includeIdle = false): Promise<Array<AgentFooterSummary>> {
 		const metadata = await this.#piState();
+
 		return (await this.#runtime.footerSummaries(includeIdle)).map((agent) => ({ ...agent, presetId: metadata.agents[agent.name]?.presetId ?? null }));
 	}
 	activityAgents(): Promise<Array<ManagedAgentActivitySummary>> { return this.#runtime.activityAgents(); }
@@ -164,19 +198,24 @@ export class AgentService {
 	}
 	async herdrTarget(name: string): Promise<HerdrTarget | undefined> {
 		const metadata = (await this.#piState()).agents[validateAgentName(name)]?.herdrTarget;
+
 		return metadata == null ? undefined : { ...metadata };
 	}
 	async herdrAgents(): Promise<Array<{ name: string; conversationId: ConversationId }>> {
 		const state = await this.#piState(); const agents = await this.#runtime.list();
+
 		return agents.filter(({ name }) => state.agents[name]?.herdrTarget != null).map(({ name, conversationId }) => ({ name, conversationId }));
 	}
 	async setHerdrTarget(name: string, target: HerdrTarget | undefined, completePaneCreation = false): Promise<void> {
 		const agentName = validateAgentName(name);
 		await this.root.commit(async (tx) => {
 			const runtime = await tx.doc(SubagentsDoc, this.root.id);
+
 			if (!Object.hasOwn(runtime.agents, agentName)) {throw new Error(`No managed agent named "${agentName}".`);}
+
 			const state = ensurePiState(await tx.doc(PiManagedAgentsDoc, this.root.id));
 			const metadata = state.agents[agentName] ?? blankMetadata();
+
 			if (target === undefined) {
 				metadata.herdrTarget = null; metadata.herdrOutputVersion = null;
 				metadata.herdrDisplayedWorkKey = null; metadata.herdrDisplayedProjection = null;
@@ -185,8 +224,10 @@ export class AgentService {
 					metadata.herdrTarget = { ...target }; metadata.herdrOutputVersion = null;
 					metadata.herdrDisplayedWorkKey = null; metadata.herdrDisplayedProjection = null;
 				}
+
 				if (completePaneCreation) {state.herdrPaneCreationPending = false;}
 			}
+
 			state.agents[agentName] = metadata;
 		}, BACKGROUND_CONTEXT);
 	}
@@ -194,6 +235,7 @@ export class AgentService {
 	async setHerdrOutputVersion(name: string, version: number): Promise<void> {
 		await this.#setMetadata(name, (metadata) => {
 			metadata.herdrOutputVersion = version;
+
 			if (version === 0) { metadata.herdrDisplayedWorkKey = null; metadata.herdrDisplayedProjection = null; }
 		});
 	}
@@ -206,13 +248,17 @@ export class AgentService {
 		await this.root.configure({ model, thinkingLevel: thinking }, BACKGROUND_CONTEXT);
 		const runtimeState = await this.harness.snapshot(SubagentsDoc, this.root.id, BACKGROUND_CONTEXT);
 		const piState = await this.#piState();
+
 		for (const [name, agent] of Object.entries(runtimeState?.agents ?? {})) {
 			const metadata = piState.agents[name];
+
 			const change = {
 				...((metadata?.inheritModel ?? true) ? { model } : {}),
 				...((metadata?.inheritThinking ?? true) ? { thinkingLevel: thinking } : {}),
 			};
+
 			if (Object.keys(change).length === 0) {continue;}
+
 			const child = await this.harness.conversation(agent.conversationId, BACKGROUND_CONTEXT);
 			await child?.configure(change, BACKGROUND_CONTEXT);
 		}

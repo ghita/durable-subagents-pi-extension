@@ -7,10 +7,13 @@ import type { ActivityEvent } from '../src/activity-feed.ts';
 import type { HerdrTarget } from "../src/agent-service.ts";
 
 function user(id: number, text: string) { return { kind: "pi.user", id, model: [{ role: "user", content: text }] }; }
+
 function assistant(id: number, text: string) { return { kind: "pi.assistant", id, model: [{ role: "assistant", content: [{ type: "text", text }] }] }; }
+
 function view(entries: Array<unknown> = [], before?: number): ConversationView {
 	return { conversation: {}, entries, before, docs: { "pi.agent": { model: { provider: "test", modelId: "model" }, thinkingLevel: "high" } } } as never;
 }
+
 function projectionFingerprint(workKey: string, workStart: number, lines: Array<string>, ready = true): string {
 	return createHash("sha256").update(JSON.stringify([workKey, workStart, ready, lines])).digest("hex");
 }
@@ -31,6 +34,7 @@ function setup(limit = 3) {
 	const stops: Array<ReturnType<typeof vi.fn>> = [];
 	const output = new Map<string, string>();
 	const state = { creationPending: false };
+
 	const service = {
 		herdrPaneCreationPending: vi.fn(async () => state.creationPending),
 		setHerdrPaneCreationPending: vi.fn(async (pending: boolean) => { state.creationPending = pending; }),
@@ -41,35 +45,46 @@ function setup(limit = 3) {
 		herdrDisplayedProjection: vi.fn(async (name: string) => displayedProjections.get(name)),
 		setHerdrOutputVersion: vi.fn(async (name: string, version: number) => {
 			outputVersions.set(name, version);
+
 			if (version === 0) { displayedWorkKeys.delete(name); displayedProjections.delete(name); }
 		}),
 		setHerdrDisplayedWorkKey: vi.fn(async (name: string, workKey?: string) => { displayedWorkKeys.set(name, workKey); }),
 		setHerdrDisplayedProjection: vi.fn(async (name: string, projection?: string) => { displayedProjections.set(name, projection); }),
 		setHerdrTarget: vi.fn(async (name: string, target?: HerdrTarget, completePaneCreation = false) => {
 			if (completePaneCreation) {state.creationPending = false;}
+
 			const previous = targets.get(name);
+
 			if (target === undefined || previous?.paneId !== target.paneId || previous?.tabId !== target.tabId) {
 				outputVersions.set(name, undefined);
 				displayedWorkKeys.delete(name);
 				displayedProjections.delete(name);
 			}
+
 			if (target === undefined) {targets.delete(name);} else {targets.set(name, target);}
 		}),
 	};
+
 	let paneId = 1;
+
 	const api: HerdrApi = {
 		createPane: vi.fn(async () => {
 			const target = { tabId: "w1:t1", paneId: `w1:p${++paneId}` };
 			panes.set(target.paneId, target);
+
 			return target;
 		}),
 		getPane: vi.fn(async (id) => {
 			const pane = panes.get(id);
+
 			if (pane === undefined) {throw new HerdrPaneMissingError("missing");}
+
 			return pane;
 		}),
 		movePane: vi.fn(async (id, tab) => {
-			const target = { paneId: id, tabId: tab }; panes.set(id, target); return target;
+			const target = { paneId: id, tabId: tab }; panes.set(id, target);
+
+ return target;
 		}),
 		closePane: vi.fn(async (id) => { panes.delete(id); output.delete(id); }),
 		paneLayout: vi.fn(async () => []),
@@ -78,8 +93,10 @@ function setup(limit = 3) {
 		appendText: vi.fn(async (id, text) => { output.set(id, (output.get(id) ?? "") + text + "\n"); }),
 		resetText: vi.fn(async (id) => { output.set(id, ""); }),
 	};
+
 	const makeMonitor = () => {
 		feedSeen.clear(); eventSequence = 0; initialSnapshotSent = false;
+
 		const instance = new HerdrAgentMonitor({
 		api, currentPane: { tabId: "w1:t1", paneId: "w1:p1" }, paneLimit: limit,
 		cwd: "C:/project", service: service as never, onError: vi.fn(),
@@ -88,69 +105,101 @@ function setup(limit = 3) {
 			agent: async () => ({ model: { provider: "test", modelId: "model" }, thinkingLevel: "high" }),
 			watch: async () => {
 				const stop = vi.fn(async () => ({ kind: "stopped" })); stops.push(stop);
+
 				return { value: views.get(id), start: () => undefined, stop } as unknown as ConversationWatch;
 			},
 			entries: async (query: { minEntryId: number; maxEntryId: number }, size: number, cursor?: string) => {
 				const all = (history.get(id) ?? []).filter((entry) => entry.id >= query.minEntryId && entry.id <= query.maxEntryId);
 				const offset = Number(cursor ?? 0);
+
 				return { items: all.slice(offset, offset + size), next: offset + size < all.length ? String(offset + size) : undefined };
 			},
 		}) } as never,
 		});
+
 		const rawRefresh = instance.refresh.bind(instance);
-		instance.refresh = async () => { if (!holdActivity) {await syncActivity(instance);} return rawRefresh(); };
+		instance.refresh = async () => { if (!holdActivity) {await syncActivity(instance);}
+
+ return rawRefresh(); };
+
 		return instance;
 	};
+
 	async function syncActivity(targetMonitor: HerdrAgentMonitor): Promise<void> {
 		const summaries = [...records.values()];
+
 		const lineSet = (name: string, start?: number) => {
 			const record = records.get(name);
+
 			if (start === undefined && record?.workKey !== undefined) {return [];}
+
 			const allEntries = history.get(name) ?? views.get(name)?.entries ?? [];
 			const calls = new Map<string, { name: string; arguments: unknown }>();
+
 			for (const entry of allEntries) {
 				if (entry.kind !== "pi.assistant") {continue;}
+
 				const content = entry.model?.[0]?.content;
-				if (Array.isArray(content)) {for (const part of content) if (part.type === "toolCall") calls.set(part.id, part);}
+
+				if (Array.isArray(content)) {for (const part of content) {if (part.type === "toolCall") calls.set(part.id, part);}}
 			}
+
 			const entries = allEntries.filter((entry) => start === undefined || entry.id >= start);
+
 			return entries.flatMap((entry) => {
 				if (entry.kind === "pi.user") {
 					const content = entry.model?.[0]?.content;
 					const text = typeof content === "string" ? content : Array.isArray(content) ? content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("") : "";
+
 					return text.trim() ? [`[user input]\n${text}`] : [];
 				}
+
 				if (entry.kind === "pi.assistant") {
 					const content = entry.model?.[0]?.content;
 					const text = Array.isArray(content) ? content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("") : "";
+
 					return text.trim() ? [`[assistant]\n${text}`] : [];
 				}
+
 				if (entry.kind === "pi.tool-result") {
 					const result = entry.model?.[0];
+
 					if (result?.role !== "toolResult") {return [];}
+
 					const call = calls.get(result.toolCallId);
+
 					return [`[tool] ${call?.name ?? result.toolName} ${JSON.stringify(call?.arguments ?? {})} — ${result.isError ? "failed" : "finished"}`];
 				}
+
 				return [];
 			});
 		};
+
 		if (!initialSnapshotSent) {
 			initialSnapshotSent = true;
+
 			const event: ActivityEvent = { type: "snapshot", sequence: ++eventSequence, agents: summaries.map((record) => ({
 				name: record.name, conversationId: record.conversationId, active: record.active,
 				sequence: eventSequence, lines: lineSet(record.name, record.workStart), workKey: record.workKey,
 				workStart: record.workStart, projectionReady: record.workKey === undefined || record.workStart !== undefined,
 			})) };
+
 			for (const record of summaries) {feedSeen.set(record.name, { ...record, view: views.get(record.name)!, lines: lineSet(record.name, record.workStart) });}
+
 			await targetMonitor.applyActivity(event);
+
 			return;
 		}
+
 		for (const record of summaries) {
 			const viewNow = views.get(record.name)!;
 			const previous = feedSeen.get(record.name);
+
 			if (previous?.conversationId === record.conversationId && previous.active === record.active && previous.workKey === record.workKey && previous.workStart === record.workStart && previous.view === viewNow) {continue;}
+
 			const lines = lineSet(record.name, record.workStart);
 			const sameWork = previous?.conversationId === record.conversationId && previous.active === record.active && previous.workKey === record.workKey && previous.workStart === record.workStart;
+
 			if (sameWork && previous !== undefined && lines.length >= previous.lines.length && previous.lines.every((line, index) => line === lines[index])) {
 				for (const line of lines.slice(previous.lines.length)) {
 					eventSequence++;
@@ -162,20 +211,28 @@ function setup(limit = 3) {
 					active: record.active, lines, workKey: record.workKey, workStart: record.workStart,
 					projectionReady: record.workKey === undefined || record.workStart !== undefined });
 			}
+
 			feedSeen.set(record.name, { ...record, view: viewNow, lines });
 		}
 	}
+
 	const monitor = makeMonitor();
+
 	function add(name: string, active = true, entries: Array<unknown> = [user(1, `${name} request`), assistant(2, `${name} result`)]) {
 		records.set(name, { name, conversationId: name as unknown as ConversationId, active, workStart: 1 as EntryId, workKey: `${name}-1` });
 		views.set(name, view(entries)); history.set(name, entries as never);
 	}
+
 	async function update(name: string, entries: Array<unknown>, before?: number) {
 		views.set(name, view(entries, before));
+
 		if (before === undefined) {history.set(name, entries as never);}
+
 		await monitor.refresh();
 	}
+
 	function shown() { return [...targets.keys()].sort(); }
+
 	return { monitor, makeMonitor, state, api, service, records, targets, outputVersions, displayedWorkKeys, displayedProjections, panes, views, history, output, stops, add, update, shown,
 		holdFeed: () => { holdActivity = true; }, releaseFeed: () => { holdActivity = false; } };
 }
@@ -183,7 +240,9 @@ function setup(limit = 3) {
 describe("bounded Herdr display slots", () => {
 	it("bounds concurrent allocation without excluding overflow agents from observation", async () => {
 		const f = setup();
+
 		for (let i = 0; i < 20; i++) {f.add(`agent-${i}`);}
+
 		await Promise.all([...f.records.values()].map((agent) => f.monitor.trackAgent(agent.name, agent.conversationId)));
 		expect(f.panes.size).toBe(3);
 		expect(f.api.createPane).toHaveBeenCalledTimes(3);
@@ -242,7 +301,10 @@ describe("bounded Herdr display slots", () => {
 	});
 
 	it("shrinks idle first, then newest active assignments; zero closes panes, growing preserves waiting priority", async () => {
-		const f = setup(); for (const name of ["a", "b", "c", "d"]) {f.add(name);}
+		const f = setup();
+
+ for (const name of ["a", "b", "c", "d"]) {f.add(name);}
+
 		await f.monitor.refresh(); f.records.get("a")!.active = false; await f.monitor.refresh();
 		// d replaces a; then shrink drops the newest assignment (d), keeping b.
 		await f.monitor.setPaneLimit(1);
@@ -265,10 +327,12 @@ describe("bounded Herdr display slots", () => {
 
 	it("reconciles all legacy panes before allocation, keeps active first, and ignores unrelated panes", async () => {
 		const f = setup(2);
+
 		for (let i = 0; i < 8; i++) {
 			const name = `a${i}`; f.add(name, i === 6 || i === 7);
 			const pane = { tabId: "w1:t0", paneId: `old-${i}` }; f.targets.set(name, pane); f.panes.set(pane.paneId, pane);
 		}
+
 		const unrelated = { tabId: "w1:t1", paneId: "unrelated" }; f.panes.set(unrelated.paneId, unrelated);
 		await f.monitor.attachPersistedAgents();
 		expect(f.shown()).toEqual(["a6", "a7"]);
@@ -321,7 +385,9 @@ describe("bounded Herdr display slots", () => {
 	it("replays beyond the watch window and includes all steered inputs in current work", async () => {
 		const f = setup(1); f.add("a"); f.add("b"); await f.monitor.refresh();
 		const entries = [user(1, "old completed task"), assistant(2, "old answer"), user(3, "current input")];
+
 		for (let id = 4; id < 650; id++) {entries.push(assistant(id, `line ${id}`));}
+
 		entries.push(user(650, "steer this task"), assistant(651, "latest progress"));
 		f.records.get("b")!.workStart = 3 as EntryId;
 		f.history.set("b", entries as never);
@@ -387,8 +453,10 @@ describe("bounded Herdr display slots", () => {
 
 	it("resets a restored pane when its persisted work period differs from the current snapshot", async () => {
 		const f = setup(1);
+
 		const entries = [user(1, "prior period input"), assistant(2, "prior period output"),
 			user(3, "current period input"), assistant(4, "current period output")];
+
 		f.add("a", true, entries);
 		await f.monitor.refresh();
 		const pane = f.targets.get("a")!;
@@ -597,9 +665,11 @@ describe("bounded Herdr display slots", () => {
 
 	it("reflows restored panes beside the main pane, then below the preceding display", async () => {
 		const f = setup(2); f.add("a"); f.add("b");
+
 		for (const name of ["a", "b"]) {
 			const pane = { tabId: "w1:t9", paneId: `old-${name}` }; f.targets.set(name, pane); f.panes.set(pane.paneId, pane);
 		}
+
 		await f.monitor.refresh();
 		expect(f.api.movePane).toHaveBeenNthCalledWith(1, "old-a", "w1:t1", "w1:p1", "a", "right");
 		expect(f.api.movePane).toHaveBeenNthCalledWith(2, "old-b", "w1:t1", "old-a", "b", "down");
@@ -607,10 +677,14 @@ describe("bounded Herdr display slots", () => {
 	});
 
 	it("equalizes display rows after topology changes but does not keep overriding manual resizing", async () => {
-		const f = setup(3); for (const name of ["a", "b", "c"]) {f.add(name);}
+		const f = setup(3);
+
+ for (const name of ["a", "b", "c"]) {f.add(name);}
+
 		const rows = (heights: Array<number>) => heights.map((height, index) => ({
 			paneId: `w1:p${index + 2}`, rect: { x: 100, y: heights.slice(0, index).reduce((a, b) => a + b, 0), width: 100, height },
 		}));
+
 		vi.mocked(f.api.paneLayout).mockResolvedValueOnce(rows([30, 15, 15])).mockResolvedValue(rows([20, 20, 20]));
 		await f.monitor.refresh();
 		expect(f.api.resizePane).toHaveBeenCalledExactlyOnceWith("w1:p2", "up", expect.closeTo(1 / 6, 5));
@@ -630,7 +704,9 @@ describe("bounded Herdr display slots", () => {
 
 	it("validates limits without mutating state and leaves panes alive on shutdown for resume", async () => {
 		const f = setup(); f.add("a"); await f.monitor.refresh();
+
 		for (const value of [-1, 1.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {expect(() => f.monitor.setPaneLimit(value)).toThrow();}
+
 		expect(f.monitor.paneLimit).toBe(3);
 		await f.monitor.close(); await f.monitor.refresh();
 		expect(f.panes.size).toBe(1); expect(f.api.closePane).not.toHaveBeenCalled();

@@ -31,17 +31,22 @@ try {
 				stdio: ["ignore", "pipe", "pipe"],
 			},
 		);
+
 		let captured = "";
 		child.stdout.setEncoding("utf8").on("data", (part: string) => (captured += part));
 		child.stderr.setEncoding("utf8").on("data", (part: string) => (captured += part));
 		child.once("error", reject);
 		child.once("close", (code) => (code === 0 ? resolveOutput(captured) : reject(new Error(`pi exited ${code}: ${captured}`))));
 	});
+
 	const result = JSON.parse(await readFile(resultPath, "utf8")) as SmokeResult;
+
 	if (result.error !== undefined) {throw new Error(result.error);}
+
 	if (result.provider === undefined || !result.text?.toLowerCase().includes("durable bridge ok")) {
 		throw new Error(`Unexpected bridge result: ${JSON.stringify(result)}\nPi output: ${output}`);
 	}
+
 	console.log(`Pi ModelRegistry bridge succeeded with ${result.provider}/${result.model}: ${result.text}`);
 } finally {
 	await rm(directory, { recursive: true, force: true });

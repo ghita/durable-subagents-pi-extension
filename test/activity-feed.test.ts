@@ -6,6 +6,7 @@ import type { ConversationView, EntryId } from "@earendil-works/pi-durable";
 function user(id: number, text: string) {
 	return { kind: "pi.user", id: id as EntryId, model: [{ role: "user", content: text }] };
 }
+
 function assistant(id: number, text: string) {
 	return { kind: "pi.assistant", id: id as EntryId, model: [{ role: "assistant", content: [{ type: "text", text }] }] };
 }
@@ -15,15 +16,18 @@ describe("managed-agent activity feed", () => {
 		let entries = [user(1, "initial")];
 		const view = { entries, before: undefined } as unknown as ConversationView;
 		let onWatch: ((call: { kind: string; value: ConversationView }) => Promise<void>) | undefined;
+
 		const watch = {
 			value: view,
 			start(callback: (call: { kind: string; value: ConversationView }) => Promise<void>) { onWatch = callback; },
 			stop: vi.fn(async () => undefined),
 		};
+
 		const conversation = {
 			watch: vi.fn(async () => watch),
 			entries: vi.fn(async () => ({ items: entries, next: undefined })),
 		};
+
 		const service = { activityAgents: vi.fn(async () => [{ name: "worker", conversationId: 7, active: true, workKey: "period", workStart: 1 as EntryId }]) } as any;
 		const feed = new ManagedAgentActivityFeed({ conversation: vi.fn(async () => conversation) } as any, service);
 		await feed.start();
@@ -45,17 +49,22 @@ describe("managed-agent activity feed", () => {
 			] }] },
 			{ kind: "pi.tool-result", id: 2, model: [{ role: "toolResult", toolCallId: "call-1", toolName: "fallback", isError: false }] },
 		];
+
 		const view = { entries, before: undefined, docs: {} } as unknown as ConversationView;
 		const watch = { value: view, start: () => undefined, stop: vi.fn(async () => undefined) };
+
 		const conversation = {
 			watch: vi.fn(async () => watch),
 			entries: vi.fn(async () => ({ items: entries, next: undefined })),
 		};
+
 		const service = { activityAgents: vi.fn(async () => [{ name: "worker", conversationId: 7, active: true, workKey: "period", workStart: 1 as EntryId }]) } as any;
 		const feed = new ManagedAgentActivityFeed({ conversation: vi.fn(async () => conversation) } as any, service);
 		await feed.start();
 		const snapshot = feed.subscribe(() => undefined).snapshot;
+
 		if (snapshot.type !== "snapshot") {throw new Error("Expected initial activity snapshot");}
+
 		const lines = snapshot.agents[0]?.lines ?? [];
 		expect(lines).toEqual(['[tool] [31msearch next name {"query":"safe"} — finished']);
 		expect(lines.join("\n")).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
@@ -66,11 +75,13 @@ describe("managed-agent activity feed", () => {
 		const makeConversation = () => {
 			const view = { entries: [], before: undefined, docs: {} } as unknown as ConversationView;
 			const watch = { value: view, start: () => undefined, stop: vi.fn(async () => undefined) };
+
 			return {
 				watch: vi.fn(async () => watch),
 				entries: vi.fn(async () => ({ items: [], next: undefined })),
 			};
 		};
+
 		const conversations = new Map([[7, makeConversation()], [8, makeConversation()]]);
 		const summary: any = { name: "worker", conversationId: 7, active: true };
 		const service = { activityAgents: vi.fn(async () => [summary]) } as any;
@@ -90,22 +101,28 @@ describe("managed-agent activity feed", () => {
 		let entries = [user(1, "previous prompt"), assistant(2, "previous response")];
 		const view = { entries, before: undefined } as unknown as ConversationView;
 		const watch = { value: view, start: () => undefined, stop: vi.fn(async () => undefined) };
+
 		const conversation = {
 			watch: vi.fn(async () => watch),
 			entries: vi.fn(async (query: { minEntryId?: EntryId }) => ({
 				items: entries.filter((entry) => query.minEntryId === undefined || entry.id >= query.minEntryId), next: undefined,
 			})),
 		};
+
 		const summary: any = { name: "worker", conversationId: 7, active: false, workKey: "period-1", workStart: 1 as EntryId };
+
 		const feed = new ManagedAgentActivityFeed(
 			{ conversation: vi.fn(async () => conversation) } as any,
 			{ activityAgents: vi.fn(async () => [summary]) } as any,
 		);
+
 		await feed.start();
 		const delivered: Array<ActivityEvent> = [];
 		let displayedLines: Array<string> = [];
+
 		const subscription = feed.subscribe((event) => {
 			delivered.push(event);
+
 			if (event.type === "state" && event.name === "worker") {displayedLines = event.lines;}
 		});
 
@@ -132,11 +149,13 @@ describe("managed-agent activity feed", () => {
 		let entries = [user(1, "old prompt"), assistant(2, "old response")];
 		const view = { entries, before: undefined } as unknown as ConversationView;
 		let onWatch: ((call: { kind: string; value: ConversationView }) => Promise<void>) | undefined;
+
 		const watch = {
 			value: view,
 			start(callback: (call: { kind: string; value: ConversationView }) => Promise<void>) { onWatch = callback; },
 			stop: vi.fn(async () => undefined),
 		};
+
 		const conversation = {
 			watch: vi.fn(async () => watch),
 			entries: vi.fn(async (query: { minEntryId?: EntryId }) => ({
@@ -144,6 +163,7 @@ describe("managed-agent activity feed", () => {
 				next: undefined,
 			})),
 		};
+
 		const harness = { conversation: vi.fn(async () => conversation) } as any;
 		const summary: any = { name: "worker", conversationId: 7, active: false, workKey: "period-1", workStart: 1 as EntryId };
 		const service = { activityAgents: vi.fn(async () => [summary]) } as any;
@@ -152,12 +172,17 @@ describe("managed-agent activity feed", () => {
 		const events: Array<ActivityEvent> = [];
 		let resolveBoundary!: (event: ActivityEvent) => void;
 		const boundaryState = new Promise<ActivityEvent>((resolve) => { resolveBoundary = resolve; });
+
 		const subscription = feed.subscribe((event) => {
 			events.push(event);
+
 			if (event.type === "state" && event.active && event.lines.some((line) => line.includes("new prompt"))) {resolveBoundary(event);}
 		});
+
 		expect(subscription.snapshot.type).toBe("snapshot");
+
 		if (subscription.snapshot.type !== "snapshot") {throw new Error("Expected initial activity snapshot");}
+
 		expect(subscription.snapshot.agents[0]?.lines.join("\n")).toContain("old prompt");
 
 		// A new work period is visible before Durable has committed its first entry boundary.
@@ -176,14 +201,18 @@ describe("managed-agent activity feed", () => {
 		await feed.refresh();
 		const currentState = await boundaryState;
 		expect(currentState).toMatchObject({ type: "state", active: true, workKey: "period-2", workStart: 3, projectionReady: true });
+
 		if (currentState?.type !== "state") {throw new Error("Expected active state event");}
+
 		expect(currentState.lines.join("\n")).toContain("new prompt");
 		expect(currentState.lines.join("\n")).toContain("new response");
 		expect(currentState.lines.join("\n")).not.toContain("old prompt");
 		expect(currentState.lines.join("\n")).not.toContain("old response");
 
 		const reconnected = feed.subscribe(() => undefined).snapshot;
+
 		if (reconnected.type !== "snapshot") {throw new Error("Expected reconnect snapshot");}
+
 		expect(reconnected.agents[0]).toMatchObject({ lines: currentState.lines, workKey: "period-2", workStart: 3, projectionReady: true });
 		subscription.unsubscribe();
 		await feed.close();

@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext, ExtensionToolContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
@@ -19,6 +19,7 @@ const display = vi.hoisted(() => ({
 	close: vi.fn(async () => undefined),
 	setLimit: vi.fn(async (_limit: number) => undefined),
 }));
+
 vi.mock("../src/herdr-monitor.ts", () => ({
 	herdrApiFromEnvironment: () => ({ api: {}, currentPane: "main" }),
 	HerdrAgentMonitor: class {
@@ -36,6 +37,7 @@ const directories: Array<string> = [];
 let priorHerdrEnv: string | undefined;
 let priorHerdrWorkspaceId: string | undefined;
 let priorAgentDirectory: string | undefined;
+
 beforeEach(() => {
 	priorHerdrEnv = process.env.HERDR_ENV;
 	priorHerdrWorkspaceId = process.env.HERDR_WORKSPACE_ID;
@@ -44,12 +46,16 @@ beforeEach(() => {
 	delete process.env.HERDR_WORKSPACE_ID;
 	delete process.env.PI_CODING_AGENT_DIR;
 });
+
 afterEach(async () => {
 	await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+
 	if (priorHerdrEnv === undefined) {delete process.env.HERDR_ENV;}
 	else {process.env.HERDR_ENV = priorHerdrEnv;}
+
 	if (priorHerdrWorkspaceId === undefined) {delete process.env.HERDR_WORKSPACE_ID;}
 	else {process.env.HERDR_WORKSPACE_ID = priorHerdrWorkspaceId;}
+
 	if (priorAgentDirectory === undefined) {delete process.env.PI_CODING_AGENT_DIR;}
 	else {process.env.PI_CODING_AGENT_DIR = priorAgentDirectory;}
 });
@@ -66,11 +72,13 @@ describe("Pi extension integration", () => {
 			tokensPerSecond: 100_000,
 			models: [{ id: "faux-parent" }, { id: "faux-next" }],
 		});
+
 		faux.setResponses([fauxAssistantMessage("The delegated answer.")]);
 		const providerModels = createModels();
 		providerModels.setProvider(faux.provider);
 		const model = faux.getModel() as Model<any>;
 		const streamSimple = vi.spyOn(providerModels, "streamSimple");
+
 		const modelRegistry = {
 			getRegisteredProviderIds: () => [model.provider],
 			getProvider: (id: string) => providerModels.getProvider(id),
@@ -99,12 +107,15 @@ describe("Pi extension integration", () => {
 		const handlers = new Map<string, Array<(event: any, context: any) => Promise<void> | void>>();
 		const setFooter = vi.fn();
 		const ui = { notify: (message: string) => notifications.push(message), setFooter };
+
 		const sessionManager = {
 			getSessionFile: () => sessionFile,
 			getEntries: () => [...entries],
 			getCwd: () => process.cwd(),
 		};
+
 		let currentThinking = "off";
+
 		const contextState = {
 			ui,
 			mode: "print",
@@ -125,8 +136,10 @@ describe("Pi extension integration", () => {
 			waitForIdle: async () => undefined,
 			getSystemPromptOptions: () => ({}),
 		};
+
 		const context = contextState as unknown as ExtensionContext;
 		const commandContext = context as any;
+
 		const pi = {
 			registerCommand: (name: string, command: any) => commands.set(name, command),
 			registerTool: (tool: any) => tools.set(tool.name, tool),
@@ -134,6 +147,7 @@ describe("Pi extension integration", () => {
 				const registered = handlers.get(event) ?? [];
 				registered.push(handler);
 				handlers.set(event, registered);
+
 				return () => undefined;
 			},
 			sendMessage: (message: any, options: any) => {
@@ -173,6 +187,7 @@ describe("Pi extension integration", () => {
 			undefined,
 			context,
 		)) as AgentToolResult;
+
 		expect(existsSync(databasePath)).toBe(true);
 		expect(display.options.paneLimit).toBe(3);
 		expect(display.activity).toHaveBeenCalledOnce();
@@ -198,13 +213,16 @@ describe("Pi extension integration", () => {
 			undefined,
 			context,
 		)) as AgentToolResult;
+
 		expect(statusResult.content?.[0]).toMatchObject({
 			type: "text",
 			text: expect.stringContaining("Status snapshot only—not the agent's report."),
 		});
 
 		const deadline = Date.now() + 5000;
+
 		while (messages.length === 0 && Date.now() < deadline) {await new Promise((resolve) => setTimeout(resolve, 10));}
+
 		expect(messages).toHaveLength(1);
 		expect(messages[0]?.options).toEqual({ triggerTurn: true, deliverAs: "steer" });
 		expect(messages[0]?.message).toMatchObject({
@@ -237,7 +255,9 @@ describe("Pi extension integration", () => {
 		faux.appendResponses([fauxAssistantMessage("Follow-up on the updated model.")]);
 		await commands.get("agents")!.handler("send analyst Continue using the inherited settings.", commandContext);
 		const followUpDeadline = Date.now() + 5000;
+
 		while (messages.length < 2 && Date.now() < followUpDeadline) {await new Promise((resolve) => setTimeout(resolve, 10));}
+
 		expect(messages).toHaveLength(2);
 		expect(messages[1]?.message).toMatchObject({
 			content: expect.stringContaining("Follow-up on the updated model."),
@@ -253,7 +273,9 @@ describe("Pi extension integration", () => {
 		faux.appendResponses([fauxAssistantMessage("Recovered after reopening the existing sidecar.")]);
 		await commands.get("agents")!.handler("send analyst Continue after resuming.", commandContext);
 		const resumedDeadline = Date.now() + 5000;
+
 		while (messages.length < 3 && Date.now() < resumedDeadline) {await new Promise((resolve) => setTimeout(resolve, 10));}
+
 		expect(messages).toHaveLength(3);
 		expect(messages[2]?.message).toMatchObject({
 			content: expect.stringContaining("Recovered after reopening the existing sidecar."),
@@ -264,6 +286,7 @@ describe("Pi extension integration", () => {
 		const originalNotify = ui.notify;
 		const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
 		ui.notify = () => { throw new Error("UI detached"); };
+
 		try {
 			await expect(handlers.get("session_shutdown")?.[0]?.({ type: "session_shutdown", reason: "quit" }, context)).resolves.toBeUndefined();
 			expect(consoleError).toHaveBeenCalledWith(expect.stringContaining("display close unavailable"));
@@ -271,6 +294,7 @@ describe("Pi extension integration", () => {
 			ui.notify = originalNotify;
 			consoleError.mockRestore();
 		}
+
 		expect(display.close).toHaveBeenCalledTimes(2);
 		const refreshCount = display.refresh.mock.calls.length;
 		await new Promise((resolve) => setTimeout(resolve, 1100));

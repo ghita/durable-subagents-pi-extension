@@ -4,6 +4,7 @@ import type { Server } from 'node:net';
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
 const hcMock = vi.hoisted(() => ({ execFile: vi.fn() }));
+
 vi.mock("node:child_process", () => ({
 	execFile: Object.assign(hcMock.execFile, {
 		[Symbol.for("nodejs.util.promisify.custom")]: (file: string, args: Array<string>, options: unknown) => new Promise((resolve, reject) => {
@@ -11,10 +12,12 @@ vi.mock("node:child_process", () => ({
 		}),
 	}),
 }));
+
 import { HcActivityObserver } from "../src/hc-activity-observer.ts";
 import type { ActivityEvent, AgentActivity } from "../src/activity-feed.ts";
 
 type TerminalRecord = { id: string; name: string; labels: Record<string, string>; alive: boolean; path: string };
+
 const terminals = new Map<string, TerminalRecord>();
 const servers = new Map<string, Server>();
 const output = new Map<string, Array<string>>();
@@ -23,9 +26,12 @@ let nextId = 0;
 function closeServer(path: string): Promise<void> {
 	const server = servers.get(path);
 	servers.delete(path);
+
 	if (server === undefined || !server.listening) {return Promise.resolve();}
+
 	return new Promise((resolve) => server.close(() => resolve()));
 }
+
 function startServer(path: string): Promise<void> {
 	return new Promise((resolve, reject) => {
 		const server = createServer((socket) => {
@@ -34,17 +40,24 @@ function startServer(path: string): Promise<void> {
 			socket.on("data", (chunk: string) => {
 				buffered += chunk;
 				const newline = buffered.indexOf("\n");
+
 				if (newline < 0) {return;}
+
 				const message = JSON.parse(buffered.slice(0, newline)) as { id: string; type: string; text?: string };
+
 				if (message.type === "reset") {output.get(path)!.push("<reset>");}
+
 				if (message.type === "append") {output.get(path)!.push(message.text ?? "");}
+
 				socket.end(`${JSON.stringify({ id: message.id, ok: true })}\n`);
 			});
 		});
+
 		server.once("error", reject);
 		server.listen(path, () => { servers.set(path, server); resolve(); });
 	});
 }
+
 function callbackOf(args: Array<any>): (error: Error | null, stdout?: string, stderr?: string) => void {
 	return args.at(-1) as (error: Error | null, stdout?: string, stderr?: string) => void;
 }
@@ -63,66 +76,91 @@ beforeEach(() => {
 					const labelIndex = args.indexOf("--label");
 					const filter = labelIndex < 0 ? undefined : args[labelIndex + 1];
 					const [key, value] = filter?.split("=") ?? [];
+
 					return done(JSON.stringify([...terminals.values()].flatMap((item) => item.alive && (filter === undefined || item.labels[key] === value) ? [{ id: item.id }] : [])));
 				}
+
 				if (args[0] === "get") {
 					const terminal = [...terminals.values()].find((item) => item.id === args[1] || item.name === args[1]);
+
 					if (!terminal) {throw new Error("terminal not found");}
+
 					return done(JSON.stringify(terminal));
 				}
+
 				if (args[0] === "run") {
 					const name = args[args.indexOf("--name") + 1];
 					const labels: Record<string, string> = {};
+
 					for (let index = 0; index < args.length; index++) {if (args[index] === "--label") {
 						const [key, value] = args[index + 1].split("="); labels[key] = value!;
 					}}
+
 					const path = args.at(-1)!;
 					const terminal: TerminalRecord = { id: `t${++nextId}`, name, labels, alive: true, path };
 					terminals.set(terminal.id, terminal);
 					output.set(path, []);
 					await startServer(path);
+
 					return done();
 				}
+
 				if (args[0] === "label") {
 					const terminal = [...terminals.values()].find((item) => item.id === args[1]);
+
 					if (!terminal) {throw new Error("terminal not found");}
+
 					const [key, value] = args[2].split("=");
+
 					if (value === "") {delete terminal.labels[key];} else {terminal.labels[key] = value!;}
+
 					return done();
 				}
+
 				if (args[0] === "kill") {
 					const terminal = [...terminals.values()].find((item) => item.id === args[1]);
+
 					if (!terminal) {throw new Error("terminal not found");}
+
 					terminal.alive = false;
 					await closeServer(terminal.path);
+
 					return done();
 				}
+
 				if (args[0] === "rm") {return done();}
+
 				throw new Error(`unexpected hc command: ${args.join(" ")}`);
 			} catch (error) { callback(error as Error, "", ""); }
 		})();
 	});
 });
+
 afterEach(async () => {
 	for (const path of [...servers.keys()]) {await closeServer(path);}
+
 	vi.useRealTimers();
 });
 
 function agent(name: string, active: boolean, lines: Array<string> = []): AgentActivity {
 	return { name, conversationId: `conversation-${name}` as unknown as AgentActivity["conversationId"], active, sequence: 0, lines };
 }
+
 function makeFeed(agents: Array<AgentActivity>) {
 	let observer: ((event: ActivityEvent) => void | Promise<void>) | undefined;
+
 	return {
 		feed: {
 			subscribe(callback: typeof observer) {
 				observer = callback;
+
 				return { snapshot: { type: "snapshot", sequence: 0, agents } as ActivityEvent, unsubscribe() { observer = undefined; } };
 			},
 		} as any,
 		async emit(event: ActivityEvent) { await observer?.(event); },
 	};
 }
+
 function recordFor(name: string): TerminalRecord | undefined { return [...terminals.values()].find((item) => item.name.includes(name)); }
 
 const environment = { HC_TERMINAL_ID: "parent-terminal" } as NodeJS.ProcessEnv;
@@ -140,12 +178,14 @@ describe("HC activity observer", () => {
 		expect(observer).toBeDefined();
 		const created = [...terminals.values()];
 		expect(created).toHaveLength(2);
+
 		for (const terminal of created) {
 			expect(terminal.name).toMatch(/^dsa-[a-z0-9_-]+-[a-f0-9]{10}$/);
 			expect(terminal.name.length).toBeLessThanOrEqual(32);
 			expect(terminal.labels["durable-subagents-observer"]).toBeTruthy();
 			expect(output.get(terminal.path)).toContain("<reset>");
 		}
+
 		expect(created.map((item) => item.name).join(" ")).toContain("long-agent-name-o");
 		await observer!.close();
 	});
@@ -155,7 +195,9 @@ describe("HC activity observer", () => {
 		const first = makeFeed(names.map((name) => agent(name, true, [`existing work ${name}`])));
 		const firstObserver = await HcActivityObserver.attach(first.feed, environment);
 		const byAgent = new Map(names.map((name) => [name, recordFor(name)!]));
+
 		for (const name of names) {byAgent.get(name)!.name = `dsa-${createHash("sha256").update(`parent-terminal\0${name}`).digest("hex").slice(0, 20)}`;}
+
 		await firstObserver!.close();
 
 		const reload = makeFeed(names.map((name) => agent(name, false)));
@@ -198,15 +240,19 @@ describe("HC activity observer", () => {
 		const observer = await HcActivityObserver.attach(feed, environment);
 		expect([...terminals.values()].filter((item) => item.alive)).toHaveLength(4);
 		let sequence = 0;
+
 		for (const name of names) {
 			await emit({ type: "state", sequence: ++sequence, name, conversationId: `conversation-${name}` as unknown as AgentActivity["conversationId"], active: false, lines: [`idle ${name}`] });
 			vi.setSystemTime(Date.now() + 1000);
 		}
+
 		const oldest = recordFor("agent-one");
 		expect(oldest?.alive).toBe(false);
 		const retained = names.slice(1).map(recordFor);
 		expect(retained.every((item) => item?.alive)).toBe(true);
+
 		for (const terminal of retained) {expect(terminal?.labels["durable-subagents-idle-since"]).toMatch(/^\d+$/);}
+
 		const idleTimes = retained.map((terminal) => terminal?.labels["durable-subagents-idle-since"]);
 		const beforeReloadCount = [...terminals.values()].filter((item) => item.alive).length;
 		await observer!.close();

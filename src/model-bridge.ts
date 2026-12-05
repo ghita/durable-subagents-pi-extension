@@ -65,8 +65,11 @@ export function createPiModelBridge(registry: ModelRegistry): Models {
 		refresh: (options?: ModelsRefreshOptions): Promise<ModelsRefreshResult> => registry.refresh(options),
 		checkAuth: async (providerId: string): Promise<AuthCheck | undefined> => {
 			const status = registry.getProviderAuthStatus(providerId);
+
 			if (!status.configured) {return undefined;}
+
 			const provider = registry.getProvider(providerId);
+
 			return {
 				type: provider?.auth.oauth === undefined ? "api_key" : "oauth",
 				...(status.source === undefined ? {} : { source: status.source }),
@@ -154,5 +157,6 @@ export function modelReference(model: Model<Api>): { provider: string; modelId: 
 /** Type guard useful when a configuration names a model absent from Pi's catalog. */
 export function resolvePiModel(registry: ModelRegistry, provider: string, modelId: string): Model<Api> | undefined {
 	const model: AnyModel | undefined = registry.find(provider, modelId);
+
 	return model;
 }

@@ -11,6 +11,7 @@ const net = require("node:net");
 const fs = require("node:fs");
 
 const socketPath = process.argv[2];
+
 if (typeof socketPath !== "string" || socketPath.length === 0) {
 	process.stderr.write("durable-subagents: missing Herdr renderer socket path\n");
 	process.exit(1);
@@ -30,6 +31,7 @@ const server = net.createServer((socket) => {
 	socket.on("data", (chunk) => {
 		buffered += chunk;
 		let newline;
+
 		while ((newline = buffered.indexOf("\n")) !== -1) {
 			const line = buffered.slice(0, newline);
 			buffered = buffered.slice(newline + 1);
@@ -40,20 +42,25 @@ const server = net.createServer((socket) => {
 
 function handleMessage(socket, line) {
 	let message;
+
 	try {
 		message = JSON.parse(line);
 	} catch {
 		return socket.end(JSON.stringify({ ok: false, error: "invalid message" }) + "\n");
 	}
+
 	if (typeof message?.id !== "string") {
 		return socket.end(JSON.stringify({ ok: false, error: "missing message id" }) + "\n");
 	}
+
 	if (message.type === "ping") {
 		return socket.end(JSON.stringify({ id: message.id, ok: true }) + "\n");
 	}
+
 	if (message.type !== "reset" && (message.type !== "append" || typeof message.text !== "string")) {
 		return socket.end(JSON.stringify({ id: message.id, ok: false, error: "invalid output message" }) + "\n");
 	}
+
 	const text = message.type === "reset" ? "\u001b[3J\u001b[2J\u001b[H" : message.text;
 	process.stdout.write(text, (error) => {
 		socket.end(JSON.stringify({ id: message.id, ok: error === null || error === undefined, ...(error ? { error: error.message } : {}) }) + "\n");
@@ -77,6 +84,7 @@ server.listen(socketPath, () => {
 
 function cleanup() {
 	if (server.listening) {server.close();}
+
 	if (process.platform !== "win32") {
 		try {
 			fs.unlinkSync(socketPath);
@@ -87,5 +95,7 @@ function cleanup() {
 }
 
 process.on("exit", cleanup);
+
 process.on("SIGINT", () => process.exit());
+
 process.on("SIGTERM", () => process.exit());

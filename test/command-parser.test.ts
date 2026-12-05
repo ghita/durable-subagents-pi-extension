@@ -9,9 +9,11 @@ describe("/agents command parsing", () => {
 
 	it("reports or sets the Herdr pane budget using an explicit command path", () => {
 		expect(parseAgentsCommand("herdr panes")).toEqual({ action: "herdr-panes" });
+
 		for (const limit of [0, 3, 100, Number.MAX_SAFE_INTEGER]) {
 			expect(parseAgentsCommand(` herdr panes ${limit} `)).toEqual({ action: "herdr-panes", limit });
 		}
+
 		expect(() => parseAgentsCommand("panes")).toThrow(/Unknown \/agents action/);
 	});
 
