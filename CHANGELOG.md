@@ -1,9 +1,27 @@
 # Changelog
 
-## Unreleased
+## [0.5.0] - 2026-12-05
 
-- Extract the reusable Node.js managed-agent runtime into the independently versioned `@ghita/pi-durable-subagents` package.
+### Added
+
+- Add a shared managed-agent activity feed to Herdr workspace panes, including live work-period updates and restoration of the displayed activity after a pane or session is reopened.
+- Extract the reusable Node.js managed-agent runtime into the independently versioned `@ghita/pi-durable-subagents` package, with published API documentation.
+
+### Changed
+
 - Move Herdr and Pi preset metadata to a separate client-owned Durable document; runtime state now uses document version 2 without v1 migration.
+- Treat an empty preset ID as omitted, and fail closed when a requested agent preset is missing.
+
+### Fixed
+
+- Keep activity state scoped to the current conversation, reject stale state after agent removal, and synchronize pane restoration with the activity feed.
+- Sanitize projected tool names and keep the Herdr activity observer current during bursts of updates.
+
+### Developer tooling
+
+- Add the `start-factory` workflow for taking an issue through implementation and review, with linked-PR preflight checks during issue intake.
+- Add Oxlint-based checks, including project-specific anti-slop rules, and upgrade vulnerable dependencies.
+- Add CI and publishing workflow support for the extracted runtime package.
 
 ## [0.4.0] - 2026-12-01
 
