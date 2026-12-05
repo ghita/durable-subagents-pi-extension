@@ -15,5 +15,6 @@ export default defineConfig({
   ],
   rules: {
     "anti-slop/no-module-mocking": "error",
+    "anti-slop/no-array-filter-map": "error",
   },
 });

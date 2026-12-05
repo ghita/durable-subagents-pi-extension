@@ -184,8 +184,9 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 			if (/^herdr\s+panes\s/.test(prefix)) {
 				const match = prefix.match(/^(herdr\s+panes\s+)(\d*)$/);
 				if (match === null) {return null;}
-				return ["0", "1", "2", "3", "4", "5"].filter((value) => value.startsWith(match[2]))
-					.map((value) => ({ value: match[1] + value, label: value }));
+				return ["0", "1", "2", "3", "4", "5"].flatMap((value) => value.startsWith(match[2])
+					? [{ value: match[1] + value, label: value }]
+					: []);
 			}
 			const names = await agentNames();
 			const items = getAgentCompletions(prefix, presetIds, names);

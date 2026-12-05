@@ -63,7 +63,7 @@ beforeEach(() => {
 					const labelIndex = args.indexOf("--label");
 					const filter = labelIndex < 0 ? undefined : args[labelIndex + 1];
 					const [key, value] = filter?.split("=") ?? [];
-					return done(JSON.stringify([...terminals.values()].filter((item) => item.alive && (filter === undefined || item.labels[key] === value)).map(({ id }) => ({ id }))));
+					return done(JSON.stringify([...terminals.values()].flatMap((item) => item.alive && (filter === undefined || item.labels[key] === value) ? [{ id: item.id }] : [])));
 				}
 				if (args[0] === "get") {
 					const terminal = [...terminals.values()].find((item) => item.id === args[1] || item.name === args[1]);
