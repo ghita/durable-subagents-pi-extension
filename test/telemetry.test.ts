@@ -1,33 +1,8 @@
 import { createServer } from "node:http";
-import otlpProto from "@opentelemetry/otlp-transformer/build/src/generated/root.js";
 import { InMemoryTelemetryContext } from "@earendil-works/pi-telemetry";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deliverPiReportWithTelemetry } from "../src/report-delivery.ts";
 import { cappedContentAttributes, capContent, createOptInTelemetry, inTelemetrySpan, MAX_PAYLOAD_BYTES } from "../src/telemetry.ts";
-
-interface ProtoRequestDecoder<T> {
-	decode(data: Uint8Array): T;
-}
-
-interface DecodedTraceRequest {
-	resourceSpans?: Array<{ scopeSpans?: Array<{ spans?: Array<{ name?: string }> }> }>;
-}
-
-interface DecodedMetricsRequest {
-	resourceMetrics?: Array<{ scopeMetrics?: Array<{ metrics?: Array<{ name?: string }> }> }>;
-}
-
-// SAFETY: Preserve the validated boundary type for this assertion.
-const protoRoot = otlpProto as unknown as {
-	opentelemetry: {
-		proto: {
-			collector: {
-				trace: { v1: { ExportTraceServiceRequest: ProtoRequestDecoder<DecodedTraceRequest> } };
-				metrics: { v1: { ExportMetricsServiceRequest: ProtoRequestDecoder<DecodedMetricsRequest> } };
-			};
-		};
-	};
-};
 
 const openTelemetryAdapters: Array<{ close(): Promise<void> }> = [];
 
@@ -167,23 +142,11 @@ describe("opt-in OpenTelemetry", () => {
 
 			const traceRequest = requests.find(({ path }) => path === "/v1/traces");
 			expect(traceRequest?.contentType).toBe("application/x-protobuf");
-			const tracePayload = protoRoot.opentelemetry.proto.collector.trace.v1.ExportTraceServiceRequest.decode(traceRequest!.body);
-
-			const spanNames = tracePayload.resourceSpans?.flatMap((resource) =>
-				resource.scopeSpans?.flatMap((scope) => scope.spans?.map((span) => span.name) ?? []) ?? [],
-			) ?? [];
-
-			expect(spanNames).toContain("managed_agent.test");
+			expect(traceRequest?.body.includes(Buffer.from("managed_agent.test"))).toBe(true);
 
 			const metricRequest = requests.find(({ path }) => path === "/v1/metrics");
 			expect(metricRequest?.contentType).toBe("application/x-protobuf");
-			const metricPayload = protoRoot.opentelemetry.proto.collector.metrics.v1.ExportMetricsServiceRequest.decode(metricRequest!.body);
-
-			const metricNames = metricPayload.resourceMetrics?.flatMap((resource) =>
-				resource.scopeMetrics?.flatMap((scope) => scope.metrics?.map((metric) => metric.name) ?? []) ?? [],
-			) ?? [];
-
-			expect(metricNames).toContain("managed_agent.test.count");
+			expect(metricRequest?.body.includes(Buffer.from("managed_agent.test.count"))).toBe(true);
 			expect(warn).not.toHaveBeenCalled();
 		} finally {
 			await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

@@ -6,9 +6,9 @@ import { OTLPMetricExporter as GrpcMetricExporter } from "@opentelemetry/exporte
 import { OTLPMetricExporter as HttpProtobufMetricExporter } from "@opentelemetry/exporter-metrics-otlp-proto";
 import { OTLPTraceExporter as GrpcTraceExporter } from "@opentelemetry/exporter-trace-otlp-grpc";
 import { OTLPTraceExporter as HttpProtobufTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
-import { Resource } from "@opentelemetry/resources";
-import { BasicTracerProvider, BatchSpanProcessor } from '@opentelemetry/sdk-trace-base';
-import type { SpanExporter } from '@opentelemetry/sdk-trace-base';
+import { resourceFromAttributes } from "@opentelemetry/resources";
+import { TracerProvider, BatchSpanProcessor } from '@opentelemetry/sdk-trace';
+import type { SpanExporter } from '@opentelemetry/sdk-trace';
 import { MeterProvider, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import type { PushMetricExporter } from '@opentelemetry/sdk-metrics';
 import type {
@@ -460,14 +460,14 @@ export function createOptInTelemetry(
 			metricExporter = new HttpProtobufMetricExporter(metricOptions);
 		}
 
-		const resource = new Resource(resourceAttributes(environment));
+		const resource = resourceFromAttributes(resourceAttributes(environment));
 
-		const traceProvider = new BasicTracerProvider({
+		const traceProvider = new TracerProvider({
 			resource,
-			spanProcessors: [new BatchSpanProcessor(
-				observeSpanExporter(traceExporter, () => reportWarning("OpenTelemetry trace export failed; managed-agent work continues.")),
-				{ exportTimeoutMillis: traceOptions.timeoutMillis },
-			)],
+			spanProcessors: [new BatchSpanProcessor({
+				exporter: observeSpanExporter(traceExporter, () => reportWarning("OpenTelemetry trace export failed; managed-agent work continues.")),
+				exportTimeoutMillis: traceOptions.timeoutMillis,
+			})],
 		});
 
 		const observedMetricExporter = observeMetricExporter(
