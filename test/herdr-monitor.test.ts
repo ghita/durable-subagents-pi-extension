@@ -14,7 +14,10 @@ function view(docs: Record<string, unknown> = {}, entries: Array<unknown> = []):
 	return { conversation: {} as never, entries, docs } as unknown as ConversationView;
 }
 
-function entry(kind: string, id: number, message: unknown): unknown {
+type TestEntryMessage = Record<string, unknown>;
+type TestEntry = { kind: string; id: number; model: Array<TestEntryMessage> };
+
+function entry(kind: string, id: number, message: TestEntryMessage): TestEntry {
 	return { kind, id, model: [message] };
 }
 

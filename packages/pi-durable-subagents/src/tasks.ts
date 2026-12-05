@@ -2,7 +2,7 @@ import { AssistantEntry, ToolResultEntry, UserEntry, defineExtension, defineTask
 import type { ConversationId, ContextView, EntryId, SettledSubmissionRecord, TaskId } from '@earendil-works/pi-durable';
 import { ManagedAgentsDoc } from "./state.ts";
 import { withTelemetry } from "@earendil-works/chord/context";
-import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, JsonValue, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { cappedContentAttributes, injectTelemetryContext, inTelemetrySpan, safeAddEvent } from "./telemetry.ts";
 
@@ -23,7 +23,7 @@ function assistantText(message: AssistantMessage | undefined): string {
 
 const PRIVATE_ARGUMENT_KEY = /authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|credential|headers?/i;
 
-function redactArguments(value: unknown): unknown {
+function redactArguments(value: JsonValue): JsonValue {
 	if (Array.isArray(value)) {return value.map(redactArguments);}
 
 	if (value !== null && typeof value === "object") {

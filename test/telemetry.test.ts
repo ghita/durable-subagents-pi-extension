@@ -68,8 +68,7 @@ describe("opt-in OpenTelemetry", () => {
 
 	it("does not swallow work failures while preserving fail-open instrumentation", async () => {
 		const warn = vi.fn();
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		const context = { startSpan: async (_options: unknown, callback: (span: any) => unknown) => callback({}) } as never;
+		const context = new InMemoryTelemetryContext();
 		const failure = new Error("managed action failed");
 		const work = vi.fn(() => { throw failure; });
 
