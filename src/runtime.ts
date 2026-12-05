@@ -7,8 +7,8 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
-import { openManagedAgentRuntime } from 'pi-durable-subagents';
-import type { ManagedAgentRuntime } from 'pi-durable-subagents';
+import { openManagedAgentRuntime } from '@ghita/pi-durable-subagents';
+import type { ManagedAgentRuntime } from '@ghita/pi-durable-subagents';
 import { AgentService } from "./agent-service.ts";
 import { ManagedAgentActivityFeed } from "./activity-feed.ts";
 import { HcActivityObserver } from "./hc-activity-observer.ts";

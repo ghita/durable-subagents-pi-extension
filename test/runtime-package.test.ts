@@ -11,7 +11,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ManagedAgentsDoc, openManagedAgentRuntime } from "pi-durable-subagents";
+import { ManagedAgentsDoc, openManagedAgentRuntime } from "@ghita/pi-durable-subagents";
 
 type JsonValue = null | string | number | boolean | Array<JsonValue> | { [key: string]: JsonValue };
 

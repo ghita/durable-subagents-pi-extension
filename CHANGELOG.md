@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Extract the reusable Node.js managed-agent runtime into the independently versioned `pi-durable-subagents` package.
+- Extract the reusable Node.js managed-agent runtime into the independently versioned `@ghita/pi-durable-subagents` package.
 - Move Herdr and Pi preset metadata to a separate client-owned Durable document; runtime state now uses document version 2 without v1 migration.
 
 ## [0.4.0] - 2026-12-01

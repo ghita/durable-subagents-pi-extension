@@ -38,5 +38,5 @@ jobs:
       - name: Verify the independent package tarball and import
         run: npm run check:runtime-package
 
-      - name: Publish pi-durable-subagents with provenance
-        run: npm publish --workspace pi-durable-subagents --provenance
+      - name: Publish @ghita/pi-durable-subagents with provenance
+        run: npm publish --workspace packages/pi-durable-subagents --provenance

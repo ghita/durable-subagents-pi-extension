@@ -31,7 +31,7 @@ jobs:
         run: npm ci
 
       - name: Generate TypeDoc reference
-        run: npm --workspace pi-durable-subagents run docs
+        run: npm --workspace packages/pi-durable-subagents run docs
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5

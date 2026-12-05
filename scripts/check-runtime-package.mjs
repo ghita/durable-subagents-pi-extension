@@ -23,7 +23,7 @@ if (!Value.Check(packageMetadataSchema, packageMetadata)) {throw new Error("Inva
 
 const metadata = packageMetadata;
 
-if (metadata.name !== "pi-durable-subagents") {throw new Error("Unexpected managed-agent runtime package name.");}
+if (metadata.name !== "@ghita/pi-durable-subagents") {throw new Error("Unexpected managed-agent runtime package name.");}
 
 if ([...Object.keys(metadata.dependencies ?? {}), ...Object.keys(metadata.peerDependencies ?? {})]
 	.some((name) => name.includes("pi-coding-agent"))) {
@@ -35,7 +35,7 @@ const extraction = await mkdtemp(join(repository, "node_modules", ".runtime-pack
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 
 try {
-	execFileSync(npm, ["pack", "--workspace", "pi-durable-subagents", "--pack-destination", temporary], {
+	execFileSync(npm, ["pack", "--workspace", "packages/pi-durable-subagents", "--pack-destination", temporary], {
 		cwd: repository, stdio: "inherit", shell: process.platform === "win32",
 	});
 	const archiveName = (await readdir(temporary)).find((name) => name.endsWith(".tgz"));

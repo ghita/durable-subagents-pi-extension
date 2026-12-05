@@ -45,7 +45,7 @@
     ]
   },
   "scripts": {
-    "build:runtime": "npm --workspace pi-durable-subagents run build",
+    "build:runtime": "npm --workspace packages/pi-durable-subagents run build",
     "test": "npm run build:runtime && vitest run",
     "test:watch": "npm run build:runtime && vitest",
     "typecheck": "npm run build:runtime && tsc --noEmit",
@@ -82,7 +82,7 @@
     "@opentelemetry/resources": "^2.12.0",
     "@opentelemetry/sdk-metrics": "^2.12.0",
     "@opentelemetry/sdk-trace": "^2.12.0",
-    "pi-durable-subagents": "1.0.0",
+    "@ghita/pi-durable-subagents": "1.0.0",
     "yaml": "^2.9.1"
   },
   "overrides": {
