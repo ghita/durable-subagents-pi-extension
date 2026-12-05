@@ -204,12 +204,12 @@ export class AgentService {
 	async herdrTarget(name: string): Promise<HerdrTarget | undefined> {
 		const metadata = (await this.#piState()).agents[validateAgentName(name)]?.herdrTarget;
 
-		return metadata == null ? undefined : { ...metadata };
+		return metadata === null || metadata === undefined ? undefined : { ...metadata };
 	}
 	async herdrAgents(): Promise<Array<{ name: string; conversationId: ConversationId }>> {
 		const state = await this.#piState(); const agents = await this.#runtime.list();
 
-		return agents.filter(({ name }) => state.agents[name]?.herdrTarget != null).map(({ name, conversationId }) => ({ name, conversationId }));
+		return agents.filter(({ name }) => state.agents[name]?.herdrTarget !== null && state.agents[name]?.herdrTarget !== undefined).map(({ name, conversationId }) => ({ name, conversationId }));
 	}
 	async setHerdrTarget(name: string, target: HerdrTarget | undefined, completePaneCreation = false): Promise<void> {
 		const agentName = validateAgentName(name);
@@ -259,6 +259,7 @@ export class AgentService {
 
 			const inheritModel = metadata?.inheritModel ?? true;
 			const inheritThinking = metadata?.inheritThinking ?? true;
+
 			const change: AgentChange = inheritModel && inheritThinking
 				? { model, thinkingLevel: thinking }
 				: inheritModel

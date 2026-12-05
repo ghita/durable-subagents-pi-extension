@@ -1,8 +1,9 @@
 import { UserEntry, AssistantEntry, ToolResultEntry } from '@earendil-works/pi-durable';
-import type { ConversationId, ConversationView, EntryId, Cursor, Harness, Conversation, ConversationWatch } from '@earendil-works/pi-durable';
-import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import type { ConversationId, ConversationView, EntryId, Cursor, Conversation, ConversationWatch, WatchEnd } from '@earendil-works/pi-durable';
+import type { ToolCall } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { AgentService } from "./agent-service.ts";
+import type { Context } from "@earendil-works/chord/context";
+
 
 export interface AgentActivity {
 	name: string;
@@ -29,6 +30,21 @@ export type ActivityObserver = (event: ActivityEvent) => void | Promise<void>;
 export interface ActivitySubscription {
 	snapshot: ActivityEvent;
 	unsubscribe(): void;
+}
+
+export type ActivityFeedWatch = Pick<ConversationWatch, "value" | "start"> & { stop(): void | Promise<WatchEnd | undefined>; readonly closed?: ConversationWatch["closed"] };
+
+export type ActivityFeedConversation = {
+	watch(context: Context): Promise<ActivityFeedWatch>;
+	entries: Conversation["entries"];
+};
+
+export interface ActivityFeedHarness {
+	conversation(id: ConversationId, context: Context): Promise<ActivityFeedConversation | undefined>;
+}
+
+export interface ActivityFeedService {
+	activityAgents(): Promise<Array<{ name: string; conversationId: ConversationId; active: boolean; workKey?: string; workStart?: EntryId }>>;
 }
 
 export interface ActivityState extends AgentActivity {
@@ -116,40 +132,48 @@ export class ActivityEventState {
 }
 
 function safeText(value: string): string {
-	return value.replaceAll(/\r\n?/g, "\n").replaceAll(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "");
+	const normalized = value.replaceAll(/\r\n?/g, "\n");
+
+	return Array.from(normalized).filter((character) => {
+		const codePoint = character.codePointAt(0) ?? 0;
+
+		return !(codePoint <= 0x08 || codePoint === 0x0b || codePoint === 0x0c
+			|| (codePoint >= 0x0e && codePoint <= 0x1f)
+			|| (codePoint >= 0x7f && codePoint <= 0x9f));
+	}).join("");
 }
 
 function projectEntries(entries: ConversationView["entries"], calls = new Map<string, ToolCall>()): Array<string> {
 	for (const entry of entries) {
 		if (!AssistantEntry.is(entry)) {continue;}
 
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		const message = entry.model?.[0] as AssistantMessage | undefined;
+		const message = entry.model?.[0];
 
-		for (const part of message?.content ?? []) {if (part.type === "toolCall") {calls.set(part.id, part);}}
+		if (message?.role !== "assistant") {continue;}
+
+		for (const part of message.content) {if (part.type === "toolCall") {calls.set(part.id, part);}}
 	}
 
 	const lines: Array<string> = [];
 
 	for (const entry of entries) {
 		if (UserEntry.is(entry)) {
-			// SAFETY: Preserve the validated boundary type for this assertion.
-			const message = entry.model?.[0] as UserMessage | undefined;
+			const message = entry.model?.[0];
 
 			if (message?.role !== "user") {continue;}
 
-			const text = typeof message.content === "string" ? message.content : message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
+			const text = Array.isArray(message.content)
+				? message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("")
+				: message.content;
 
 			if (text.trim()) {lines.push(`[user input]\n${safeText(text)}`);}
 		} else if (AssistantEntry.is(entry)) {
-			// SAFETY: Preserve the validated boundary type for this assertion.
-			const message = entry.model?.[0] as AssistantMessage | undefined;
+			const message = entry.model?.[0];
 			const text = message?.role === "assistant" ? safeText(message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("")) : "";
 
 			if (text.trim()) {lines.push(`[assistant]\n${text}`);}
 		} else if (ToolResultEntry.is(entry)) {
-			// SAFETY: Preserve the validated boundary type for this assertion.
-			const result = entry.model?.[0] as ToolResultMessage | undefined;
+			const result = entry.model?.[0];
 
 			if (result?.role !== "toolResult") {continue;}
 
@@ -171,21 +195,21 @@ function projectEntries(entries: ConversationView["entries"], calls = new Map<st
 	return lines;
 }
 
-type TrackedAgent = { name: string; id: ConversationId; conversation: Conversation; watch: ConversationWatch; view: ConversationView; active: boolean; hydrated: boolean; awaitingWorkStart: boolean; lastEntry?: EntryId; workKey?: string; workStart?: EntryId; projectionReady: boolean; lines: Array<string>; toolCalls: Map<string, ToolCall> };
+type TrackedAgent = { name: string; id: ConversationId; conversation: ActivityFeedConversation; watch: ActivityFeedWatch; view: ConversationView; active: boolean; hydrated: boolean; awaitingWorkStart: boolean; lastEntry?: EntryId; workKey?: string; workStart?: EntryId; projectionReady: boolean; lines: Array<string>; toolCalls: Map<string, ToolCall> };
 
 type Subscriber = { callback: ActivityObserver; tail: Promise<void>; closed: boolean; queued: number };
 
 /** Ordered, replayable-in-the-small activity stream. Each observer begins with a complete snapshot. */
 export class ManagedAgentActivityFeed {
-	readonly #harness: Harness;
-	readonly #service: AgentService;
+	readonly #harness: ActivityFeedHarness;
+	readonly #service: ActivityFeedService;
 	readonly #agents = new Map<string, TrackedAgent>();
 	readonly #subscribers = new Set<Subscriber>();
 	#sequence = 0;
 	#tail: Promise<void> = Promise.resolve();
 	#closed = false;
 
-	constructor(harness: Harness, service: AgentService) { this.#harness = harness; this.#service = service; }
+	constructor(harness: ActivityFeedHarness, service: ActivityFeedService) { this.#harness = harness; this.#service = service; }
 
 	async start(): Promise<void> { await this.refresh(); }
 
@@ -203,7 +227,7 @@ export class ManagedAgentActivityFeed {
 
 	refresh(): Promise<void> {
 		const next = this.#tail.then(() => this.#refresh());
-		this.#tail = next.catch((error) => { try { console.error("[durable-subagents] activity feed refresh failed:", error); } catch { /* optional diagnostics */ } });
+		this.#tail = next.catch(() => { try { process.stderr.write("[durable-subagents] activity feed refresh failed.\n"); } catch { /* optional diagnostics */ } });
 
 		return this.#tail;
 	}
@@ -217,8 +241,7 @@ export class ManagedAgentActivityFeed {
 	#emit(event: { type: "activity"; name: string; conversationId: ConversationId; line: string }
 		| { type: "state"; name: string; conversationId: ConversationId; active: boolean; lines: Array<string>; workKey?: string; workStart?: EntryId; projectionReady?: boolean }
 		| { type: "removed"; name: string; conversationId: ConversationId }): void {
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		const ordered = { ...event, sequence: ++this.#sequence } as ActivityEvent;
+		const ordered: ActivityEvent = { ...event, sequence: ++this.#sequence };
 
 		for (const subscriber of this.#subscribers) {
 			// Run synchronous observers inline so large, fast event bursts do not fill
@@ -286,8 +309,10 @@ export class ManagedAgentActivityFeed {
 		let cursor: Cursor | undefined;
 
 		do {
-			const entryOptions: { order: "ascending"; minEntryId?: EntryId } = { order: "ascending" };
-			if (start !== undefined) {entryOptions.minEntryId = start;}
+			const entryOptions = start === undefined
+				? { order: "ascending" as const }
+				: { order: "ascending" as const, minEntryId: start };
+
 			const page = await agent.conversation.entries(entryOptions, 256, cursor, BACKGROUND_CONTEXT);
 			entries.push(...page.items);
 			cursor = page.next;
@@ -351,7 +376,12 @@ export class ManagedAgentActivityFeed {
 				const waitingForBoundary = summary.workKey !== undefined && summary.workStart === undefined;
 
 				if (!waitingForBoundary) {
-					const relevant = summary.workStart === undefined ? all : all.filter((entry) => entry.id >= summary.workStart!);
+					let relevant = all;
+
+					if (summary.workStart !== undefined) {
+						const workStart = summary.workStart;
+						relevant = all.filter((entry) => entry.id >= workStart);
+					}
 
 					for (const line of projectEntries(relevant, agent.toolCalls)) {agent.lines.push(line);}
 				}

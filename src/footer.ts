@@ -1,7 +1,10 @@
 import { relative, resolve, sep } from "node:path";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { AgentFooterSummary, AgentService } from "./agent-service.ts";
+import type { AgentFooterSummary } from "./agent-service.ts";
+import { Type } from "typebox";
+import type { Static } from "typebox";
+import { Value } from "typebox/value";
 
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const FOOTER_REFRESH_MS = 1000;
@@ -15,11 +18,34 @@ interface FooterUsage {
 	cost?: { total?: number };
 }
 
-interface FooterSessionEntry {
-	type: string;
-	usage?: FooterUsage;
-	message?: { role?: string; usage?: FooterUsage };
+const FooterUsageSchema = Type.Object({
+	input: Type.Optional(Type.Number()),
+	output: Type.Optional(Type.Number()),
+	cacheRead: Type.Optional(Type.Number()),
+	cacheWrite: Type.Optional(Type.Number()),
+	cost: Type.Optional(Type.Object({ total: Type.Optional(Type.Number()) }, { additionalProperties: true })),
+}, { additionalProperties: true });
+
+const FooterSessionEntrySchema = Type.Object({
+	type: Type.String(),
+	usage: Type.Optional(FooterUsageSchema),
+	message: Type.Optional(Type.Object({
+		role: Type.Optional(Type.String()),
+		usage: Type.Optional(FooterUsageSchema),
+	}, { additionalProperties: true })),
+}, { additionalProperties: true });
+
+interface FooterSessionEntryRecord {
+	type?: unknown;
+	usage?: unknown;
+	message?: unknown;
 }
+
+function parseFooterSessionEntry(value: FooterSessionEntryRecord): FooterSessionEntry | undefined {
+	return Value.Check(FooterSessionEntrySchema, value) ? value : undefined;
+}
+
+type FooterSessionEntry = Static<typeof FooterSessionEntrySchema>;
 
 interface FooterUsageTotals {
 	input: number;
@@ -30,6 +56,25 @@ interface FooterUsageTotals {
 }
 
 type FooterFactory = Exclude<Parameters<ExtensionContext["ui"]["setFooter"]>[0], undefined>;
+
+export interface AgentFooterContext {
+	mode: "tui";
+	ui: { setFooter(value: Parameters<ExtensionContext["ui"]["setFooter"]>[0]): void };
+	cwd: string;
+	model: ExtensionContext["model"];
+	thinkingLevel: ExtensionContext["thinkingLevel"];
+	getContextUsage: ExtensionContext["getContextUsage"];
+	sessionManager: {
+		getCwd(): string;
+		getEntries(): ReadonlyArray<FooterSessionEntryRecord>;
+		getLeafId(): string | null;
+		getSessionName(): string | undefined;
+	};
+}
+
+export interface AgentFooterService {
+	footerSummaries(alwaysOn: boolean): Promise<Array<AgentFooterSummary>>;
+}
 
 type FooterTui = Parameters<FooterFactory>[0];
 
@@ -43,7 +88,7 @@ interface ParentUsageSnapshot {
 	latestCacheHitRate?: number;
 }
 
-const parentUsageCache = new WeakMap<ExtensionContext, ParentUsageSnapshot>();
+const parentUsageCache = new WeakMap<AgentFooterContext, ParentUsageSnapshot>();
 
 function formatTokens(count: number): string {
 	if (count < 1000) {return `${count}`;}
@@ -64,11 +109,34 @@ function formatContextWindow(count: number): string {
 }
 
 function sanitizeLine(text: string): string {
-	return text
-		.replaceAll(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
-		.replaceAll(/[\u0000-\u001f\u007f]/g, " ")
-		.replaceAll(/ +/g, " ")
-		.trim();
+	let withoutEscapeSequences = "";
+
+	for (let index = 0; index < text.length;) {
+		const character = text[index];
+
+		if (character === "\u001b" && text[index + 1] === "[") {
+			index += 2;
+
+			while (index < text.length) {
+				const code = text.codePointAt(index) ?? 0;
+
+				index += 1;
+
+				if (code >= 0x40 && code <= 0x7e) {break;}
+			}
+
+			continue;
+		}
+
+		withoutEscapeSequences += character;
+		index += 1;
+	}
+
+	return Array.from(withoutEscapeSequences, (character) => {
+		const codePoint = character.codePointAt(0) ?? 0;
+
+		return codePoint <= 0x1f || codePoint === 0x7f ? " " : character;
+	}).join("").replaceAll(/ +/g, " ").trim();
 }
 
 function shortenCwd(cwd: string): string {
@@ -94,7 +162,7 @@ function addUsage(totals: FooterUsageTotals, usage: FooterUsage | undefined): vo
 	totals.cost += usage.cost?.total ?? 0;
 }
 
-function getParentUsageSnapshot(context: ExtensionContext): ParentUsageSnapshot {
+function getParentUsageSnapshot(context: AgentFooterContext): ParentUsageSnapshot {
 	const leafId = context.sessionManager.getLeafId();
 	const cached = parentUsageCache.get(context);
 
@@ -103,8 +171,11 @@ function getParentUsageSnapshot(context: ExtensionContext): ParentUsageSnapshot 
 	const totals: FooterUsageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
 	let latestCacheHitRate: number | undefined;
 
-	// SAFETY: Preserve the validated boundary type for this assertion.
-	for (const value of context.sessionManager.getEntries() as ReadonlyArray<FooterSessionEntry>) {
+	for (const entry of context.sessionManager.getEntries()) {
+		const value = parseFooterSessionEntry(entry);
+
+		if (value === undefined) {continue;}
+
 		if (value.type === "usage" || value.type === "branch_summary" || value.type === "compaction") {
 			addUsage(totals, value.usage);
 		} else if (value.type === "message" && value.message?.role === "assistant") {
@@ -127,7 +198,7 @@ function getParentUsageSnapshot(context: ExtensionContext): ParentUsageSnapshot 
 }
 
 function getParentFooterLines(
-	context: ExtensionContext,
+	context: AgentFooterContext,
 	theme: FooterTheme,
 	footerData: FooterData,
 	width: number,
@@ -310,10 +381,10 @@ export class AgentFooterController {
 	#refreshFailureLogged = false;
 
 	constructor(
-		private readonly context: ExtensionContext,
-		private readonly service: AgentService,
+		private readonly context: AgentFooterContext,
+		private readonly service: AgentFooterService,
 		alwaysOn = false,
-		private readonly onError: (error: unknown) => void = () => undefined,
+		private readonly onError: (error: Error) => void = () => undefined,
 	) {
 		this.#alwaysOn = alwaysOn;
 	}
@@ -384,35 +455,37 @@ export class AgentFooterController {
 					this.#tui?.requestRender();
 				}
 			} while (this.#refreshAgain && !this.#disposed);
-		} catch (error) {
+		} catch (error: unknown) {
+			const normalized = error instanceof Error ? error : new Error(String(error));
 			// A transient snapshot failure should not take the footer or the extension down.
-			if (!this.#refreshFailureLogged) {this.onError(error);}
+
+			if (!this.#refreshFailureLogged) {this.onError(normalized);}
 
 			this.#refreshFailureLogged = true;
-		} finally {
-			this.#refreshing = false;
+		}
 
-			if (this.#disposed) {return;}
+		this.#refreshing = false;
 
-			if (this.#refreshAgain) {
-				this.#refreshAgain = false;
+		if (this.#disposed) {return;}
+
+		if (this.#refreshAgain) {
+			this.#refreshAgain = false;
+			void this.#refresh();
+		} else if (this.#agents.some(({ active, queued }) => active || queued)) {
+			this.#timer = setTimeout(() => {
+				this.#timer = undefined;
 				void this.#refresh();
-			} else if (this.#agents.some(({ active, queued }) => active || queued)) {
-				this.#timer = setTimeout(() => {
-					this.#timer = undefined;
-					void this.#refresh();
-				}, FOOTER_REFRESH_MS);
-			} else if (this.#installed && !this.#alwaysOn) {
-				this.#timer = setTimeout(() => {
-					this.#timer = undefined;
+			}, FOOTER_REFRESH_MS);
+		} else if (this.#installed && !this.#alwaysOn) {
+			this.#timer = setTimeout(() => {
+				this.#timer = undefined;
 
-					if (this.#disposed || this.#agents.length > 0) {return;}
+				if (this.#disposed || this.#agents.length > 0) {return;}
 
-					this.context.ui.setFooter(undefined);
-					this.#installed = false;
-					this.#tui = undefined;
-				}, FOOTER_HIDE_DELAY_MS);
-			}
+				this.context.ui.setFooter(undefined);
+				this.#installed = false;
+				this.#tui = undefined;
+			}, FOOTER_HIDE_DELAY_MS);
 		}
 	}
 

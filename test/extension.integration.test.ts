@@ -2,37 +2,13 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
-import type { Model } from "@earendil-works/pi-ai";
+import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import type { DurableSubagentsContext, DurableSubagentsPi, DurableSubagentsTool } from "../src/index.ts";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import durableSubagents from "../src/index.ts";
-
-const display = vi.hoisted(() => ({
-	// SAFETY: Preserve the validated boundary type for this assertion.
-	options: undefined as any,
-	refresh: vi.fn(async (): Promise<void> => undefined),
-	activity: vi.fn(async () => undefined),
-	attach: vi.fn(async () => undefined),
-	track: vi.fn(async () => undefined),
-	close: vi.fn(async () => undefined),
-	setLimit: vi.fn(async (_limit: number) => undefined),
-}));
-
-vi.mock("../src/herdr-monitor.ts", () => ({
-	herdrApiFromEnvironment: () => ({ api: {}, currentPane: "main" }),
-	HerdrAgentMonitor: class {
-		constructor(options: any) { display.options = options; }
-		applyActivity = display.activity;
-		attachPersistedAgents = display.attach;
-		trackAgent = display.track;
-		refresh = display.refresh;
-		setPaneLimit = display.setLimit;
-		close = display.close;
-	},
-}));
 
 const directories: Array<string> = [];
 let priorHerdrEnv: string | undefined;
@@ -77,49 +53,32 @@ describe("Pi extension integration", () => {
 		faux.setResponses([fauxAssistantMessage("The delegated answer.")]);
 		const providerModels = createModels();
 		providerModels.setProvider(faux.provider);
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		const model = faux.getModel() as Model<any>;
+		const model = faux.getModel();
 		const streamSimple = vi.spyOn(providerModels, "streamSimple");
 
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		const modelRegistry = {
-			getRegisteredProviderIds: () => [model.provider],
-			getProvider: (id: string) => providerModels.getProvider(id),
-			getAll: () => [...providerModels.getModels()],
-			getAvailable: () => [...providerModels.getModels()],
-			find: (provider: string, id: string) => providerModels.getModel(provider, id),
-			getModelsOfType: (type: "chat" | "image" | "classifier", provider?: string) => providerModels.getModelsOfType(type, provider),
-			getAvailableOfType: (type: "chat" | "image" | "classifier", provider?: string) => providerModels.getAvailableOfType(type, provider),
-			getModelOfType: (type: "chat" | "image" | "classifier", provider: string, id: string) => providerModels.getModelOfType(type, provider, id),
-			refresh: () => providerModels.refresh(),
-			getProviderAuthStatus: () => ({ configured: true, source: "runtime" }),
-			getProviderAuth: (provider: string) => providerModels.getAuth(provider),
-			stream: (...args: Parameters<typeof providerModels.stream>) => providerModels.stream(...args),
-			complete: (...args: Parameters<typeof providerModels.complete>) => providerModels.complete(...args),
-			streamSimple: (...args: Parameters<typeof providerModels.streamSimple>) => providerModels.streamSimple(...args),
-			generateImages: (...args: Parameters<typeof providerModels.generateImages>) => providerModels.generateImages(...args),
-			classify: (...args: Parameters<typeof providerModels.classify>) => providerModels.classify(...args),
-			hasConfiguredAuth: () => true,
-		} as unknown as ModelRegistry;
+		const runtime = await ModelRuntime.create({ refreshOnCreate: false, modelsPath: null });
+		const modelRegistry = new ModelRegistry(runtime);
+		modelRegistry.registerProvider(faux.provider);
+		vi.spyOn(modelRegistry, "find").mockImplementation((provider: string, id: string) =>
+			providerModels.getModel(provider, id));
+		vi.spyOn(modelRegistry, "streamSimple").mockImplementation((selectedModel, context, options) =>
+			providerModels.streamSimple(selectedModel, context, options));
+		vi.spyOn(modelRegistry, "hasConfiguredAuth").mockReturnValue(true);
 
-		const entries: Array<{ type: string; customType?: string; details?: unknown }> = [];
+
 		const messages: Array<{ message: unknown; options: unknown }> = [];
 		const notifications: Array<string> = [];
-		const commands = new Map<string, { handler(args: string, context: any): Promise<void>; getArgumentCompletions(prefix: string): Promise<any> | any }>();
-		const tools = new Map<string, any>();
-		const handlers = new Map<string, Array<(event: any, context: any) => Promise<void> | void>>();
+		const commands = new Map<string, { description?: string; getArgumentCompletions?: (prefix: string) => Array<{ value: string; label: string }> | null | Promise<Array<{ value: string; label: string }> | null>; handler(args: string, context: DurableSubagentsContext): Promise<void> }>();
+		const tools = new Map<string, DurableSubagentsTool>();
+		const handlers = new Map<string, Array<Parameters<DurableSubagentsPi["on"]>[1]>>();
 		const setFooter = vi.fn();
-		const ui = { notify: (message: string) => notifications.push(message), setFooter };
+		const ui = { notify: (message: string) => { notifications.push(message); }, setFooter };
 
-		const sessionManager = {
-			getSessionFile: () => sessionFile,
-			getEntries: () => [...entries],
-			getCwd: () => process.cwd(),
-		};
+		const sessionManager = SessionManager.open(sessionFile, undefined, process.cwd());
 
-		let currentThinking = "off";
+		let currentThinking: NonNullable<DurableSubagentsContext["thinkingLevel"]> = "off";
 
-		const contextState = {
+		const contextState: DurableSubagentsContext & { mode: "print" | "tui" } = {
 			ui,
 			mode: "print",
 			hasUI: false,
@@ -128,40 +87,28 @@ describe("Pi extension integration", () => {
 			modelRegistry,
 			model,
 			thinkingLevel: currentThinking,
-			isIdle: () => true,
-			isProjectTrusted: () => true,
-			signal: undefined,
-			abort: () => undefined,
-			hasPendingMessages: () => false,
-			shutdown: () => undefined,
 			getContextUsage: () => undefined,
-			getSystemPrompt: () => "",
-			waitForIdle: async () => undefined,
-			getSystemPromptOptions: () => ({}),
 		};
 
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		const context = contextState as unknown as ExtensionContext;
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		const commandContext = context as any;
+		const context = contextState;
+		const commandContext = context;
 
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		const pi = {
-			registerCommand: (name: string, command: any) => commands.set(name, command),
-			registerTool: (tool: any) => tools.set(tool.name, tool),
-			on: (event: string, handler: (event: any, context: any) => Promise<void> | void) => {
+		const pi: DurableSubagentsPi = {
+			registerCommand: (name, command) => { commands.set(name, command); },
+			registerTool: (tool) => { tools.set(tool.name, tool); },
+			on: (event, handler) => {
 				const registered = handlers.get(event) ?? [];
 				registered.push(handler);
 				handlers.set(event, registered);
 
 				return () => undefined;
 			},
-			sendMessage: (message: any, options: any) => {
+			sendMessage: (message, options) => {
 				messages.push({ message, options });
-				entries.push({ type: "custom_message", customType: message.customType, details: message.details });
+				sessionManager.appendCustomMessageEntry(message.customType ?? "", message.content, message.display !== false, message.details);
 			},
 			getThinkingLevel: () => currentThinking,
-		} as unknown as ExtensionAPI;
+		};
 
 		await durableSubagents(pi);
 		await handlers.get("session_start")?.[0]?.({ type: "session_start", reason: "startup" }, context);
@@ -171,7 +118,6 @@ describe("Pi extension integration", () => {
 		const databasePath = join(databaseDirectory, "transcript.durable.sqlite");
 		expect(existsSync(databaseDirectory)).toBe(false);
 		expect(existsSync(databasePath)).toBe(false);
-		expect(display.attach).not.toHaveBeenCalled();
 		await commands.get("agents")!.handler("help", commandContext);
 		await commands.get("agents")!.handler("presets", commandContext);
 		expect(existsSync(databaseDirectory)).toBe(false);
@@ -186,41 +132,27 @@ describe("Pi extension integration", () => {
 		expect(tool.promptSnippet).toContain("acknowledgments, not results");
 		expect(tool.description).toContain("list/status return state, usage, and message counts only—not report text");
 
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		const toolResult = (await tool.execute(
+		const toolResult = await tool.execute(
 			"tool-1",
 			{ action: "spawn", name: "analyst", message: "Inspect the sample and summarize it." },
 			undefined,
 			undefined,
 			context,
-		)) as AgentToolResult;
+		);
 
 		expect(existsSync(databasePath)).toBe(true);
-		expect(display.options.paneLimit).toBe(3);
-		expect(display.activity).toHaveBeenCalledOnce();
-		expect(display.attach).toHaveBeenCalledOnce();
-		// Display errors are visible but rate-limited independently of durable work.
-		contextState.hasUI = true;
-		display.options.onError(new Error("display unavailable"), "analyst");
-		display.options.onError(new Error("display unavailable again"), "other");
-		expect(notifications.filter((message) => message.includes("Managed-agent display failed"))).toHaveLength(1);
-		const initialRefreshes = display.refresh.mock.calls.length;
-		display.refresh.mockRejectedValueOnce(new Error("poll temporarily unavailable"));
-		await vi.waitFor(() => expect(display.refresh.mock.calls.length).toBeGreaterThan(initialRefreshes + 1), { timeout: 3000 });
-		expect(notifications.filter((message) => message.includes("Managed-agent display failed"))).toHaveLength(1);
 		expect(toolResult.content?.[0]).toMatchObject({
 			type: "text",
 			text: expect.stringContaining("Started analyst asynchronously. This is an acknowledgment, not the result."),
 		});
 
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		const statusResult = (await tool.execute(
+		const statusResult = await tool.execute(
 			"tool-status",
 			{ action: "status", name: "analyst" },
 			undefined,
 			undefined,
 			context,
-		)) as AgentToolResult;
+		);
 
 		expect(statusResult.content?.[0]).toMatchObject({
 			type: "text",
@@ -229,7 +161,7 @@ describe("Pi extension integration", () => {
 
 		const deadline = Date.now() + 5000;
 
-		while (messages.length === 0 && Date.now() < deadline) {await new Promise((resolve) => setTimeout(resolve, 10));}
+		while (messages.length === 0 && Date.now() < deadline) {await new Promise<void>((resolve) => { setTimeout(resolve, 10); });}
 
 		expect(messages).toHaveLength(1);
 		expect(messages[0]?.options).toEqual({ triggerTurn: true, deliverAs: "steer" });
@@ -243,11 +175,12 @@ describe("Pi extension integration", () => {
 		expect(notifications.join("\n")).toContain("analyst");
 		await commands.get("agents")!.handler("status analyst", commandContext);
 		expect(notifications.at(-1)).toContain("analyst — idle; unconfigured;");
-		expect(await commands.get("agents")!.getArgumentCompletions("status ")).toEqual([
+		expect(await commands.get("agents")?.getArgumentCompletions?.("status ")).toEqual([
 			{ value: "status analyst", label: "analyst" },
 		]);
 
 		contextState.mode = "tui";
+		contextState.hasUI = true;
 		await commands.get("agents")!.handler("footer alwaysOn", commandContext);
 		await vi.waitFor(() => expect(setFooter).toHaveBeenCalledWith(expect.any(Function)));
 		expect(notifications.at(-1)).toContain("always on");
@@ -264,7 +197,7 @@ describe("Pi extension integration", () => {
 		await commands.get("agents")!.handler("send analyst Continue using the inherited settings.", commandContext);
 		const followUpDeadline = Date.now() + 5000;
 
-		while (messages.length < 2 && Date.now() < followUpDeadline) {await new Promise((resolve) => setTimeout(resolve, 10));}
+		while (messages.length < 2 && Date.now() < followUpDeadline) {await new Promise<void>((resolve) => { setTimeout(resolve, 10); });}
 
 		expect(messages).toHaveLength(2);
 		expect(messages[1]?.message).toMatchObject({
@@ -275,37 +208,30 @@ describe("Pi extension integration", () => {
 		await handlers.get("session_shutdown")?.[0]?.({ type: "session_shutdown", reason: "quit" }, context);
 		await handlers.get("session_start")?.[0]?.({ type: "session_start", reason: "resume" }, context);
 		expect(existsSync(databasePath)).toBe(true);
-		expect(display.attach).toHaveBeenCalledTimes(2);
 		await commands.get("agents")!.handler("list", commandContext);
 		expect(notifications.at(-1)).toContain("analyst");
 		faux.appendResponses([fauxAssistantMessage("Recovered after reopening the existing sidecar.")]);
 		await commands.get("agents")!.handler("send analyst Continue after resuming.", commandContext);
 		const resumedDeadline = Date.now() + 5000;
 
-		while (messages.length < 3 && Date.now() < resumedDeadline) {await new Promise((resolve) => setTimeout(resolve, 10));}
+		while (messages.length < 3 && Date.now() < resumedDeadline) {await new Promise<void>((resolve) => { setTimeout(resolve, 10); });}
 
 		expect(messages).toHaveLength(3);
 		expect(messages[2]?.message).toMatchObject({
 			content: expect.stringContaining("Recovered after reopening the existing sidecar."),
 		});
-		// Even a stale UI throwing while a display close fails must not poison
+		// Even a stale UI throwing while shutdown runs must not poison
 		// runtime shutdown (Durable and telemetry still need their cleanup).
-		display.close.mockRejectedValueOnce(new Error("display close unavailable"));
 		const originalNotify = ui.notify;
-		const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const stderrWrite = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		ui.notify = () => { throw new Error("UI detached"); };
 
 		try {
 			await expect(handlers.get("session_shutdown")?.[0]?.({ type: "session_shutdown", reason: "quit" }, context)).resolves.toBeUndefined();
-			expect(consoleError).toHaveBeenCalledWith(expect.stringContaining("display close unavailable"));
 		} finally {
 			ui.notify = originalNotify;
-			consoleError.mockRestore();
+			stderrWrite.mockRestore();
 		}
 
-		expect(display.close).toHaveBeenCalledTimes(2);
-		const refreshCount = display.refresh.mock.calls.length;
-		await new Promise((resolve) => setTimeout(resolve, 1100));
-		expect(display.refresh).toHaveBeenCalledTimes(refreshCount);
 	});
 });

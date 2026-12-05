@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -23,6 +23,17 @@ import { SubagentTasksExtension } from "../src/tasks.ts";
 const directories: Array<string> = [];
 const openHarnesses: Array<Harness> = [];
 const codemodeSandboxes: Array<CodemodeSandbox> = [];
+
+function usage(input: number, cost: number) {
+	return {
+		input,
+		output: 2,
+		cacheRead: 3,
+		cacheWrite: 4,
+		totalTokens: input + 9,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: cost },
+	};
+}
 
 afterEach(async () => {
 	await Promise.all(openHarnesses.splice(0).map((harness) => harness.close(BACKGROUND_CONTEXT)));
@@ -58,6 +69,7 @@ async function setup(
 	const cwd = process.cwd();
 
 	const storage = await openNodeSqliteStorage(join(directory, "session.sqlite"));
+
 	const harness = telemetry === undefined
 		? await Harness.open(storage, {
 			models,
@@ -85,13 +97,18 @@ async function setup(
 		await tx.doc(SubagentsDoc, root.id);
 	}, BACKGROUND_CONTEXT);
 
-	// SAFETY: Preserve the validated boundary type for this assertion.
-	const modelRegistry = {
-		find: vi.fn((provider: string, modelId: string) =>
-			provider === model.provider ? faux.getModel(modelId) : undefined,
-		),
-		hasConfiguredAuth: vi.fn(() => true),
-	} as unknown as ModelRegistry;
+	const runtime = await ModelRuntime.create({ refreshOnCreate: false, modelsPath: null });
+
+	const modelRegistry = new ModelRegistry(runtime);
+	modelRegistry.registerProvider(faux.provider);
+
+
+
+	const find = vi.spyOn(modelRegistry, "find").mockImplementation((provider: string, modelId: string) =>
+		provider === model.provider ? faux.getModel(modelId) : undefined,
+	);
+
+	const hasConfiguredAuth = vi.spyOn(modelRegistry, "hasConfiguredAuth").mockReturnValue(true);
 
 	const service = new AgentService({
 		harness,
@@ -107,7 +124,7 @@ async function setup(
 
 	harness.resume();
 
-	return { service, harness, root, modelRegistry, model, directory, faux, models, durableRegistry, cwd, parentModel, presets };
+	return { service, harness, root, modelRegistry, find, hasConfiguredAuth, model, directory, faux, models, durableRegistry, cwd, parentModel, presets };
 }
 
 describe("AgentService durable lifecycle", () => {
@@ -117,7 +134,7 @@ describe("AgentService durable lifecycle", () => {
 		await root.commit(async (tx) => {
 			const state = await tx.doc(SubagentsDoc, root.id);
 			// SAFETY: Preserve the validated boundary type for this assertion.
-			delete state["herdrPaneCreationPending" as string];
+			delete state.herdrPaneCreationPending;
 		}, BACKGROUND_CONTEXT);
 		expect(await service.herdrPaneCreationPending()).toBe(false);
 		await root.commit(async (tx) => {
@@ -478,7 +495,7 @@ describe("AgentService durable lifecycle", () => {
 
 			if (toolCallVisible) {break;}
 
-			await new Promise((resolve) => setTimeout(resolve, 10));
+			await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
 		}
 
 		expect(toolCallVisible).toBe(true);
@@ -578,7 +595,7 @@ describe("AgentService durable lifecycle", () => {
 
 			if (faux.state.callCount >= 3 && summary?.turns === 2 && summary.toolUses === 1) {break;}
 
-			await new Promise((resolve) => setTimeout(resolve, 10));
+			await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
 		}
 
 		expect(summary).toMatchObject({
@@ -619,10 +636,15 @@ describe("AgentService durable lifecycle", () => {
 		await harness.waitForTask(spawned.reporterTaskId, BACKGROUND_CONTEXT);
 		await root.commit(async (tx) => {
 			const state = await tx.doc(SubagentsDoc, root.id);
-			// SAFETY: Preserve the validated boundary type for this assertion.
-			const record = state.agents["legacy-agent"] as unknown as { incomingCount?: number; outgoingCount?: number };
-			delete record.incomingCount;
-			delete record.outgoingCount;
+			const record = state.agents["legacy-agent"];
+
+			if (record === undefined) {
+				throw new Error("Legacy managed-agent state missing.");
+			}
+
+			record.incomingCount = 0;
+			record.outgoingCount = 0;
+
 		}, BACKGROUND_CONTEXT);
 
 		expect(await service.status("legacy-agent")).toMatchObject({ incomingCount: 0, outgoingCount: 0 });
@@ -787,15 +809,6 @@ describe("AgentService durable lifecycle", () => {
 			harness.waitForTask(second.reporterTaskId, BACKGROUND_CONTEXT),
 		]);
 
-		const usage = (input: number, cost: number) => ({
-			input,
-			output: 2,
-			cacheRead: 3,
-			cacheWrite: 4,
-			totalTokens: input + 9,
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: cost },
-		});
-
 		for (const [conversationId, input, cost] of [
 			[first.conversationId, 10, 0.1],
 			[second.conversationId, 20, 0.4],
@@ -834,11 +847,6 @@ describe("AgentService durable lifecycle", () => {
 	});
 
 	it("tracks model and thinking inheritance while preserving explicit preset allowlists", async () => {
-		const catalog: PresetCatalog = {
-			valid: new Map(),
-			entries: new Map(),
-		};
-
 		const preset: AgentPreset = {
 			id: "pinned",
 			description: "A pinned agent configuration.",
@@ -846,12 +854,15 @@ describe("AgentService durable lifecycle", () => {
 			model: { provider: "faux", modelId: "faux-pinned" },
 				thinking: "low",
 				tools: ["read"],
-			};
+		};
 
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		(catalog.entries as Map<string, { preset: AgentPreset }>).set("pinned", { preset });
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		(catalog.valid as Map<string, AgentPreset>).set("pinned", preset);
+
+
+		const catalog: PresetCatalog = {
+			entries: new Map([[preset.id, { preset }]]),
+			valid: new Map([[preset.id, preset]]),
+		};
+
 		const { service, harness, model } = await setup(["inherited", "pinned", "generic"], 100_000, catalog);
 
 		const inherited = await service.spawn("default", undefined, "Use the current parent settings.");
@@ -903,7 +914,7 @@ describe("AgentService durable lifecycle", () => {
 		const deadline = Date.now() + 3000;
 
 		while (!(await service.status("resumable")).active && Date.now() < deadline) {
-			await new Promise((resolve) => setTimeout(resolve, 10));
+			await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
 		}
 
 		expect((await service.status("resumable")).active).toBe(true);

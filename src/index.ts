@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
-import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from '@earendil-works/pi-coding-agent';
+import type { AgentToolUpdateCallback, CustomMessageEntry, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { AgentFooterController } from "./footer.ts";
 import { getAgentCompletions } from "./autocomplete.ts";
@@ -11,6 +11,52 @@ import { installPackagedPresets, loadPackagedPresets, loadPresetCatalog } from "
 import { openManagedSessionRuntime, requireSessionFile } from './runtime.ts';
 import type { ManagedSessionRuntime } from './runtime.ts';
 import { durableDatabaseExists } from "./storage-path.ts";
+
+export interface DurableSubagentsContext {
+	mode: ExtensionContext["mode"];
+	hasUI: boolean;
+	ui: Pick<ExtensionContext["ui"], "notify" | "setFooter">;
+	cwd: string;
+	sessionManager: Pick<ExtensionContext["sessionManager"], "getSessionFile" | "getEntries" | "getCwd" | "getLeafId" | "getSessionName">;
+	modelRegistry?: ExtensionContext["modelRegistry"];
+	model: ExtensionContext["model"];
+	thinkingLevel?: ExtensionContext["thinkingLevel"];
+	getContextUsage: ExtensionContext["getContextUsage"];
+}
+
+export interface DurableSubagentsToolResult {
+	content?: Array<{ type: "text"; text: string }>;
+	details?: unknown;
+	isError?: boolean;
+}
+
+export interface DurableSubagentsTool {
+	name: string;
+	label?: string;
+	promptSnippet?: string;
+	description: string;
+	parameters: unknown;
+	annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
+	execute(toolCallId: string, args: { action: string; name?: string; presetId?: string; message?: string }, signal: AbortSignal | undefined, onUpdate: AgentToolUpdateCallback | undefined, context: DurableSubagentsContext): Promise<DurableSubagentsToolResult>;
+}
+
+export interface DurableSubagentsPi {
+	registerCommand(name: string, options: {
+		description?: string;
+		getArgumentCompletions?: (argumentPrefix: string) => Array<{ value: string; label: string }> | null | Promise<Array<{ value: string; label: string }> | null>;
+		handler(args: string, context: DurableSubagentsContext): Promise<void>;
+	}): void;
+	registerTool(tool: DurableSubagentsTool): void;
+	on(event: string, handler: (event: {
+		type: string;
+		reason?: string;
+		model?: ExtensionContext["model"];
+		level?: NonNullable<ExtensionContext["thinkingLevel"]>;
+	}, context: DurableSubagentsContext) => Promise<void> | void): (() => void) | void;
+	sendMessage<T = unknown>(message: Pick<CustomMessageEntry<T>, "customType" | "content" | "display" | "details">, options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" }): void;
+	getThinkingLevel(): NonNullable<ExtensionContext["thinkingLevel"]>;
+}
+
 
 const SubagentParameters = Type.Object({
 	action: Type.Union([
@@ -27,8 +73,26 @@ const SubagentParameters = Type.Object({
 	message: Type.Optional(Type.String({ description: "Task for spawn or a new task/instruction for send. send creates new work; it is not a result lookup." })),
 });
 
-let activeRuntime: ManagedSessionRuntime | undefined;
-let activeFooter: { runtime: ManagedSessionRuntime; controller: AgentFooterController } | undefined;
+export interface DurableManagedSessionRuntime {
+	sessionFile: string;
+	service: Pick<ManagedSessionRuntime["service"], "list"> & Partial<Pick<ManagedSessionRuntime["service"], "footerSummaries" | "status" | "stats" | "stopAll" | "stop" | "send" | "spawn" | "updateInherited">>;
+	herdrMonitor?: ManagedSessionRuntime["herdrMonitor"];
+	reportDisplayError(error: Error): void;
+	close(): Promise<void>;
+}
+
+export interface DurableSubagentsDependencies {
+	openManagedSessionRuntime: (pi: DurableSubagentsPi, context: DurableSubagentsContext, paneLimit?: number) => Promise<DurableManagedSessionRuntime>;
+	durableDatabaseExists: typeof durableDatabaseExists;
+}
+
+const defaultDependencies: DurableSubagentsDependencies = {
+	openManagedSessionRuntime,
+	durableDatabaseExists,
+};
+
+let activeRuntime: DurableManagedSessionRuntime | undefined;
+let activeFooter: { runtime: DurableManagedSessionRuntime; controller: AgentFooterController } | undefined;
 let footerAlwaysOn = false;
 
 // Runtime-only, deliberately outside individual managed-session runtimes.
@@ -37,12 +101,22 @@ let runtimeEpoch = 0;
 let runtimeTail: Promise<unknown> = Promise.resolve();
 let propagation = Promise.resolve();
 
+async function agentNames(): Promise<Array<string>> {
+	if (activeRuntime === undefined) {return [];}
+
+	try {
+		return (await activeRuntime.service.list()).map((agent) => agent.name);
+	} catch {
+		return [];
+	}
+}
+
 function stopFooter(): void {
 	activeFooter?.controller.dispose();
 	activeFooter = undefined;
 }
 
-function ensureFooter(context: ExtensionContext, runtime: ManagedSessionRuntime): void {
+function ensureFooter(context: DurableSubagentsContext, runtime: DurableManagedSessionRuntime): void {
 	if (context.mode !== "tui") {
 		if (activeFooter?.runtime === runtime) {stopFooter();}
 
@@ -56,7 +130,30 @@ function ensureFooter(context: ExtensionContext, runtime: ManagedSessionRuntime)
 	}
 
 	stopFooter();
-	const controller = new AgentFooterController(context, runtime.service, footerAlwaysOn, () => undefined);
+
+	const footerContext = {
+		mode: "tui" as const,
+		ui: { setFooter: (value: Parameters<ExtensionContext["ui"]["setFooter"]>[0]) => context.ui.setFooter(value) },
+		cwd: context.cwd,
+		model: context.model,
+		thinkingLevel: context.thinkingLevel,
+		getContextUsage: () => context.getContextUsage(),
+		sessionManager: {
+			getCwd: () => context.sessionManager.getCwd(),
+			getEntries: () => context.sessionManager.getEntries(),
+			getLeafId: () => context.sessionManager.getLeafId(),
+			getSessionName: () => context.sessionManager.getSessionName(),
+		},
+	};
+
+	const controller = new AgentFooterController(footerContext, {
+	footerSummaries: async (alwaysOn) => {
+		if (runtime.service.footerSummaries === undefined) {return [];}
+
+		try {return await runtime.service.footerSummaries(alwaysOn);} catch {return [];}
+	},
+}, footerAlwaysOn, () => undefined);
+
 	activeFooter = { runtime, controller };
 	controller.wake();
 }
@@ -68,7 +165,11 @@ function serializeRuntime<T>(action: () => Promise<T>): Promise<T> {
 	return next;
 }
 
-async function getRuntime(pi: ExtensionAPI, context: ExtensionContext): Promise<ManagedSessionRuntime> {
+async function getRuntime(
+	pi: DurableSubagentsPi,
+	context: DurableSubagentsContext,
+	dependencies: DurableSubagentsDependencies,
+): Promise<DurableManagedSessionRuntime> {
 	const sessionFile = requireSessionFile(context.sessionManager.getSessionFile());
 	const epoch = runtimeEpoch;
 
@@ -83,7 +184,7 @@ async function getRuntime(pi: ExtensionAPI, context: ExtensionContext): Promise<
 
 			if (epoch !== runtimeEpoch) {throw new Error("Managed-agent session changed while opening its runtime.");}
 
-			const runtime = await openManagedSessionRuntime(pi, context, paneLimit);
+			const runtime = await dependencies.openManagedSessionRuntime(pi, context, paneLimit);
 
 			if (epoch !== runtimeEpoch) {
 				await runtime.close();
@@ -99,7 +200,7 @@ async function getRuntime(pi: ExtensionAPI, context: ExtensionContext): Promise<
 		// have reset it while a runtime was already present.
 		if (runtime.herdrMonitor !== undefined && runtime.herdrMonitor.paneLimit !== paneLimit) {
 			try { await runtime.herdrMonitor.setPaneLimit(paneLimit); }
-			catch (error) { runtime.reportDisplayError(error); }
+			catch (error) { runtime.reportDisplayError(error instanceof Error ? error : new Error(String(error))); }
 		}
 
 		if (epoch !== runtimeEpoch) {throw new Error("Managed-agent session changed while opening its runtime.");}
@@ -110,7 +211,7 @@ async function getRuntime(pi: ExtensionAPI, context: ExtensionContext): Promise<
 	});
 }
 
-async function notifyCommand(context: ExtensionContext, action: () => Promise<string>): Promise<void> {
+async function notifyCommand(context: DurableSubagentsContext, action: () => Promise<string>): Promise<void> {
 	try {
 		context.ui.notify(await action(), "info");
 	} catch (error) {
@@ -123,43 +224,52 @@ async function notifyCommand(context: ExtensionContext, action: () => Promise<st
 const STATUS_SNAPSHOT_GUIDANCE =
 	"Status snapshot only—not the agent's report. Idle means no work is active; a completed report may still be queued until the next model call. Messages in/out counts accepted instructions/reports recorded in Pi. Reports arrive separately as steering messages; do not poll status/list or send the task again to retrieve one.";
 
-async function observeAgent(runtime: ManagedSessionRuntime, name: string, conversationId: ConversationId): Promise<void> {
+async function observeAgent(runtime: DurableManagedSessionRuntime, name: string, conversationId: ConversationId): Promise<void> {
 	try {
 		await runtime.herdrMonitor?.trackAgent(name, conversationId);
 	} catch (error) {
-		runtime.reportDisplayError(error);
+		runtime.reportDisplayError(error instanceof Error ? error : new Error(String(error)));
 	}
 }
 
 async function runToolAction(
-	runtime: ManagedSessionRuntime,
+	runtime: DurableManagedSessionRuntime,
 	args: { action: string; name?: string; presetId?: string; message?: string },
 ): Promise<{ text: string; details?: unknown }> {
+
 	const { service } = runtime;
 
 	if (args.action === "list") {return { text: `${formatAgentList(await service.list())}\n\n${STATUS_SNAPSHOT_GUIDANCE}` };}
 
 	if (args.action === "status") {
+		if (service.status === undefined) {throw new Error("Managed-agent status is unavailable.");}
+
 		const snapshot = args.name === undefined
 			? formatAgentList(await service.list())
-			: formatAgentSummary(await service.status(args.name));
+			: formatAgentSummary(await service.status?.(args.name));
 
 		return { text: `${snapshot}\n\n${STATUS_SNAPSHOT_GUIDANCE}` };
 	}
 
 	if (args.action === "stats") {
+		if (service.stats === undefined) {throw new Error("Managed-agent stats are unavailable.");}
+
 		const stats = await service.stats();
 
 		return { text: formatStats(stats.total, stats.rows) };
 	}
 
 	if (args.action === "stop-all") {
+		if (service.stopAll === undefined) {throw new Error("Managed-agent stop-all is unavailable.");}
+
 		const stopped = await service.stopAll();
 
 		return { text: stopped.length === 0 ? "No active managed agents." : `Stopped: ${stopped.join(", ")}.` };
 	}
 
 	if (args.action === "stop") {
+		if (service.stop === undefined) {throw new Error("Managed-agent stop is unavailable.");}
+
 		if (args.name === undefined) {throw new Error("stop needs a managed agent name.");}
 
 		await service.stop(args.name);
@@ -168,6 +278,8 @@ async function runToolAction(
 	}
 
 	if (args.action === "spawn") {
+		if (service.spawn === undefined) {throw new Error("Managed-agent spawn is unavailable.");}
+
 		if (args.message === undefined || args.message.trim() === "") {throw new Error("spawn needs a task message.");}
 
 		const result = await service.spawn(args.name, args.presetId, args.message);
@@ -180,6 +292,8 @@ async function runToolAction(
 	}
 
 	if (args.action === "send") {
+		if (service.send === undefined) {throw new Error("Managed-agent send is unavailable.");}
+
 		if (args.name === undefined || args.message === undefined || args.message.trim() === "") {
 			throw new Error("send needs an agent name and a non-empty message.");
 		}
@@ -196,23 +310,16 @@ async function runToolAction(
 	throw new Error(`Unknown subagent action "${args.action}".`);
 }
 
-export default async function durableSubagents(pi: ExtensionAPI): Promise<void> {
+export default async function durableSubagents(
+	pi: DurableSubagentsPi,
+	dependencies: DurableSubagentsDependencies = defaultDependencies,
+): Promise<void> {
 	// Loading at extension initialization makes the preset view stable until Pi reloads this extension.
 	const agentDir = getAgentDir();
 	const presetCatalog = await loadPresetCatalog(agentDir);
 	const packagedPresets = await loadPackagedPresets();
 	const presetIds = [...presetCatalog.valid.keys()].sort((a, b) => a.localeCompare(b));
 	const presetGuidance = describePresetsForAgent(presetCatalog);
-
-	async function agentNames(): Promise<Array<string>> {
-		if (activeRuntime === undefined) {return [];}
-
-		try {
-			return (await activeRuntime.service.list()).map((agent) => agent.name);
-		} catch {
-			return [];
-		}
-	}
 
 	pi.registerCommand("agents", {
 		description: `Manage persistent named background agents. ${presetGuidance}`,
@@ -267,12 +374,12 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 					if (command.limit !== undefined) {
 						// Set before opening a runtime: K=0 must never transiently restore panes.
 						paneLimit = command.limit;
-						const runtime = await getRuntime(pi, context);
+						const runtime = await getRuntime(pi, context, dependencies);
 
 						try {
 							await runtime.herdrMonitor?.setPaneLimit(paneLimit);
 						} catch (error) {
-							runtime.reportDisplayError(error);
+							runtime.reportDisplayError(error instanceof Error ? error : new Error(String(error)));
 
 							return `Agent-display pane budget: ${paneLimit}. Display reconciliation failed; agent work continues and reconciliation will retry.`;
 						}
@@ -285,38 +392,50 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 					footerAlwaysOn = command.alwaysOn;
 					activeFooter?.controller.setAlwaysOn(footerAlwaysOn);
 
-					if (context.mode === "tui") {await getRuntime(pi, context);}
+					if (context.mode === "tui") {await getRuntime(pi, context, dependencies);}
 
 					return footerAlwaysOn
 						? "Agent footer is always on, including when no agents are running."
 						: "Agent footer now appears only during activity (and for the three-second hide delay).";
 				}
 
-				const runtime = await getRuntime(pi, context);
+				const runtime = await getRuntime(pi, context, dependencies);
 
 				if (command.action === "list") {return formatAgentList(await runtime.service.list());}
 
-				if (command.action === "status") {return formatAgentSummary(await runtime.service.status(command.name));}
+				if (command.action === "status") {
+					if (runtime.service.status === undefined) {throw new Error("Managed-agent status is unavailable.");}
+
+					return formatAgentSummary(await runtime.service.status(command.name));
+				}
 
 				if (command.action === "stats") {
+					if (runtime.service.stats === undefined) {throw new Error("Managed-agent stats are unavailable.");}
+
 					const stats = await runtime.service.stats();
 
 					return formatStats(stats.total, stats.rows);
 				}
 
 				if (command.action === "stop-all") {
+					if (runtime.service.stopAll === undefined) {throw new Error("Managed-agent stop-all is unavailable.");}
+
 					const stopped = await runtime.service.stopAll();
 
 					return stopped.length === 0 ? "No active managed agents." : `Stopped: ${stopped.join(", ")}.`;
 				}
 
 				if (command.action === "stop") {
+					if (runtime.service.stop === undefined) {throw new Error("Managed-agent stop is unavailable.");}
+
 					await runtime.service.stop(command.name);
 
 					return `Stopped ${command.name}; its durable conversation and history are retained.`;
 				}
 
 				if (command.action === "send") {
+					if (runtime.service.send === undefined) {throw new Error("Managed-agent send is unavailable.");}
+
 					const result = await runtime.service.send(command.name, command.message);
 					await observeAgent(runtime, command.name, result.conversationId);
 
@@ -324,6 +443,8 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 				}
 
 				if (command.action === "spawn") {
+					if (runtime.service.spawn === undefined) {throw new Error("Managed-agent spawn is unavailable.");}
+
 					const result = await runtime.service.spawn(command.name, command.presetId, command.message);
 					await observeAgent(runtime, result.name, result.conversationId);
 
@@ -344,16 +465,16 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 			`Choose a relevant configured preset when useful. ${presetGuidance} If no preset applies, all durable-native coding tools are enabled.`,
 		parameters: SubagentParameters,
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-		execute: async (_toolCallId, args, _signal, _onUpdate, context: ExtensionToolContext) => {
+		execute: async (_toolCallId, args, _signal, _onUpdate, context: DurableSubagentsContext) => {
 			try {
-				const runtime = await getRuntime(pi, context);
+				const runtime = await getRuntime(pi, context, dependencies);
 				const result = await runToolAction(runtime, args);
 
 				return {
 					content: [{ type: "text" as const, text: result.text }],
 					details: result.details ?? {},
 				};
-			} catch (error) {
+			} catch (error: unknown) {
 				return {
 					content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }],
 					details: {},
@@ -375,7 +496,7 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 		try {
 			// Opening Durable creates the SQLite file. Resume automatically only when
 			// this transcript already has managed-agent state; first use stays lazy.
-			if (!(await durableDatabaseExists(sessionFile))) {
+			if (!(await dependencies.durableDatabaseExists(sessionFile))) {
 				// A session switch still retires the previous session's runtime even
 				// when the new session has no sidecar to open.
 				const targetSessionFile = requireSessionFile(sessionFile);
@@ -391,7 +512,7 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 				return;
 			}
 
-			await getRuntime(pi, context);
+			await getRuntime(pi, context, dependencies);
 		} catch (error) {
 			context.ui.notify(error instanceof Error ? error.message : String(error), "error");
 		}
@@ -420,12 +541,14 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 
 		if (runtime === undefined) {return;}
 
+		if (event.model === undefined) {return;}
+
 		const ref = modelReference(event.model);
 		const thinking = (pi.getThinkingLevel() ?? context.thinkingLevel ?? "off");
 		propagation = propagation
-			.then(() => runtime.service.updateInherited(ref, thinking))
-			.catch(async (error) => {
-				context.ui.notify(`Could not update inherited agent model: ${error instanceof Error ? error.message : String(error)}`, "error");
+			.then(() => runtime.service.updateInherited?.(ref, thinking))
+			.catch(async () => {
+				context.ui.notify("Could not update inherited agent model.", "error");
 			});
 		await propagation;
 	});
@@ -434,14 +557,14 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 		const runtime = activeRuntime;
 		const model = context.model;
 
-		if (runtime === undefined || model === undefined) {return;}
+		if (runtime === undefined || model === undefined || event.level === undefined) {return;}
 
 		const ref = modelReference(model);
 		const thinking = event.level;
 		propagation = propagation
-			.then(() => runtime.service.updateInherited(ref, thinking))
-			.catch(async (error) => {
-				context.ui.notify(`Could not update inherited agent thinking: ${error instanceof Error ? error.message : String(error)}`, "error");
+			.then(() => runtime.service.updateInherited?.(ref, thinking))
+			.catch(async () => {
+				context.ui.notify("Could not update inherited agent thinking.", "error");
 			});
 		await propagation;
 	});

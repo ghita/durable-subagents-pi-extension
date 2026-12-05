@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { CustomMessageEntry, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -23,19 +23,34 @@ import type { OptInTelemetry } from './telemetry.ts';
 
 export { durableDatabasePath, requireSessionFile } from "./storage-path.ts";
 
+export interface ManagedRuntimeContext {
+	hasUI: boolean;
+	ui: Pick<ExtensionContext["ui"], "notify">;
+	cwd: string;
+	sessionManager: Pick<ExtensionContext["sessionManager"], "getSessionFile" | "getEntries">;
+	modelRegistry?: ExtensionContext["modelRegistry"];
+	model: ExtensionContext["model"];
+	thinkingLevel?: ExtensionContext["thinkingLevel"];
+}
+
+export interface ManagedRuntimePi {
+	sendMessage<T = unknown>(message: Pick<CustomMessageEntry<T>, "customType" | "content" | "display" | "details">, options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" }): void;
+	getThinkingLevel(): NonNullable<ExtensionContext["thinkingLevel"]>;
+}
+
 export interface ManagedSessionRuntime {
 	sessionFile: string;
 	databasePath: string;
 	service: AgentService;
 	herdrMonitor?: HerdrAgentMonitor;
-	activityFeed: ManagedAgentActivityFeed;
+	activityFeed?: ManagedAgentActivityFeed;
 	hcObserver?: HcActivityObserver;
 	telemetry?: TelemetryContext;
-	reportDisplayError(error: unknown): void;
+	reportDisplayError(error: Error): void;
 	close(): Promise<void>;
 }
 
-function selectedModel(context: ExtensionContext) {
+function selectedModel(context: ManagedRuntimeContext) {
 	const model = context.model;
 
 	if (model === undefined) {throw new Error("Pi has no selected model; select a model before spawning managed agents.");}
@@ -43,13 +58,13 @@ function selectedModel(context: ExtensionContext) {
 	return modelReference(model);
 }
 
-function selectedThinking(pi: ExtensionAPI, context: ExtensionContext) {
+function selectedThinking(pi: ManagedRuntimePi, context: ManagedRuntimeContext) {
 	return (pi.getThinkingLevel() ?? context.thinkingLevel ?? "off");
 }
 
 export async function openManagedSessionRuntime(
-	pi: ExtensionAPI,
-	context: ExtensionContext,
+	pi: ManagedRuntimePi,
+	context: ManagedRuntimeContext,
 	paneLimit = 3,
 ): Promise<ManagedSessionRuntime> {
 	const optInTelemetry: OptInTelemetry | undefined = createOptInTelemetry();
@@ -68,9 +83,13 @@ export async function openManagedSessionRuntime(
 		const presets = await loadPresetCatalog(getAgentDir());
 		const parentModel = selectedModel(context);
 		const parentThinking = selectedThinking(pi, context);
+
+		if (context.modelRegistry === undefined) {throw new Error("Pi model registry is unavailable.");}
+
 		const modelBridge = createPiModelBridge(context.modelRegistry);
 		await mkdir(dirname(databasePath), { recursive: true });
 		const storage = await openNodeSqliteStorage(databasePath);
+
 		const runtimeOptions: Parameters<typeof openManagedAgentRuntime>[0] = {
 			storage,
 			models: modelBridge,
@@ -78,39 +97,50 @@ export async function openManagedSessionRuntime(
 			env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? cwd }),
 			cwd,
 		};
+
 		if (optInTelemetry !== undefined) {runtimeOptions.telemetry = optInTelemetry.context;}
+
 		durable = await openManagedAgentRuntime(runtimeOptions);
 
+		const managedDurable = durable;
+
 		const service = new AgentService({
-			harness: durable.harness,
-			root: durable.root,
+			harness: managedDurable.harness,
+			root: managedDurable.root,
 			cwd,
 			presets,
 			modelRegistry: context.modelRegistry,
 			parentModel,
 			parentThinking,
 			telemetry: optInTelemetry?.context,
-			codemodeExtension: durable.extensions.codeMode,
+			codemodeExtension: managedDurable.extensions.codeMode,
 		});
 
 		await service.initialize();
 		activityFeed = new ManagedAgentActivityFeed(durable.harness, service);
+		const managedActivityFeed = activityFeed;
 
-		try { await activityFeed.start(); }
-		catch (error) { console.error("[durable-subagents] Could not initialize the activity feed:", error); }
+		try { await managedActivityFeed.start(); }
+		catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			process.stderr.write(`[durable-subagents] Could not initialize the activity feed: ${message}\n`);
+		}
 
 		hcObserver = await HcActivityObserver.attach(activityFeed);
 
 		let lastDisplayWarning = -Infinity;
 
-		const reportDisplayError = (error: unknown): void => {
+		const reportDisplayError = (error: Error): void => {
 			if (Date.now() - lastDisplayWarning < 30_000) {return;}
 
 			lastDisplayWarning = Date.now();
-			const message = `Managed-agent display failed (agent work continues): ${error instanceof Error ? error.message : String(error)}`;
+			const message = `Managed-agent display failed (agent work continues): ${error.message}`;
 
-			try { if (context.hasUI) {context.ui.notify(message, "warning");} else {console.error(message);} }
-			catch { try { console.error(message); } catch { /* detached UI */ } }
+			try {
+				if (context.hasUI) {context.ui.notify(message, "warning");}
+				else {process.stderr.write(`${message}\n`);}
+			}
+			catch { process.stderr.write(`${message}\n`); }
 		};
 
 		const herdr = herdrApiFromEnvironment();
@@ -120,7 +150,7 @@ export async function openManagedSessionRuntime(
 			cwd,
 			harness: durable.harness,
 			service,
-			activityView: (name, conversationId) => activityFeed!.currentView(name, conversationId),
+			activityView: (name, conversationId) => managedActivityFeed.currentView(name, conversationId),
 			paneLimit,
 			onError: reportDisplayError,
 		});
@@ -130,12 +160,15 @@ export async function openManagedSessionRuntime(
 			if (monitor === undefined) {return;}
 
 			monitor.applyActivity(event);
-			void monitor.refresh().catch(reportDisplayError);
+			void (async () => {
+			try { await monitor.refresh(); }
+			catch (error) { reportDisplayError(error instanceof Error ? error : new Error(String(error))); }
+		})();
 		});
 
 		if (herdrMonitor !== undefined && herdrFeedSubscription !== undefined) {
-			try { await herdrMonitor.applyActivity(herdrFeedSubscription.snapshot); await herdrMonitor.attachPersistedAgents(); }
-			catch (error) { reportDisplayError(error); }
+			try { herdrMonitor.applyActivity(herdrFeedSubscription.snapshot); await herdrMonitor.attachPersistedAgents(); }
+			catch (error) { reportDisplayError(error instanceof Error ? error : new Error(String(error))); }
 		}
 
 		let drainTail: Promise<void> = Promise.resolve();
@@ -143,33 +176,42 @@ export async function openManagedSessionRuntime(
 		let refreshInFlight: Promise<void> | undefined;
 
 		const drainReports = (): void => {
-			drainTail = drainTail.then(async () => {
-				if (isClosed) {return;}
+			const previous = drainTail;
 
-				const reports = await service.pendingReports();
+			drainTail = (async () => {
+				try {
+					await previous;
 
-				for (const report of reports) {await deliverPiReportWithTelemetry(report, optInTelemetry?.context, {
-					getEntries: () => context.sessionManager.getEntries(),
-					sendMessage: (message, options) => pi.sendMessage(message, options),
-					waitForRecorded: async (reportId) => {
-						while (!isClosed) {
-							if (hasPiReportEntry(context.sessionManager.getEntries(), reportId)) {return true;}
+					if (isClosed) {return;}
 
-						await new Promise((resolve) => setTimeout(resolve, 50));
-						}
+					const reports = await service.pendingReports();
 
-						return false;
-					},
-				}, (reportId) => service.markReportDelivered(reportId));}
-			}).catch((error) => {
-				if (!isClosed) {context.ui.notify(`Managed-agent report delivery failed: ${error instanceof Error ? error.message : String(error)}`, "error");}
-			});
+					for (const report of reports) {await deliverPiReportWithTelemetry(report, optInTelemetry?.context, {
+						getEntries: () => context.sessionManager.getEntries(),
+						sendMessage: (message, options) => pi.sendMessage(message, options),
+						waitForRecorded: async (reportId) => {
+							while (!isClosed) {
+								if (hasPiReportEntry(context.sessionManager.getEntries(), reportId)) {return true;}
+
+								await new Promise<void>((resolve) => { setTimeout(resolve, 50); });
+							}
+
+							return false;
+						},
+					}, (reportId) => service.markReportDelivered(reportId));}
+				} catch (error) {
+					if (!isClosed) {context.ui.notify(`Managed-agent report delivery failed: ${error instanceof Error ? error.message : String(error)}`, "error");}
+				}
+			})();
 		};
 
 		const refreshDisplay = (): void => {
 			if (isClosed || herdrMonitor === undefined || refreshInFlight !== undefined) {return;}
 
-			refreshInFlight = herdrMonitor.refresh().catch(reportDisplayError).finally(() => { refreshInFlight = undefined; });
+			refreshInFlight = (async () => {
+				try { await herdrMonitor.refresh(); }
+				catch (error) { reportDisplayError(error instanceof Error ? error : new Error(String(error))); }
+			})().finally(() => { refreshInFlight = undefined; });
 		};
 
 		const attachedObservation = await durable.harness.observeDoc(SubagentsDoc, durable.root.id, {
@@ -180,13 +222,13 @@ export async function openManagedSessionRuntime(
 
 		observation = attachedObservation;
 		displayTimer = herdrMonitor === undefined && hcObserver === undefined ? undefined : setInterval(() => {
-			void activityFeed!.refresh(); refreshDisplay();
+			void managedActivityFeed.refresh(); refreshDisplay();
 		}, 1000);
 		displayTimer?.unref();
 		drainReports();
 
 		return {
-			sessionFile, databasePath, service, herdrMonitor, activityFeed, hcObserver, telemetry: optInTelemetry?.context, reportDisplayError,
+			sessionFile, databasePath, service, herdrMonitor, activityFeed: managedActivityFeed, hcObserver, telemetry: optInTelemetry?.context, reportDisplayError,
 			async close() {
 				if (isClosed) {return;}
 
@@ -197,15 +239,15 @@ export async function openManagedSessionRuntime(
 				attachedObservation.detach(); herdrFeedSubscription?.unsubscribe();
 				await refreshInFlight;
 
-				try { await hcObserver?.close(); } catch (error) { reportDisplayError(error); }
+				try { await hcObserver?.close(); } catch (error) { reportDisplayError(error instanceof Error ? error : new Error(String(error))); }
 
-				try { await activityFeed!.close(); } catch (error) { reportDisplayError(error); }
+				try { await managedActivityFeed.close(); } catch (error) { reportDisplayError(error instanceof Error ? error : new Error(String(error))); }
 
-				try { await herdrMonitor?.close(); } catch (error) { reportDisplayError(error); }
+				try { await herdrMonitor?.close(); } catch (error) { reportDisplayError(error instanceof Error ? error : new Error(String(error))); }
 
 				await drainTail;
 
-				try { await durable!.close(); } finally { await optInTelemetry?.close(); }
+				try { await managedDurable.close(); } finally { await optInTelemetry?.close(); }
 			},
 		};
 	} catch (error) {

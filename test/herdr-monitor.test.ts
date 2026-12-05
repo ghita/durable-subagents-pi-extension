@@ -6,37 +6,70 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { HerdrAgentMonitor, HerdrCliApi, HerdrPaneMissingError, HerdrPaneCreationRejectedError, herdrApiFromEnvironment, herdrHeaderText, herdrMetadataForAgent } from "../src/herdr-monitor.ts";
 import type { HerdrApi, HerdrMetadata } from "../src/herdr-monitor.ts";
-import type { ConversationView } from "@earendil-works/pi-durable";
+import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import type { ConversationId, ConversationView, EntryId, EntryRecord, JsonObject } from "@earendil-works/pi-durable";
+import type { Message } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import type { HerdrTarget } from "../src/agent-service.ts";
 
-interface TestAgentDocument {
-	model: { provider: string; modelId: string };
+interface TestAgentDocument extends JsonObject {
+	model: JsonObject & { provider: string; modelId: string };
 	thinkingLevel: string;
 }
 
 type TestViewDocuments = Record<string, TestAgentDocument>;
 
-function view(docs: TestViewDocuments = {}, entries: Array<unknown> = []): ConversationView {
-	// SAFETY: Preserve the validated boundary type for this assertion.
-	return { conversation: {} as never, entries, docs } as unknown as ConversationView;
+function view(docs: TestViewDocuments = {}, entries: Array<EntryRecord> = []): ConversationView {
+	return { conversation: { id: ROOT_CONVERSATION_ID }, entries, docs };
 }
 
-interface TestEntryMessage {
-	role: string;
-	content?: unknown;
-	toolCallId?: string;
-	toolName?: string;
-	isError?: boolean;
-	type?: string;
-	text?: string;
-	name?: string;
-	arguments?: unknown;
-}
-type TestEntry = { kind: string; id: number; model: Array<TestEntryMessage> };
+type TestEntryMessage = Message;
 
+type TestEntry = EntryRecord;
+
+
+
+function userMessage(text: string): Message {
+	return { role: "user", content: text, timestamp: 1 };
+}
+
+function assistantMessage(text: string): Message {
+	return { role: "assistant", content: [{ type: "text", text }], api: "test", provider: "test", model: "test", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, totalTokens: 0 }, stopReason: "stop", timestamp: 1 };
+}
+
+function assistantToolMessage(): Message {
+	return { role: "assistant", content: [
+		{ type: "text", text: "I’ll inspect the files first." },
+		{ type: "thinking", thinking: "not for the pane" },
+		{ type: "toolCall", id: "read-1", name: "read", arguments: { path: "secret.txt", content: "x".repeat(600) } },
+		{ type: "toolCall", id: "bash-1", name: "bash", arguments: { command: "false" } },
+	], api: "test", provider: "test", model: "test", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, totalTokens: 0 }, stopReason: "toolUse", timestamp: 1 };
+}
+
+function toolResultMessage(toolCallId: string, toolName: string, text: string, isError: boolean): Message {
+	return { role: "toolResult", toolCallId, toolName, content: [{ type: "text", text }], isError, timestamp: 1 };
+}
+
+const RendererRequestSchema = Type.Object({
+	id: Type.String(),
+	type: Type.String(),
+	text: Type.Optional(Type.String()),
+});
+
+
+function isEntryId(value: number): value is EntryId {
+	return Value.Check(Type.Integer({ minimum: 1 }), value);
+}
+
+function fixtureEntryId(id: number): EntryId {
+	if (!isEntryId(id)) {throw new Error("Invalid fixture entry ID.");}
+
+	return id;
+}
 
 function entry(kind: string, id: number, message: TestEntryMessage): TestEntry {
-	return { kind, id, model: [message] };
+	return { kind, id: fixtureEntryId(id), conversationId: ROOT_CONVERSATION_ID, model: [message] };
 }
 
 async function startFakeRenderer(socketPath: string, appended: Array<string>, legacy = false): Promise<Server> {
@@ -49,8 +82,11 @@ async function startFakeRenderer(socketPath: string, appended: Array<string>, le
 
 			if (newline === -1) {return;}
 
-			// SAFETY: Preserve the validated boundary type for this assertion.
-			const request = JSON.parse(buffered.slice(0, newline)) as { type: string; id: string; text?: string };
+			const parsed: unknown = JSON.parse(buffered.slice(0, newline));
+
+			if (!Value.Check(RendererRequestSchema, parsed)) {throw new Error("Invalid renderer request.");}
+
+			const request = parsed;
 
 			if (legacy && request.type === "reset") {
 				socket.end(`${JSON.stringify({ id: request.id, ok: false, error: "invalid append message" })}\n`);
@@ -73,13 +109,15 @@ async function startFakeRenderer(socketPath: string, appended: Array<string>, le
 }
 
 async function closeServer(server: Server | undefined): Promise<void> {
-	if (server?.listening) {await new Promise<void>((resolve) => server.close(() => resolve()));}
+	if (server?.listening) {
+		await new Promise<void>((resolve) => { server.close(() => { resolve(); }); });
+	}
 }
 
 async function closeChild(child: ChildProcessWithoutNullStreams | undefined): Promise<void> {
 	if (child === undefined || child.exitCode !== null) {return;}
 
-	const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+	const exited = new Promise<void>((resolve) => { child.once("exit", () => { resolve(); }); });
 	child.kill();
 	await exited;
 }
@@ -185,7 +223,7 @@ describe("Herdr CLI API adapter", () => {
 		let command = "";
 		let renderer: ChildProcessWithoutNullStreams | undefined;
 		let rendered = "";
-		const rendererScript = fileURLToPath(new URL("../src/herdr-pane-renderer.cjs", import.meta.url));
+		const rendererScript = fileURLToPath(new URL("../src/herdr-pane-renderer.mjs", import.meta.url));
 
 		const run = vi.fn(async (args: ReadonlyArray<string>) => {
 			if (args[0] === "pane" && args[1] === "run") {
@@ -304,16 +342,11 @@ describe("feed-backed Herdr agent panes", () => {
 		const longResponse = `Complete response. ${"answer ".repeat(100)}`;
 
 		const initialEntries = [
-			entry("pi.user", 1, { role: "user", content: [{ type: "text", text: longInput }] }),
-			entry("pi.assistant", 2, { role: "assistant", content: [
-				{ type: "text", text: "I’ll inspect the files first." },
-				{ type: "thinking", thinking: "not for the pane" },
-				{ type: "toolCall", id: "read-1", name: "read", arguments: { path: "secret.txt", content: "x".repeat(600) } },
-				{ type: "toolCall", id: "bash-1", name: "bash", arguments: { command: "false" } },
-			] }),
-			entry("pi.tool-result", 3, { role: "toolResult", toolCallId: "read-1", toolName: "read", content: [{ type: "text", text: "do not show read result" }], isError: false }),
-			entry("pi.tool-result", 4, { role: "toolResult", toolCallId: "bash-1", toolName: "bash", content: [{ type: "text", text: "do not show bash result" }], isError: true }),
-			entry("pi.assistant", 5, { role: "assistant", content: [{ type: "text", text: longResponse }] }),
+			entry("pi.user", 1, userMessage(longInput)),
+			entry("pi.assistant", 2, assistantToolMessage()),
+			entry("pi.tool-result", 3, toolResultMessage("read-1", "read", "do not show read result", false)),
+			entry("pi.tool-result", 4, toolResultMessage("bash-1", "bash", "do not show bash result", true)),
+			entry("pi.assistant", 5, assistantMessage(longResponse)),
 		];
 
 		const initialView = view({
@@ -324,7 +357,7 @@ describe("feed-backed Herdr agent panes", () => {
 
 		const conversation = {
 			agent: vi.fn(async () => ({ model: { provider: "test-provider", modelId: "test-model" }, thinkingLevel: "high" })),
-			watch: vi.fn(),
+			watch: vi.fn(async () => ({ value: initialView, start: () => undefined, stop: vi.fn(async () => undefined) })),
 		};
 
 		const target: HerdrTarget = { tabId: "w1:t3", paneId: "w1:p3" };
@@ -340,7 +373,7 @@ describe("feed-backed Herdr agent panes", () => {
 			setHerdrDisplayedProjection: vi.fn(async () => undefined),
 			setHerdrDisplayedWorkKey: vi.fn(async () => undefined),
 			setHerdrTarget: vi.fn(async () => undefined),
-			herdrDisplayAgents: vi.fn(async () => [{ name: "researcher", conversationId: "conversation-1", active: true, workStart: 1, workKey: "first" }]),
+			herdrDisplayAgents: vi.fn(async () => [{ name: "researcher", conversationId: ROOT_CONVERSATION_ID, active: true, workStart: fixtureEntryId(1), workKey: "first", workOrder: 1 }]),
 		};
 
 		const appendText = vi.fn(async (_paneId: string, _text: string) => undefined);
@@ -368,18 +401,14 @@ describe("feed-backed Herdr agent panes", () => {
 		const monitor = new HerdrAgentMonitor({
 			api,
 			cwd: "C:/project",
-			// SAFETY: Preserve the validated boundary type for this assertion.
-			harness: { conversation: vi.fn(async () => conversation) } as never,
-			// SAFETY: Preserve the validated boundary type for this assertion.
-			service: service as never,
+			harness: { conversation: vi.fn(async () => conversation) },
+			service,
 			activityView: () => currentView,
 		});
 
-		// SAFETY: Test fixtures use the durable conversation ID branded by the runtime type.
-		const conversationId = "conversation-1" as never;
-		// SAFETY: Test fixtures use the entry ID branded by the durable view type.
-		const workStart = 1 as never;
-		await monitor.applyActivity({ type: "snapshot", sequence: 1, agents: [{
+		const conversationId: ConversationId = ROOT_CONVERSATION_ID;
+		const workStart = fixtureEntryId(1);
+		monitor.applyActivity({ type: "snapshot", sequence: 1, agents: [{
 			name: "researcher", conversationId, active: true, sequence: 1, lines: initialLines,
 			workKey: "first", workStart, projectionReady: true,
 		}] });
@@ -402,17 +431,17 @@ describe("feed-backed Herdr agent panes", () => {
 		expect(readArguments.endsWith("…")).toBe(true);
 
 		const nextEntries = [...initialEntries,
-			entry("pi.user", 6, { role: "user", content: "Second task." }),
-			entry("pi.assistant", 7, { role: "assistant", content: [{ type: "text", text: "I’ll handle that too." }] }),
+			entry("pi.user", 6, userMessage("Second task.")),
+			entry("pi.assistant", 7, assistantMessage("I’ll handle that too.")),
 		];
 
 		currentView = view({
 			"pi.agent": { model: { provider: "openai", modelId: "gpt-next" }, thinkingLevel: "low" },
 		}, nextEntries);
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		await monitor.applyActivity({ type: "activity", sequence: 2, name: "researcher", conversationId: "conversation-1" as never, line: "[user input]\nSecond task." });
+		monitor.applyActivity({ type: "activity", sequence: 2, name: "researcher", conversationId, line: "[user input]\nSecond task." });
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		await monitor.applyActivity({ type: "activity", sequence: 3, name: "researcher", conversationId: "conversation-1" as never, line: "[assistant]\nI’ll handle that too." });
+		monitor.applyActivity({ type: "activity", sequence: 3, name: "researcher", conversationId, line: "[assistant]\nI’ll handle that too." });
 		await monitor.refresh();
 		expect(appendText).toHaveBeenCalledTimes(2);
 		expect(appendText.mock.calls[1]?.[1]).toBe([
@@ -425,17 +454,17 @@ describe("feed-backed Herdr agent panes", () => {
 		expect(conversation.watch).not.toHaveBeenCalled();
 
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		await monitor.applyActivity({ type: "state", sequence: 4, name: "researcher", conversationId: "conversation-1" as never, active: false, lines: ["[assistant]\nfinal result"] });
+		monitor.applyActivity({ type: "state", sequence: 4, name: "researcher", conversationId, active: false, lines: ["[assistant]\nfinal result"] });
 		await monitor.refresh();
 		expect(api.resetText).toHaveBeenCalledWith(target.paneId);
 		const callsAfterState = appendText.mock.calls.length;
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		await monitor.applyActivity({ type: "activity", sequence: 3, name: "researcher", conversationId: "conversation-1" as never, line: "stale line" });
+		monitor.applyActivity({ type: "activity", sequence: 3, name: "researcher", conversationId, line: "stale line" });
 		await monitor.refresh();
 		expect(appendText).toHaveBeenCalledTimes(callsAfterState);
 		expect(appendText.mock.calls.at(-1)?.[1]).toContain("final result");
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		await monitor.applyActivity({ type: "removed", sequence: 5, name: "researcher", conversationId: "conversation-1" as never });
+		monitor.applyActivity({ type: "removed", sequence: 5, name: "researcher", conversationId });
 		await monitor.refresh();
 		expect(api.closePane).toHaveBeenCalledWith(target.paneId);
 

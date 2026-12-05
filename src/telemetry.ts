@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { ROOT_CONTEXT, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import type { Attributes, Context as OtelContext, Link, Span as OtelSpan, SpanContext as OtelSpanContext, SpanOptions as OtelSpanOptions, Tracer } from '@opentelemetry/api';
 import { TraceState } from "@opentelemetry/core";
@@ -28,10 +30,17 @@ import type {
 
 export const MAX_PAYLOAD_BYTES = 64 * 1024;
 const TELEMETRY_SCOPE = "pi.durable-subagents";
+const PACKAGE_METADATA_SCHEMA = Type.Object({ version: Type.Optional(Type.String()) }, { additionalProperties: true });
+const ATTRIBUTE_SCHEMA = Type.Union([Type.String(), Type.Number(), Type.Boolean()]);
+const STRING_ARRAY_SCHEMA = Type.Array(Type.String());
+const NUMBER_ARRAY_SCHEMA = Type.Array(Type.Number());
+const BOOLEAN_ARRAY_SCHEMA = Type.Array(Type.Boolean());
+const ERROR_METADATA_SCHEMA = Type.Object({ name: Type.String() }, { additionalProperties: true });
+const FUNCTION_SCHEMA = Type.Function([], Type.Unknown());
 const packageMetadata: unknown = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-const TELEMETRY_SCOPE_VERSION: string = packageMetadata !== null && typeof packageMetadata === "object" && "version" in packageMetadata && typeof packageMetadata.version === "string"
-	? packageMetadata.version
+const TELEMETRY_SCOPE_VERSION: string = Value.Check(PACKAGE_METADATA_SCHEMA, packageMetadata)
+	? packageMetadata.version ?? "unknown"
 	: "unknown";
 
 const TRACEPARENT = /^([\da-f]{2})-([\da-f]{32})-([\da-f]{16})-([\da-f]{2})$/;
@@ -70,8 +79,6 @@ function parsePositiveInteger(value: string | undefined, fallback: number): numb
 }
 
 type TelemetryHeaders = Record<string, string>;
-type TelemetryResourceAttributes = Record<string, string>;
-
 
 function parseHeaders(...values: Array<string | undefined>) {
 	const headers = new Map<string, string>();
@@ -165,18 +172,14 @@ function attributeMap(attributes: SpanAttributes | undefined): Attributes {
 	if (attributes === undefined) {return safe;}
 
 	for (const [key, value] of Object.entries(attributes)) {
-		if (value === undefined) {continue;}
-
-		if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+		if (Value.Check(ATTRIBUTE_SCHEMA, value)) {
 			safe[key] = value;
-		} else if (Array.isArray(value) && value.every((item) =>
-			typeof item === "string" || typeof item === "number" || typeof item === "boolean",
-		)) {
-			const items = [...value];
-
-			if (items.every((item) => typeof item === "string")) {safe[key] = items;}
-			else if (items.every((item) => typeof item === "number")) {safe[key] = items;}
-			else if (items.every((item) => typeof item === "boolean")) {safe[key] = items;}
+		} else if (Value.Check(STRING_ARRAY_SCHEMA, value)) {
+			safe[key] = value;
+		} else if (Value.Check(NUMBER_ARRAY_SCHEMA, value)) {
+			safe[key] = value;
+		} else if (Value.Check(BOOLEAN_ARRAY_SCHEMA, value)) {
+			safe[key] = value;
 		}
 	}
 
@@ -189,7 +192,7 @@ interface InternalTelemetryContext extends TelemetryContext {
 }
 
 function isInternalTelemetryContext(value: TelemetryContext): value is InternalTelemetryContext {
-	return typeof value === "object" && "otelContext" in value && "spanContext" in value;
+	return "otelContext" in value && "spanContext" in value;
 }
 
 function internalTelemetryContext(value: TelemetryContext): InternalTelemetryContext {
@@ -245,7 +248,17 @@ class OtelTelemetryContext implements InternalTelemetryContext {
 
 			return result;
 		} catch (error) {
-			span.setAttribute("error.type", error instanceof Error ? error.name : typeof error);
+			const errorType = Value.Check(ERROR_METADATA_SCHEMA, error)
+				? error.name
+				: Value.Check(Type.String(), error)
+					? "string"
+					: Value.Check(Type.Number(), error)
+						? "number"
+						: Value.Check(Type.Boolean(), error)
+							? "boolean"
+							: error === null ? "object" : "unknown";
+
+			span.setAttribute("error.type", errorType);
 			span.setStatus({ code: SpanStatusCode.ERROR });
 			throw error;
 		} finally {
@@ -312,6 +325,7 @@ function createPropagation(tracer: Tracer, metrics: TelemetryMetrics): Telemetry
 				traceFlags: Number.parseInt(match[4], 16),
 				isRemote: true,
 			};
+
 			if (carrier.tracestate !== undefined) {spanContext.traceState = new TraceState(carrier.tracestate);}
 
 			return new OtelTelemetryContext(trace.setSpanContext(ROOT_CONTEXT, spanContext), tracer, metrics, propagation);
@@ -359,7 +373,9 @@ function createTelemetryMetrics(meter: ReturnType<MeterProvider["getMeter"]>): T
 				description: options?.description,
 				unit: options?.unit,
 			};
+
 			if (options?.boundaries !== undefined) {histogramOptions.advice = { explicitBucketBoundaries: [...options.boundaries] };}
+
 			instrument = meter.createHistogram(name, histogramOptions);
 			histograms.set(name, instrument);
 		}
@@ -412,14 +428,18 @@ function observeMetricExporter<T extends PushMetricExporter>(exporter: T, onErro
 				const descriptor = Object.getOwnPropertyDescriptor(owner, property);
 
 				if (descriptor !== undefined) {
-					if (descriptor.get !== undefined) {return descriptor.get.call(target);}
-
 					const value: unknown = descriptor.value;
 
-					return typeof value === "function" ? value.bind(target) : value;
+					if (Value.Check(FUNCTION_SCHEMA, value)) {
+						const boundValue: unknown = value.bind(target);
+
+						return boundValue;
+					}
+
+					return value;
 				}
 
-				owner = Object.getPrototypeOf(owner);
+				owner = Reflect.getPrototypeOf(owner);
 			}
 
 			return undefined;
@@ -545,7 +565,9 @@ export function cappedContentAttributes(key: string, value: string): SpanAttribu
 		[key]: capped.value,
 		[`${key}.truncated`]: capped.truncated,
 	};
+
 	if (capped.truncated) {attributes[`${key}.original_size_bytes`] = capped.originalSizeBytes;}
+
 	return attributes;
 }
 

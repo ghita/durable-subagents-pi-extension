@@ -1,18 +1,73 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import type { ConversationId, ConversationView, ConversationWatch, EntryId } from "@earendil-works/pi-durable";
+import { ROOT_CONVERSATION_ID, UserEntry, AssistantEntry, ToolResultEntry } from "@earendil-works/pi-durable";
+import type { ConversationId, ConversationView, EntryId, EntryRecord } from "@earendil-works/pi-durable";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { HerdrAgentMonitor, HerdrPaneMissingError, HerdrPaneCreationRejectedError } from '../src/herdr-monitor.ts';
 import type { HerdrApi } from '../src/herdr-monitor.ts';
 import type { ActivityEvent } from '../src/activity-feed.ts';
 import type { HerdrTarget } from "../src/agent-service.ts";
 
-function user(id: number, text: string) { return { kind: "pi.user", id, model: [{ role: "user", content: text }] }; }
+function isConversationId(value: number): value is ConversationId {
+	return Value.Check(Type.Integer({ minimum: 1 }), value);
+}
 
-function assistant(id: number, text: string) { return { kind: "pi.assistant", id, model: [{ role: "assistant", content: [{ type: "text", text }] }] }; }
+function fixtureConversationId(name: string): ConversationId {
+	const names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+	const index = names.indexOf(name);
 
-function view(entries: Array<unknown> = [], before?: number): ConversationView {
-	// SAFETY: Preserve the validated boundary type for this assertion.
-	return { conversation: {}, entries, before, docs: { "pi.agent": { model: { provider: "test", modelId: "model" }, thinkingLevel: "high" } } } as never;
+	let id: number;
+
+	if (index >= 0) {
+		id = index + 1;
+	} else {
+		id = 1;
+
+		for (const character of name) {
+			id = (id * 31 + character.charCodeAt(0)) % 1_000_000;
+		}
+
+		id = id + 1;
+	}
+
+	if (!isConversationId(id)) {throw new Error(`Invalid fixture conversation ID for ${name}.`);}
+
+	return id;
+}
+
+function isEntryId(value: number): value is EntryId {
+	return Value.Check(Type.Integer({ minimum: 1 }), value);
+}
+
+function fixtureEntryId(id: number): EntryId {
+	if (!isEntryId(id)) {throw new Error("Invalid fixture entry ID.");}
+
+	return id;
+}
+
+function user(id: number, text: string): EntryRecord {
+	return { kind: "pi.user", id: fixtureEntryId(id), conversationId: ROOT_CONVERSATION_ID, model: [{ role: "user", content: text, timestamp: 1 }] };
+}
+
+function assistant(id: number, text: string): EntryRecord {
+	return { kind: "pi.assistant", id: fixtureEntryId(id), conversationId: ROOT_CONVERSATION_ID, model: [{ role: "assistant", content: [{ type: "text", text }], api: "test", provider: "test", model: "test", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, totalTokens: 0 }, stopReason: "stop", timestamp: 1 }] };
+}
+
+function view(entries: Array<EntryRecord> = [], before?: number): ConversationView {
+	return {
+		conversation: { id: ROOT_CONVERSATION_ID },
+		entries,
+		before: before === undefined ? undefined : fixtureEntryId(before),
+		docs: { "pi.agent": { model: { provider: "test", modelId: "model" }, thinkingLevel: "high" } },
+	};
+}
+
+function rows(heights: Array<number>) {
+	return heights.map((height, index) => ({
+		paneId: `w1:p${index + 2}`,
+		rect: { x: 100, y: heights.slice(0, index).reduce((a, b) => a + b, 0), width: 100, height },
+	}));
 }
 
 function projectionFingerprint(workKey: string, workStart: number, lines: Array<string>, ready = true): string {
@@ -39,7 +94,7 @@ function setup(limit = 3) {
 	const service = {
 		herdrPaneCreationPending: vi.fn(async () => state.creationPending),
 		setHerdrPaneCreationPending: vi.fn(async (pending: boolean) => { state.creationPending = pending; }),
-		herdrDisplayAgents: vi.fn(async () => [...records.values()].map((record) => ({ ...record }))),
+		herdrDisplayAgents: vi.fn(async () => [...records.values()].map((record) => ({ ...record, workOrder: record.workOrder ?? 1 }))),
 		herdrTarget: vi.fn(async (name: string) => targets.get(name)),
 		herdrOutputVersion: vi.fn(async (name: string) => outputVersions.has(name) ? outputVersions.get(name) : targets.has(name) ? 1 : undefined),
 		herdrDisplayedWorkKey: vi.fn(async (name: string) => displayedWorkKeys.get(name)),
@@ -98,29 +153,23 @@ function setup(limit = 3) {
 	const makeMonitor = () => {
 		feedSeen.clear(); eventSequence = 0; initialSnapshotSent = false;
 
-		// SAFETY: The setup fixture supplies the mock service through the monitor boundary.
-		const monitorService = service as never;
+		const monitorService = service;
 
 		const instance = new HerdrAgentMonitor({
 		api, currentPane: { tabId: "w1:t1", paneId: "w1:p1" }, paneLimit: limit,
 		cwd: "C:/project", service: monitorService, onError: vi.fn(),
-		activityView: (_name, id) => views.get(String(id)),
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		harness: { conversation: async (id: string) => ({
+		activityView: (name) => views.get(name),
+		harness: { conversation: async (id: ConversationId) => ({
 			agent: async () => ({ model: { provider: "test", modelId: "model" }, thinkingLevel: "high" }),
-			watch: async () => {
-				const stop = vi.fn(async () => ({ kind: "stopped" })); stops.push(stop);
-
-				// SAFETY: Preserve the validated boundary type for this assertion.
-				return { value: views.get(id), start: () => undefined, stop } as unknown as ConversationWatch;
-			},
 			entries: async (query: { minEntryId: number; maxEntryId: number }, size: number, cursor?: string) => {
-				const all = (history.get(id) ?? []).filter((entry) => entry.id >= query.minEntryId && entry.id <= query.maxEntryId);
+				const record = [...records.values()].find((item) => item.conversationId === id);
+				const name = record?.name;
+				const all = (name === undefined ? [] : history.get(name) ?? []).filter((entry) => entry.id >= query.minEntryId && entry.id <= query.maxEntryId);
 				const offset = Number(cursor ?? 0);
 
 				return { items: all.slice(offset, offset + size), next: offset + size < all.length ? String(offset + size) : undefined };
 			},
-		}) } as never,
+		}) },
 		});
 
 		const rawRefresh = instance.refresh.bind(instance);
@@ -143,31 +192,34 @@ function setup(limit = 3) {
 			const calls = new Map<string, { name: string; arguments: unknown }>();
 
 			for (const entry of allEntries) {
-				if (entry.kind !== "pi.assistant") {continue;}
+				if (!AssistantEntry.is(entry)) {continue;}
 
-				const content = entry.model?.[0]?.content;
+				const message = entry.model?.[0];
 
-				if (Array.isArray(content)) {for (const part of content) {if (part.type === "toolCall") calls.set(part.id, part);}}
+				if (message?.role === "assistant") {
+					for (const part of message.content) {if (part.type === "toolCall") {calls.set(part.id, part);}}
+				}
 			}
 
 			const entries = allEntries.filter((entry) => start === undefined || entry.id >= start);
 
 			return entries.flatMap((entry) => {
-				if (entry.kind === "pi.user") {
-					const content = entry.model?.[0]?.content;
-					const text = typeof content === "string" ? content : Array.isArray(content) ? content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("") : "";
+				if (UserEntry.is(entry)) {
+					const message = entry.model?.[0];
+					const content = message?.role === "user" ? message.content : undefined;
+					const text = Array.isArray(content) ? content.flatMap((part) => part.type === "text" ? [part.text] : []).join("") : content ?? "";
 
 					return text.trim() ? [`[user input]\n${text}`] : [];
 				}
 
-				if (entry.kind === "pi.assistant") {
-					const content = entry.model?.[0]?.content;
-					const text = Array.isArray(content) ? content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("") : "";
+				if (AssistantEntry.is(entry)) {
+					const message = entry.model?.[0];
+					const text = message?.role === "assistant" ? message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("") : "";
 
 					return text.trim() ? [`[assistant]\n${text}`] : [];
 				}
 
-				if (entry.kind === "pi.tool-result") {
+				if (ToolResultEntry.is(entry)) {
 					const result = entry.model?.[0];
 
 					if (result?.role !== "toolResult") {return [];}
@@ -192,7 +244,7 @@ function setup(limit = 3) {
 
 			for (const record of summaries) {feedSeen.set(record.name, { ...record, view: views.get(record.name)!, lines: lineSet(record.name, record.workStart) });}
 
-			await targetMonitor.applyActivity(event);
+			await Promise.resolve(targetMonitor.applyActivity(event));
 
 			return;
 		}
@@ -209,13 +261,13 @@ function setup(limit = 3) {
 			if (sameWork && previous !== undefined && lines.length >= previous.lines.length && previous.lines.every((line, index) => line === lines[index])) {
 				for (const line of lines.slice(previous.lines.length)) {
 					eventSequence++;
-					await targetMonitor.applyActivity({ type: "activity", sequence: eventSequence, name: record.name, conversationId: record.conversationId, line });
+					await Promise.resolve(targetMonitor.applyActivity({ type: "activity", sequence: eventSequence, name: record.name, conversationId: record.conversationId, line }));
 				}
 			} else {
 				eventSequence++;
-				await targetMonitor.applyActivity({ type: "state", sequence: eventSequence, name: record.name, conversationId: record.conversationId,
+				await Promise.resolve(targetMonitor.applyActivity({ type: "state", sequence: eventSequence, name: record.name, conversationId: record.conversationId,
 					active: record.active, lines, workKey: record.workKey, workStart: record.workStart,
-					projectionReady: record.workKey === undefined || record.workStart !== undefined });
+					projectionReady: record.workKey === undefined || record.workStart !== undefined }));
 			}
 
 			feedSeen.set(record.name, { ...record, view: viewNow, lines });
@@ -224,20 +276,16 @@ function setup(limit = 3) {
 
 	const monitor = makeMonitor();
 
-	function add(name: string, active = true, entries: Array<unknown> = [user(1, `${name} request`), assistant(2, `${name} result`)]) {
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		records.set(name, { name, conversationId: name as unknown as ConversationId, active, workStart: 1 as EntryId, workKey: `${name}-1` });
-		// SAFETY: Test entries retain the branded fixture shape used by the view history.
-		const historyEntries = entries as never;
-		views.set(name, view(entries)); history.set(name, historyEntries);
+	function add(name: string, active = true, entries: Array<EntryRecord> = [user(1, `${name} request`), assistant(2, `${name} result`)]) {
+		records.set(name, { name, conversationId: fixtureConversationId(name), active, workStart: fixtureEntryId(1), workKey: `${name}-1`, workOrder: records.size + 1 });
+		views.set(name, view(entries)); history.set(name, entries);
 	}
 
-	async function update(name: string, entries: Array<unknown>, before?: number) {
+	async function update(name: string, entries: Array<EntryRecord>, before?: number) {
 		views.set(name, view(entries, before));
 
 		if (before === undefined) {
-			// SAFETY: Test entries retain the branded fixture shape used by the view history.
-			history.set(name, entries as never);
+			history.set(name, entries);
 		}
 
 		await monitor.refresh();
@@ -270,7 +318,7 @@ describe("bounded Herdr display slots", () => {
 		const f = setup(1);
 		f.add("a"); f.add("b"); f.add("c", true, [user(1, "old c task"), assistant(2, "old c result"), user(3, "new c task"), assistant(4, "new c progress")]);
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		f.records.get("c")!.workStart = 3 as EntryId;
+		f.records.get("c")!.workStart = fixtureEntryId(3);
 		await f.monitor.refresh();
 		f.records.get("b")!.active = false;
 		await f.monitor.refresh();
@@ -295,7 +343,7 @@ describe("bounded Herdr display slots", () => {
 		expect(f.shown()).toEqual(["a"]); expect(f.api.closePane).not.toHaveBeenCalled();
 		f.add("b"); await f.monitor.refresh();
 		f.add("c"); await f.monitor.refresh();
-		f.records.get("a")!.active = true; f.records.get("a")!.workKey = "a-2";
+		f.records.get("a")!.active = true; f.records.get("a")!.workKey = "a-2"; f.records.get("a")!.workOrder = 400;
 		await f.monitor.refresh();
 		f.records.get("b")!.active = false; await f.monitor.refresh();
 		expect(f.shown()).toEqual(["c"]);
@@ -403,9 +451,9 @@ describe("bounded Herdr display slots", () => {
 
 		entries.push(user(650, "steer this task"), assistant(651, "latest progress"));
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		f.records.get("b")!.workStart = 3 as EntryId;
+		f.records.get("b")!.workStart = fixtureEntryId(3);
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		f.history.set("b", entries as never);
+		f.history.set("b", entries);
 		await f.update("b", entries.slice(-50), 601);
 		f.records.get("a")!.active = false; await f.monitor.refresh();
 		const text = f.output.get("w1:p2")!;
@@ -419,7 +467,7 @@ describe("bounded Herdr display slots", () => {
 		f.records.get("a")!.workStart = undefined;
 		await f.monitor.refresh(); expect(f.output.get("w1:p2")).not.toContain("previous task");
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		f.records.get("a")!.workStart = 3 as EntryId;
+		f.records.get("a")!.workStart = fixtureEntryId(3);
 		await f.update("a", [user(1, "previous task"), assistant(2, "previous answer"), user(3, "new queued input")]);
 		expect(f.output.get("w1:p2")).toContain("new queued input");
 		expect(f.output.get("w1:p2")).not.toContain("previous task");
@@ -480,10 +528,10 @@ describe("bounded Herdr display slots", () => {
 		expect(f.output.get(pane.paneId)).toContain("prior period output");
 		f.records.get("a")!.workKey = "a-2";
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		f.records.get("a")!.workStart = 3 as EntryId;
+		f.records.get("a")!.workStart = fixtureEntryId(3);
 		f.views.set("a", view(entries));
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		f.history.set("a", entries as never);
+		f.history.set("a", entries);
 		await f.monitor.close();
 
 		const resumed = f.makeMonitor();
@@ -522,9 +570,9 @@ describe("bounded Herdr display slots", () => {
 		const pane = f.targets.get("a")!;
 		f.records.get("a")!.workKey = "a-2";
 		// SAFETY: The fixture entry ID is a branded durable EntryId.
-		f.records.get("a")!.workStart = 3 as EntryId;
+		f.records.get("a")!.workStart = fixtureEntryId(3);
 		// SAFETY: Test entries retain the branded fixture shape used by the view history.
-		const historyEntries = entries as never;
+		const historyEntries = entries;
 		f.views.set("a", view(entries)); f.history.set("a", historyEntries);
 		f.holdFeed();
 		await f.monitor.refresh();
@@ -551,7 +599,7 @@ describe("bounded Herdr display slots", () => {
 		f.records.get("a")!.workKey = "a-2";
 		f.records.get("a")!.workStart = undefined;
 		// SAFETY: Test entries retain the branded fixture shape used by the view history.
-		const historyEntries = entries as never;
+		const historyEntries = entries;
 		f.views.set("a", view(entries)); f.history.set("a", historyEntries);
 		await f.monitor.refresh();
 		expect(f.outputVersions.get("a")).toBe(0);
@@ -563,7 +611,7 @@ describe("bounded Herdr display slots", () => {
 		expect(f.output.get(pane.paneId)).not.toContain("old result");
 
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		f.records.get("a")!.workStart = 3 as EntryId;
+		f.records.get("a")!.workStart = fixtureEntryId(3);
 		await f.update("a", entries);
 		expect(f.output.get(pane.paneId)).toContain("current task");
 		expect(f.output.get(pane.paneId)).toContain("current result");
@@ -627,13 +675,13 @@ describe("bounded Herdr display slots", () => {
 
 	it("recovers pending tool arguments on resume without replaying already displayed text", async () => {
 		const f = setup(1);
-		const call = { kind: "pi.assistant", id: 2, model: [{ role: "assistant", content: [{ type: "toolCall", id: "read-1", name: "read", arguments: { path: "file.ts" } }] }] };
+		const call: EntryRecord = { kind: "pi.assistant", id: fixtureEntryId(2), conversationId: ROOT_CONVERSATION_ID, model: [{ role: "assistant", content: [{ type: "toolCall", id: "read-1", name: "read", arguments: { path: "file.ts" } }], api: "test", provider: "test", model: "test", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, totalTokens: 0 }, stopReason: "toolUse", timestamp: 1 }] };
 		f.add("a", true, [user(1, "already displayed input"), call]);
 		const pane = { tabId: "w1:t1", paneId: "resumed" }; f.targets.set("a", pane); f.panes.set(pane.paneId, pane);
 		f.displayedWorkKeys.set("a", "a-1");
 		f.displayedProjections.set("a", projectionFingerprint("a-1", 1, ["[user input]\nalready displayed input"]));
 		await f.monitor.refresh(); expect(f.api.appendText).not.toHaveBeenCalled();
-		await f.update("a", [user(1, "already displayed input"), call, { kind: "pi.tool-result", id: 3, model: [{ role: "toolResult", toolCallId: "read-1", toolName: "read", isError: false }] }]);
+		await f.update("a", [user(1, "already displayed input"), call, { kind: "pi.tool-result", id: fixtureEntryId(3), conversationId: ROOT_CONVERSATION_ID, model: [{ role: "toolResult", toolCallId: "read-1", toolName: "read", content: [{ type: "text", text: "finished" }], isError: false, timestamp: 1 }] }]);
 		expect(f.output.get("resumed")).toContain('[tool] read {"path":"file.ts"} — finished');
 		expect(f.output.get("resumed")).not.toContain("already displayed input");
 		await f.monitor.close();
@@ -704,10 +752,6 @@ describe("bounded Herdr display slots", () => {
 		const f = setup(3);
 
  for (const name of ["a", "b", "c"]) {f.add(name);}
-
-		const rows = (heights: Array<number>) => heights.map((height, index) => ({
-			paneId: `w1:p${index + 2}`, rect: { x: 100, y: heights.slice(0, index).reduce((a, b) => a + b, 0), width: 100, height },
-		}));
 
 		vi.mocked(f.api.paneLayout).mockResolvedValueOnce(rows([30, 15, 15])).mockResolvedValue(rows([20, 20, 20]));
 		await f.monitor.refresh();

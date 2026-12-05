@@ -167,16 +167,24 @@ function ensureStateContract(state: ManagedAgentsState): ManagedAgentsState { st
 
  return state; }
 
+function isRequestWithId(value: unknown): value is { requestId: string } {
+	return value !== null && typeof value === "object" && !Array.isArray(value)
+		&& "requestId" in value && typeof value.requestId === "string";
+}
+
+function isModelGetter(models: HarnessOptions["models"]): models is () => Models {
+	return typeof models === "function";
+}
+
 /** Derive work-activity from live runs and durable submissions, not report-task liveness. */
 async function refreshWork(tx: Tx, agent: ManagedAgentRecord): Promise<boolean> {
 	const live = await tx.doc(LiveDoc, agent.conversationId);
-	const legacy = agent.workReporterTaskIds == null;
+	const legacy = agent.workReporterTaskIds === null || agent.workReporterTaskIds === undefined;
 
 	const requests = await Promise.all((agent.workReporterTaskIds ?? agent.reporterTaskIds ?? []).map(async (taskId) => {
 		const task = await tx.task(taskId);
 
-		const requestId = task?.input !== null && typeof task?.input === "object" && !Array.isArray(task.input)
-			&& typeof task.input.requestId === "string" ? task.input.requestId : undefined;
+		const requestId = isRequestWithId(task?.input) ? task.input.requestId : undefined;
 
 		const submission = requestId === undefined ? undefined : await tx.submissionByRequest(agent.conversationId, requestId);
 
@@ -208,7 +216,7 @@ async function refreshWork(tx: Tx, agent: ManagedAgentRecord): Promise<boolean> 
 	} else {
 		const entries = requests.flatMap(({ submission }) => submission?.entry === undefined ? [] : [submission.entry]);
 
-		if (agent.workStart != null) {entries.push(agent.workStart);}
+		if (agent.workStart !== null && agent.workStart !== undefined) {entries.push(agent.workStart);}
 
 		if (live.run?.first !== undefined) {entries.push(live.run.first);}
 
@@ -366,6 +374,8 @@ export class ManagedAgentService {
 
 				if (!(await refreshWork(tx, agent))) { agent.workKey = operationId; agent.workStart = null; agent.workReporterTaskIds = []; }
 
+				agent.workReporterTaskIds ??= [];
+
 				agent.incomingCount = (agent.incomingCount ?? 0) + 1; agent.latestTask = message; agent.fresh = false;
 				agent.reporterTaskIds ??= [];
 
@@ -374,7 +384,7 @@ export class ManagedAgentService {
 					requestId: `managed-agent:${operationId}`, reportId: operationId,
 				}, { ownership: { kind: "conversation" }, background: true });
 
-				agent.reporterTaskIds.push(reporterTaskId); agent.workReporterTaskIds!.push(reporterTaskId);
+				agent.reporterTaskIds.push(reporterTaskId); agent.workReporterTaskIds.push(reporterTaskId);
 
 				return { reporterTaskId, requestId: `managed-agent:${operationId}`, conversationId: agent.conversationId };
 			}, context);
@@ -450,7 +460,7 @@ export class ManagedAgentService {
 
 		if (models === undefined) {throw new Error("The runtime was opened without a model catalog.");}
 
-		return typeof models === "function" ? models() : models;
+		return isModelGetter(models) ? models() : models;
 	}
 
 	async #hasPendingReporter(record: ManagedAgentRecord): Promise<boolean> {
@@ -506,10 +516,14 @@ export class ManagedAgentService {
 
 			for (const [name, agent] of Object.entries(state.agents)) {
 				const active = await refreshWork(tx, agent);
+
 				const summary: ManagedAgentActivitySummary = { name, conversationId: agent.conversationId, active,
 					workOrder: agent.workReporterTaskIds?.[0] ?? agent.reporterTaskIds?.at(-1) ?? agent.conversationId };
-				if (agent.workStart != null) {summary.workStart = agent.workStart;}
-				if (agent.workKey != null) {summary.workKey = agent.workKey;}
+
+				if (agent.workStart !== null && agent.workStart !== undefined) {summary.workStart = agent.workStart;}
+
+				if (agent.workKey !== null && agent.workKey !== undefined) {summary.workKey = agent.workKey;}
+
 				summaries.push(summary);
 			}
 
@@ -593,11 +607,9 @@ export class ManagedAgentService {
 }
 
 export function isManagedReport(value: unknown): value is ManagedReportRecord {
-	// SAFETY: Preserve the validated boundary type for this assertion.
-	return value !== null && typeof value === "object" && typeof (value as ManagedReportRecord).id === "string";
+	return value !== null && typeof value === "object" && "id" in value && typeof value.id === "string";
 }
 
 export function isAssistantMessage(value: unknown): value is AssistantMessage {
-	// SAFETY: Preserve the validated boundary type for this assertion.
-	return value !== null && typeof value === "object" && (value as AssistantMessage).role === "assistant";
+	return value !== null && typeof value === "object" && "role" in value && value.role === "assistant";
 }

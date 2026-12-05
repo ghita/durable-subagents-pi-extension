@@ -17,8 +17,7 @@ describe("/agents command parsing", () => {
 		expect(() => parseAgentsCommand("panes")).toThrow(/Unknown \/agents action/);
 	});
 
-	it.each(["-1", "+1", "1.5", "NaN", "Infinity", "1e2", "0x10", "9007199254740992", "1 2", '""'])
-	("rejects invalid budget %s", (argument) => {
+	it.each(["-1", "+1", "1.5", "NaN", "Infinity", "1e2", "0x10", "9007199254740992", "1 2", '""'])("rejects invalid budget %s", (argument) => {
 		expect(() => parseAgentsCommand(`herdr panes ${argument}`)).toThrow(/nonnegative safe integer/);
 	});
 });

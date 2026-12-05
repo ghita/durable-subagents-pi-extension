@@ -1,54 +1,90 @@
 import { resolve } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { DurableSubagentsContext, DurableSubagentsPi } from "../src/index.ts";
+import type { ManagedRuntimeContext, ManagedRuntimePi, ManagedSessionRuntime } from "../src/runtime.ts";
+import type { DurableSubagentsDependencies } from "../src/index.ts";
+
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+interface ManagedServiceFixture {
+	list(): Promise<ReadonlyArray<unknown>>;
+}
+
+interface HerdrMonitorFixture {
+	paneLimit: number | undefined;
+	setPaneLimit(limit: number): Promise<void>;
+}
+
 const mocks = vi.hoisted(() => ({
-	open: vi.fn(),
-	databaseExists: vi.fn(),
-	setLimit: vi.fn(),
-	close: vi.fn(),
-	reportError: vi.fn(),
-}));
-
-vi.mock("../src/storage-path.ts", async () => ({
-	...(await vi.importActual<typeof import("../src/storage-path.ts")>("../src/storage-path.ts")),
-	durableDatabaseExists: mocks.databaseExists,
-}));
-
-vi.mock("../src/runtime.ts", async () => ({
-	...(await import("../src/storage-path.ts")),
-	openManagedSessionRuntime: mocks.open,
+	open: vi.fn<(pi: ManagedRuntimePi, context: ManagedRuntimeContext, paneLimit?: number) => Promise<ManagedSessionRuntime>>(),
+	databaseExists: vi.fn<(sessionFile: string | undefined) => Promise<boolean>>(),
+	setLimit: vi.fn<(limit: number) => Promise<void>>(),
+	close: vi.fn<() => Promise<void>>(),
+	reportError: vi.fn<(error: Error) => void>(),
 }));
 
 import durableSubagents from "../src/index.ts";
 
+function isManagedService(value: ManagedServiceFixture): value is ManagedSessionRuntime["service"] {
+	return typeof value === "object" && value !== null && "list" in value;
+}
+
+function isHerdrMonitor(value: HerdrMonitorFixture): value is NonNullable<ManagedSessionRuntime["herdrMonitor"]> {
+	return typeof value === "object" && value !== null && "paneLimit" in value && "setPaneLimit" in value;
+}
+
+const dependencies: DurableSubagentsDependencies = {
+	openManagedSessionRuntime: mocks.open,
+	durableDatabaseExists: mocks.databaseExists,
+};
+
 async function extension() {
-	const commands = new Map<string, any>();
-	const handlers = new Map<string, any>();
+	const commands = new Map<string, { description?: string; getArgumentCompletions?: (prefix: string) => Array<{ value: string; label: string }> | null | Promise<Array<{ value: string; label: string }> | null>; handler(args: string, context: DurableSubagentsContext): Promise<void> }>();
+	const handlers = new Map<string, Parameters<DurableSubagentsPi["on"]>[1]>();
 	const notify = vi.fn();
 	let sessionFile = resolve("session-a.jsonl");
 
-	// SAFETY: Preserve the validated boundary type for this assertion.
-	const context = {
-		mode: "print", hasUI: true, ui: { notify },
-		sessionManager: { getSessionFile: () => sessionFile },
-	} as unknown as ExtensionContext;
+	const context: DurableSubagentsContext = {
+		mode: "print", hasUI: true, cwd: process.cwd(),
+		ui: { notify, setFooter: () => undefined },
+		sessionManager: {
+			getSessionFile: () => sessionFile,
+			getEntries: () => [],
+			getCwd: () => process.cwd(),
+			getLeafId: () => null,
+			getSessionName: () => undefined,
+		},
+		model: undefined,
+		thinkingLevel: "off",
+		getContextUsage: () => undefined,
+	};
 
-	// SAFETY: Preserve the validated boundary type for this assertion.
-	const pi = {
-		registerCommand: (name: string, command: any) => commands.set(name, command),
+	const pi: DurableSubagentsPi = {
+		registerCommand: (name, command) => { commands.set(name, command); },
 		registerTool: () => undefined,
-		on: (name: string, handler: any) => handlers.set(name, handler),
-	} as unknown as ExtensionAPI;
+		on: (name, handler) => { handlers.set(name, handler);
 
-	await durableSubagents(pi);
+ return () => undefined; },
+		sendMessage: () => undefined,
+		getThinkingLevel: () => "off",
+	};
+
+	await durableSubagents(pi, dependencies);
 	const command = commands.get("agents");
+	const startHandler = handlers.get("session_start");
+	const stopHandler = handlers.get("session_shutdown");
+
+	if (command === undefined) {throw new Error("Missing agents command fixture.");}
+
+	if (startHandler === undefined) {throw new Error("Missing session start handler fixture.");}
+
+	if (stopHandler === undefined) {throw new Error("Missing session shutdown handler fixture.");}
 
 	return {
 		run: (args: string) => command.handler(args, context),
-		complete: (prefix: string) => command.getArgumentCompletions(prefix),
-		start: (reason = "resume") => handlers.get("session_start")({ reason }, context),
-		stop: () => handlers.get("session_shutdown")({}, context),
+		complete: async (prefix: string) => await command.getArgumentCompletions?.(prefix) ?? null,
+		start: (reason = "resume") => startHandler({ type: "session_start", reason }, context),
+		stop: () => stopHandler({ type: "session_shutdown" }, context),
 		switchSession: () => { sessionFile = resolve("session-b.jsonl"); },
 		notify,
 	};
@@ -65,10 +101,21 @@ beforeEach(() => {
 			async setPaneLimit(limit: number) { await mocks.setLimit(limit); monitor.paneLimit = limit; },
 		};
 
+		const sessionFile = context.sessionManager.getSessionFile() ?? "session.sqlite";
+		const serviceCandidate = { list: async () => [] };
+		const monitorCandidate = monitor;
+
+		if (!isManagedService(serviceCandidate)) {throw new Error("Invalid managed service fixture.");}
+
+		if (!isHerdrMonitor(monitorCandidate)) {throw new Error("Invalid Herdr monitor fixture.");}
+
 		return {
-			sessionFile: context.sessionManager.getSessionFile(),
-			service: { list: async () => [] }, herdrMonitor: monitor,
-			close: mocks.close, reportDisplayError: mocks.reportError,
+			sessionFile,
+			databasePath: `${sessionFile}.sqlite`,
+			service: serviceCandidate,
+			herdrMonitor: monitorCandidate,
+			close: mocks.close,
+			reportDisplayError: mocks.reportError,
 		};
 	});
 });

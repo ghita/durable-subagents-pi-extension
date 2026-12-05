@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import { join, relative, sep } from "node:path";
 import { isMap, isScalar, parseDocument } from "yaml";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 
 export const DURABLE_TOOL_NAMES = ["read", "write", "edit", "bash"] as const;
 
@@ -36,47 +38,61 @@ export interface PresetCatalog {
 }
 
 const PRESET_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-const THINKING_LEVELS = new Set<ModelThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies ReadonlyArray<ModelThinkingLevel>;
+
+const PRESET_SETTINGS_SCHEMA = Type.Object({
+	name: Type.Optional(Type.Unknown()),
+	description: Type.Optional(Type.Unknown()),
+	model: Type.Optional(Type.Unknown()),
+	effort: Type.Optional(Type.Unknown()),
+	thinking: Type.Optional(Type.Unknown()),
+	tools: Type.Optional(Type.Unknown()),
+	codemode: Type.Optional(Type.Unknown()),
+}, { additionalProperties: true });
+
+const STRING_SCHEMA = Type.String();
+const STRING_ARRAY_SCHEMA = Type.Array(Type.String());
+const BOOLEAN_SCHEMA = Type.Boolean();
+const NODE_ERROR_SCHEMA = Type.Object({ code: Type.String() });
 const SETTINGS_KEYS = new Set(["name", "description", "tools", "model", "effort", "thinking", "codemode"]);
 
 export function isValidPresetId(id: string): boolean {
 	return PRESET_ID.test(id);
 }
 
-function parseModelReference(value: unknown): AgentPreset["model"] {
-	if (typeof value !== "string" || value.trim() !== value || /\s/.test(value)) {
+function parseModelReference(modelReference: string): AgentPreset["model"] {
+	if (modelReference.trim() !== modelReference || /\s/.test(modelReference)) {
 		throw new Error('"model" must be "inherit" or a provider/model-id string without whitespace');
 	}
 
-	const separator = value.indexOf("/");
+	const separator = modelReference.indexOf("/");
 
-	if (separator < 1 || separator === value.length - 1) {
+	if (separator < 1 || separator === modelReference.length - 1) {
 		throw new Error('"model" must be "inherit" or have the form provider/model-id');
 	}
 
-	return { provider: value.slice(0, separator), modelId: value.slice(separator + 1) };
+	return { provider: modelReference.slice(0, separator), modelId: modelReference.slice(separator + 1) };
 }
 
-function parseTools(value: unknown): ReadonlyArray<DurableToolName> {
-	if (!Array.isArray(value) || !value.every((tool) => typeof tool === "string")) {
-		throw new Error('"tools" must be an array of durable-native tool names');
-	}
-
+function parseTools(rawTools: ReadonlyArray<string>): ReadonlyArray<DurableToolName> {
 	const seen = new Set<string>();
 
-	for (const tool of value) {
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		if (!(DURABLE_TOOL_NAMES as ReadonlyArray<string>).includes(tool)) {
+	const tools: Array<DurableToolName> = [];
+
+	for (const tool of rawTools) {
+		const supportedTool = DURABLE_TOOL_NAMES.find((name) => name === tool);
+
+		if (supportedTool === undefined) {
 			throw new Error(`Unsupported durable tool "${tool}". Allowed tools: ${DURABLE_TOOL_NAMES.join(", ")}`);
 		}
 
-		if (seen.has(tool)) {throw new Error(`Duplicate tool "${tool}" in preset`);}
+		if (seen.has(supportedTool)) {throw new Error(`Duplicate tool "${tool}" in preset`);}
 
-		seen.add(tool);
+		seen.add(supportedTool);
+		tools.push(supportedTool);
 	}
 
-	// SAFETY: Preserve the validated boundary type for this assertion.
-	return value as Array<DurableToolName>;
+	return tools;
 }
 
 interface PresetSettings {
@@ -109,12 +125,9 @@ function parseFrontmatter(markdown: string): ParsedDocument {
 
 	const value: unknown = document.toJS({ maxAliasCount: 0 });
 
-	if (value === null || typeof value !== "object" || Array.isArray(value)) {
-		throw new Error("YAML frontmatter must be a mapping");
-	}
+	if (!Value.Check(PRESET_SETTINGS_SCHEMA, value)) {throw new Error("YAML frontmatter must be a mapping");}
 
-	// SAFETY: Preserve the validated boundary type for this assertion.
-	return { settings: value as PresetSettings, body: lines.slice(closingLine + 1).join("\n").trim() };
+	return { settings: value, body: lines.slice(closingLine + 1).join("\n").trim() };
 }
 
 /** Parse one complete named agent Markdown definition. */
@@ -127,17 +140,17 @@ export function parseAgentPreset(markdown: string): AgentPreset {
 
 	const rawId = settings.name;
 
-	if (typeof rawId !== "string" || rawId.trim() !== rawId || !isValidPresetId(rawId)) {
+	if (!Value.Check(STRING_SCHEMA, rawId) || rawId.trim() !== rawId || !isValidPresetId(rawId)) {
 		throw new Error('"name" must be a preset ID: 1–64 ASCII letters, numbers, "_", or "-", beginning with a letter or number');
 	}
 
-	if (typeof settings.description !== "string" || settings.description.trim() === "") {
+	if (!Value.Check(STRING_SCHEMA, settings.description) || settings.description.trim() === "") {
 		throw new Error('"description" is required and must be a non-empty string');
 	}
 
 	if (body.length === 0) {throw new Error("Preset instruction body must not be empty");}
 
-	if (Object.hasOwn(settings, "model") && typeof settings.model !== "string") {
+	if (Object.hasOwn(settings, "model") && !Value.Check(STRING_SCHEMA, settings.model)) {
 		throw new Error('"model" must be "inherit" or provider/model-id');
 	}
 
@@ -147,37 +160,48 @@ export function parseAgentPreset(markdown: string): AgentPreset {
 
 	const rawEffort = settings.effort ?? settings.thinking;
 
-	if (typeof rawEffort !== "string") {throw new Error('"effort" (or the Pi-native "thinking" alias) is required and must be "inherit" or a supported Pi thinking level');}
+	if (!Value.Check(STRING_SCHEMA, rawEffort)) {throw new Error('"effort" (or the Pi-native "thinking" alias) is required and must be "inherit" or a supported Pi thinking level');}
 
 	let tools: ReadonlyArray<DurableToolName> | undefined;
 
-	if (Object.hasOwn(settings, "tools")) {tools = parseTools(settings.tools);}
+	if (Object.hasOwn(settings, "tools")) {
+		if (!Value.Check(STRING_ARRAY_SCHEMA, settings.tools)) {throw new Error('"tools" must be an array of durable-native tool names');}
 
-	if (Object.hasOwn(settings, "codemode") && typeof settings.codemode !== "boolean") {
+		tools = parseTools(settings.tools);
+	}
+
+	if (Object.hasOwn(settings, "codemode") && !Value.Check(BOOLEAN_SCHEMA, settings.codemode)) {
 		throw new Error('"codemode" must be a boolean');
 	}
 
 	let model: AgentPreset["model"];
 
-	if (settings.model !== undefined && settings.model !== "inherit") {model = parseModelReference(settings.model);}
+	if (Object.hasOwn(settings, "model")) {
+		if (!Value.Check(STRING_SCHEMA, settings.model)) {throw new Error('"model" must be "inherit" or provider/model-id');}
+
+		if (settings.model !== "inherit") {model = parseModelReference(settings.model);}
+	}
 
 	let thinking: ModelThinkingLevel | undefined;
 
 	if (rawEffort !== "inherit") {
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		if (!THINKING_LEVELS.has(rawEffort as ModelThinkingLevel)) {
-			throw new Error(`Unsupported effort level "${rawEffort}"`);
-		}
+		const supportedThinking = THINKING_LEVELS.find((level) => level === rawEffort);
 
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		thinking = rawEffort as ModelThinkingLevel;
+		if (supportedThinking === undefined) {throw new Error(`Unsupported effort level "${rawEffort}"`);}
+
+		thinking = supportedThinking;
 	}
 
 	const preset: AgentPreset = { id: rawId, description: settings.description, instructions: body };
+
 	if (tools !== undefined) {preset.tools = tools;}
+
 	if (model !== undefined) {preset.model = model;}
+
 	if (thinking !== undefined) {preset.thinking = thinking;}
-	if (typeof settings.codemode === "boolean") {preset.codemode = settings.codemode;}
+
+	if (Value.Check(BOOLEAN_SCHEMA, settings.codemode)) {preset.codemode = settings.codemode;}
+
 	return preset;
 }
 
@@ -222,7 +246,7 @@ export async function loadPresetCatalog(agentDir: string): Promise<PresetCatalog
 		files = await markdownFiles(directory);
 	} catch (error) {
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") {return { entries: new Map(), valid: new Map() };}
+		if (Value.Check(NODE_ERROR_SCHEMA, error) && error.code === "ENOENT") {return { entries: new Map(), valid: new Map() };}
 
 		throw new Error(`Unable to read preset directory ${directory}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 	}
@@ -256,14 +280,13 @@ export async function loadPresetCatalog(agentDir: string): Promise<PresetCatalog
 
 			const settings: unknown = document.toJS({ maxAliasCount: 0 });
 
-			if (settings === null || typeof settings !== "object" || Array.isArray(settings)) {continue;} // No mapping means no `name` field.
+			if (!Value.Check(PRESET_SETTINGS_SCHEMA, settings)) {continue;} // No mapping means no `name` field.
 
-			// SAFETY: Preserve the validated boundary type for this assertion.
-			const rawName = (settings as PresetSettings).name;
+			const rawName = settings.name;
 
 			if (rawName === undefined) {continue;}
 
-			if (typeof rawName !== "string") {
+			if (!Value.Check(STRING_SCHEMA, rawName)) {
 				const invalidNameKey = String(rawName);
 				const definitionsForName = definitions.get(invalidNameKey) ?? [];
 				definitionsForName.push({ file, error: '"name" must be a preset ID string' });
@@ -306,8 +329,13 @@ export async function loadPresetCatalog(agentDir: string): Promise<PresetCatalog
 			continue;
 		}
 
+		if (definition.source === undefined) {
+			entries.set(id, { error: "Preset source is unavailable.", file: definition.file });
+			continue;
+		}
+
 		try {
-			const preset = parseAgentPreset(definition.source!);
+			const preset = parseAgentPreset(definition.source);
 			entries.set(id, { preset, file: definition.file });
 		} catch (error) {
 			entries.set(id, { error: error instanceof Error ? error.message : String(error), file: definition.file });
@@ -370,7 +398,7 @@ async function packagedPresetDirectory(agentsDirectory: string): Promise<string>
 			return directory;
 		} catch (error) {
 			// SAFETY: Preserve the validated boundary type for this assertion.
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") {throw error;}
+			if (!Value.Check(NODE_ERROR_SCHEMA, error) || error.code !== "EEXIST") {throw error;}
 
 			try {
 				const existing = await lstat(directory);
@@ -378,7 +406,7 @@ async function packagedPresetDirectory(agentsDirectory: string): Promise<string>
 				if (existing.isDirectory() && !existing.isSymbolicLink()) {return directory;}
 			} catch (statError) {
 				// SAFETY: Preserve the validated boundary type for this assertion.
-				if ((statError as NodeJS.ErrnoException).code !== "ENOENT") {throw statError;}
+				if (!Value.Check(NODE_ERROR_SCHEMA, statError) || statError.code !== "ENOENT") {throw statError;}
 			}
 		}
 	}
@@ -392,6 +420,9 @@ async function publishPackagedPreset(
 ): Promise<"installed" | "already-installed"> {
 	const temporaryFile = join(installDirectory, `.${preset.id}-${randomUUID()}.tmp`);
 	let staged = false;
+	let outcome: "installed" | "already-installed" | undefined;
+	let failure: unknown;
+	let failed = false;
 
 	try {
 		// Write and close the complete source before atomically publishing its final .md link.
@@ -401,33 +432,39 @@ async function publishPackagedPreset(
 		try { await handle.writeFile(source, { encoding: "utf8" }); }
 		finally { await handle.close(); }
 
-		for (let suffix = 0; ; suffix += 1) {
+		for (let suffix = 0; outcome === undefined; suffix += 1) {
 			const filename = suffix === 0 ? `${preset.id}.md` : `${preset.id}-${suffix}.md`;
 
 			try {
 				await link(temporaryFile, join(installDirectory, filename));
-
-				return "installed";
+				outcome = "installed";
 			} catch (error) {
-				// SAFETY: Preserve the validated boundary type for this assertion.
-				if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+				if (!Value.Check(NODE_ERROR_SCHEMA, error) || error.code !== "EEXIST") {
 					throw new Error(`Unable to install packaged preset "${preset.id}": ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 				}
 
 				// link() exposes only a fully written file, so a concurrent installer can safely
 				// rescan frontmatter here rather than mistaking its publication for a filename clash.
-				if ((await loadPresetCatalog(agentDir)).entries.has(preset.id)) {return "already-installed";}
+				if ((await loadPresetCatalog(agentDir)).entries.has(preset.id)) {outcome = "already-installed";}
 			}
 		}
-	} finally {
-		if (staged) {
-			try { await unlink(temporaryFile); }
-			catch (error) {
-				// SAFETY: Preserve the validated boundary type for this assertion.
-				if ((error as NodeJS.ErrnoException).code !== "ENOENT") {throw error;}
-			}
+	} catch (error) {
+		failure = error;
+		failed = true;
+	}
+
+	if (staged) {
+		try { await unlink(temporaryFile); }
+		catch (error) {
+			if (!Value.Check(NODE_ERROR_SCHEMA, error) || error.code !== "ENOENT") {throw error;}
 		}
 	}
+
+	if (failed) {throw failure;}
+
+	if (outcome === undefined) {throw new Error("Preset publication completed without a result.");}
+
+	return outcome;
 }
 
 export async function installPackagedPresets(

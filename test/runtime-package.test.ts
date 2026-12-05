@@ -125,21 +125,8 @@ describe("independent Durable managed-agent runtime package", () => {
 		const closeStorage = vi.spyOn(storage, "close");
 		const failOpenTasks = vi.fn(async () => { throw new Error("injected scheduler-open failure"); });
 
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		const failingStorage = new Proxy(storage, {
-			get(target, property) {
-				if (property === "scanTasks") {return failOpenTasks;}
-
-				const storageTarget: Storage = target;
-
-				const value: unknown = typeof property === "string" && property in storageTarget
-					// SAFETY: Property was verified against the Storage key contract above.
-					? storageTarget[property as keyof Storage]
-					: undefined;
-
-				return typeof value === "function" ? value.bind(target) : value;
-			},
-		}) as Storage;
+		const failingStorage = storage;
+		vi.spyOn(failingStorage, "scanTasks").mockImplementation(failOpenTasks);
 
 		await expect(openManagedAgentRuntime(openOptions(failingStorage, modelSetup())))
 			.rejects.toThrow(/injected scheduler-open failure/);

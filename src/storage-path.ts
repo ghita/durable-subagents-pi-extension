@@ -1,5 +1,9 @@
 import { access } from "node:fs/promises";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { basename, dirname, extname, resolve } from "node:path";
+
+const NODE_ERROR_SCHEMA = Type.Object({ code: Type.String() }, { additionalProperties: true });
 
 export const PERSISTENT_SESSION_REQUIRED = "Persistent Pi session required: durable subagents cannot run in an ephemeral session.";
 
@@ -31,8 +35,7 @@ async function pathExists(path: string): Promise<boolean> {
 
 		return true;
 	} catch (error) {
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {return false;}
+		if (Value.Check(NODE_ERROR_SCHEMA, error) && error.code === "ENOENT") {return false;}
 
 		throw error;
 	}

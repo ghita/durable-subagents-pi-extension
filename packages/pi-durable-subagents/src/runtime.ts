@@ -54,6 +54,14 @@ export interface ManagedAgentRuntime {
 
 const LEGACY_DOCUMENT_KIND = "app.durable-subagents";
 
+function isStorageKey(property: PropertyKey, storage: Storage): property is keyof Storage {
+	return typeof property === "string" && property in storage;
+}
+
+function isFunction(value: unknown): value is (...args: Array<unknown>) => void {
+	return typeof value === "function";
+}
+
 /** Guard the caller-owned backend against Harness.open() cleanup followed by this wrapper's fallback cleanup. */
 function transferStorage(storage: Storage): Storage {
 	let closeResult: Promise<void> | undefined;
@@ -68,12 +76,9 @@ function transferStorage(storage: Storage): Storage {
 		get(target, property) {
 			if (property === "close") {return closeOnce;}
 
-			const value: unknown = typeof property === "string" && property in target
-				// SAFETY: Property is constrained to a key of the Storage interface.
-				? target[property as keyof Storage]
-				: undefined;
+			const value: unknown = isStorageKey(property, target) ? target[property] : undefined;
 
-			return typeof value === "function" ? value.bind(target) : value;
+			return isFunction(value) ? value.bind(target) : value;
 		},
 	});
 }
@@ -162,6 +167,9 @@ export async function openManagedAgentRuntime(options: OpenManagedAgentRuntimeOp
 			harness, root, cwd: options.cwd, models: options.models, telemetry: options.telemetry,
 		});
 
+		const openedHarness = harness;
+		const runtimeSandbox = sandbox;
+
 		harness.resume();
 
 		return {
@@ -172,8 +180,8 @@ export async function openManagedAgentRuntime(options: OpenManagedAgentRuntimeOp
 
 				closed = true;
 
-				try { await harness!.close(BACKGROUND_CONTEXT); }
-				finally { await sandbox!.close(); }
+				try { await openedHarness.close(BACKGROUND_CONTEXT); }
+				finally { await runtimeSandbox.close(); }
 			},
 		};
 	} catch (error) {

@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
@@ -48,9 +48,14 @@ it("real Durable work yields its display while its completed report is still pen
 
 		await root.commit(async (tx) => { await tx.doc(SubagentsDoc, root.id); }, BACKGROUND_CONTEXT);
 
+		const runtime = await ModelRuntime.create({ refreshOnCreate: false, modelsPath: null });
+		const modelRegistry = new ModelRegistry(runtime);
+		modelRegistry.registerProvider(faux.provider);
+		vi.spyOn(modelRegistry, "find").mockReturnValue(model);
+		vi.spyOn(modelRegistry, "hasConfiguredAuth").mockReturnValue(true);
+
 		const service = new AgentService({ harness, root, cwd, presets: { entries: new Map(), valid: new Map() },
-			// SAFETY: Preserve the validated boundary type for this assertion.
-			modelRegistry: { find: () => model, hasConfiguredAuth: () => true } as unknown as ModelRegistry,
+			modelRegistry,
 			parentModel, parentThinking: "off",
 		});
 
@@ -88,7 +93,7 @@ it("real Durable work yields its display while its completed report is still pen
 		});
 		const herdrSubscription = feed.subscribe((event) => monitor!.applyActivity(event));
 		unsubscribeHerdr = herdrSubscription.unsubscribe;
-		await monitor.applyActivity(herdrSubscription.snapshot);
+		monitor.applyActivity(herdrSubscription.snapshot);
 		// Hold execution until the first active agent is allocated a pane.
 		const first = await service.spawn("first", undefined, "Finish this short task.");
 		await feed.refresh();

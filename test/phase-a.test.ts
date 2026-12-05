@@ -1,11 +1,28 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
-import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
+import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { DeferredHandle, Model } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { createPiModelBridge } from "../src/model-bridge.ts";
 import { deliverPiReport, hasPiReportEntry, SUBAGENT_REPORT_TYPE } from '../src/report-delivery.ts';
 import type { ManagedReport, PiReportMessage, ReportEntryLike } from '../src/report-delivery.ts';
 
-// SAFETY: Preserve the validated boundary type for this assertion.
+function makeTransport() {
+	const entries: Array<ReportEntryLike> = [];
+	const sent: Array<PiReportMessage> = [];
+
+	const transport = {
+		getEntries: () => [...entries],
+		sendMessage: vi.fn((message: PiReportMessage) => {
+			sent.push(message);
+			entries.push({ type: "custom_message", customType: message.customType, details: message.details });
+		}),
+		waitForRecorded: async (id: string) => hasPiReportEntry(entries, id),
+	};
+
+	return { entries, sent, transport };
+}
+
 const model = {
 	id: "test-model",
 	provider: "test-provider",
@@ -17,72 +34,53 @@ const model = {
 	reasoning: false,
 	contextWindow: 16_000,
 	maxTokens: 1000,
-} as Model<"openai-responses">;
-
-// SAFETY: Preserve the validated boundary type for this assertion.
-const answer = {
-	role: "assistant",
-	content: [{ type: "text", text: "bridge works" }],
-	api: "openai-responses",
-	provider: "test-provider",
-	model: model.id,
-	usage: { input: 1, output: 2, totalTokens: 3, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-	stopReason: "stop",
-	timestamp: Date.now(),
-} as AssistantMessage;
+} satisfies Model<"openai-responses">;
 
 describe("Phase A model bridge", () => {
 	it("forwards model lookup and streaming to Pi's registry without owning credentials", async () => {
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		const requestContext = { messages: [] } as never;
+		const requestContext = { messages: [] };
 		const requestOptions = { signal: new AbortController().signal };
 
-		interface DeferredAssistantStream {
-			result(): Promise<AssistantMessage>;
-		}
-
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		const stream = { result: vi.fn().mockResolvedValue(answer) } as unknown as DeferredAssistantStream;
-
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		const registry = {
-			find: vi.fn().mockReturnValue(model),
-			streamSimple: vi.fn().mockReturnValue(stream),
-		} as unknown as ModelRegistry;
+		const faux = fauxProvider({ provider: "test-provider", tokensPerSecond: 100_000, models: [{ id: model.id }] });
+		faux.setResponses([fauxAssistantMessage("bridge works")]);
+		const providerModels = createModels();
+		providerModels.setProvider(faux.provider);
+		const runtime = await ModelRuntime.create({ refreshOnCreate: false, modelsPath: null });
+		const registry = new ModelRegistry(runtime);
+		registry.registerProvider(faux.provider);
+		const find = vi.spyOn(registry, "find").mockReturnValue(model);
+		const streamSimple = vi.spyOn(registry, "streamSimple");
+		streamSimple.mockImplementation((selectedModel, context, options) =>
+			providerModels.streamSimple(selectedModel, context, options));
 
 		const bridge = createPiModelBridge(registry);
 
 		expect(bridge.getModel("test-provider", model.id)).toBe(model);
-		await expect(bridge.completeSimple(model, requestContext, requestOptions)).resolves.toBe(answer);
-		expect(registry.find).toHaveBeenCalledWith("test-provider", model.id);
-		expect(registry.streamSimple).toHaveBeenCalledWith(model, requestContext, requestOptions);
-		expect(stream.result).toHaveBeenCalledOnce();
+		await expect(bridge.completeSimple(model, requestContext, requestOptions)).resolves.toMatchObject({
+			role: "assistant",
+			provider: "test-provider",
+			model: model.id,
+			content: [{ type: "text", text: "bridge works" }],
+			stopReason: "stop",
+		});
+		expect(find).toHaveBeenCalledWith("test-provider", model.id);
+		expect(streamSimple).toHaveBeenCalledWith(model, requestContext, requestOptions);
 	});
 
 	it("fails explicitly rather than inventing a deferred-response credential path", async () => {
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		const registry = {
-			getRegisteredProviderIds: () => [],
-			getProvider: () => undefined,
-			getAll: () => [],
-			getAvailable: () => [],
-			find: () => undefined,
-			getModelsOfType: () => [],
-			getAvailableOfType: async () => [],
-			getModelOfType: () => undefined,
-			refresh: async () => ({ aborted: false, errors: new Map() }),
-			getProviderAuth: async () => undefined,
-			stream: vi.fn(),
-			complete: vi.fn(),
-			streamSimple: vi.fn(),
-			generateImages: vi.fn(),
-			classify: vi.fn(),
-		} as unknown as ModelRegistry;
+		const runtime = await ModelRuntime.create({ refreshOnCreate: false, modelsPath: null });
+		const registry = new ModelRegistry(runtime);
 
 		const bridge = createPiModelBridge(registry);
 
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		await expect(bridge.fetchDeferred(model, {} as never)).rejects.toThrow(/public ModelRegistry/);
+		const handle: DeferredHandle = {
+			provider: model.provider,
+			modelId: model.id,
+			api: model.api,
+			id: "deferred-test",
+		};
+
+		await expect(bridge.fetchDeferred(model, handle)).rejects.toThrow(/public ModelRegistry/);
 	});
 });
 
@@ -92,23 +90,6 @@ describe("Phase A Pi report delivery spike", () => {
 		agentName: "researcher",
 		text: "Findings are ready.",
 	};
-
-	function makeTransport() {
-		const entries: Array<ReportEntryLike> = [];
-		const sent: Array<PiReportMessage> = [];
-
-		const transport = {
-			getEntries: () => [...entries],
-			sendMessage: vi.fn((message: PiReportMessage) => {
-				sent.push(message);
-				// Simulate Pi appending the extension-authored custom message to its transcript.
-				entries.push({ type: "custom_message", customType: message.customType, details: message.details });
-			}),
-			waitForRecorded: async (id: string) => hasPiReportEntry(entries, id),
-		};
-
-		return { entries, sent, transport };
-	}
 
 	it("steers a custom report into the main turn and starts a turn when idle", async () => {
 		const { sent, transport } = makeTransport();
@@ -156,7 +137,7 @@ describe("Phase A Pi report delivery spike", () => {
 		const transport = {
 			getEntries: () => [...entries],
 			sendMessage,
-			waitForRecorded: () => new Promise<boolean>((resolve) => (release = resolve)),
+			waitForRecorded: () => new Promise<boolean>((resolve) => { release = resolve; }),
 		};
 
 		const acknowledge = vi.fn(async () => {});

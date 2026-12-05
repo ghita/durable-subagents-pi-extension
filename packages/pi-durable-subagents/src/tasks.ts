@@ -2,7 +2,7 @@ import { AssistantEntry, ToolResultEntry, UserEntry, defineExtension, defineTask
 import type { ConversationId, ContextView, EntryId, SettledSubmissionRecord, TaskId } from '@earendil-works/pi-durable';
 import { ManagedAgentsDoc } from "./state.ts";
 import { withTelemetry } from "@earendil-works/chord/context";
-import type { AssistantMessage, JsonValue, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, JsonValue, Message, ToolCall } from "@earendil-works/pi-ai";
 import type { SpanAttributes, TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { cappedContentAttributes, injectTelemetryContext, inTelemetrySpan, safeAddEvent } from "./telemetry.ts";
 
@@ -32,12 +32,40 @@ function assistantText(message: AssistantMessage | undefined): string {
 	return (message?.content ?? []).flatMap((part) => (part.type === "text" ? [part.text] : [])).join("").trim();
 }
 
+function isString(value: unknown): value is string {
+	return typeof value === "string";
+}
+
+function isNumber(value: unknown): value is number {
+	return typeof value === "number";
+}
+
+function isBoolean(value: unknown): value is boolean {
+	return typeof value === "boolean";
+}
+
+function isBigInt(value: unknown): value is bigint {
+	return typeof value === "bigint";
+}
+
+function isSymbol(value: unknown): value is symbol {
+	return typeof value === "symbol";
+}
+
+function isFunction(value: unknown): value is (...args: Array<unknown>) => void {
+	return typeof value === "function";
+}
+
 const PRIVATE_ARGUMENT_KEY = /authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|credential|headers?/i;
+
+function isJsonObject(value: JsonValue): value is { [key: string]: JsonValue } {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 
 function redactArguments(value: JsonValue): JsonValue {
 	if (Array.isArray(value)) {return value.map(redactArguments);}
 
-	if (value !== null && typeof value === "object") {
+	if (isJsonObject(value)) {
 		return Object.fromEntries(Object.entries(value).map(([key, item]) => [
 			key,
 			PRIVATE_ARGUMENT_KEY.test(key) ? "[REDACTED]" : redactArguments(item),
@@ -47,20 +75,27 @@ function redactArguments(value: JsonValue): JsonValue {
 	return value;
 }
 
-function textContent(value: { content?: unknown } | undefined): string {
-	if (typeof value?.content === "string") {return value.content;}
+function isTextContentPart(part: unknown): part is { type: "text"; text: string } {
+	return part !== null && typeof part === "object" && "type" in part && part.type === "text"
+		&& "text" in part && typeof part.text === "string";
+}
 
-	if (!Array.isArray(value?.content)) {return "";}
+function textContent(value: Message | undefined): string {
+	if (value === undefined) {return "";}
 
-	return value.content.flatMap((part) =>
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		part !== null && typeof part === "object" && (part as { type?: unknown }).type === "text"
-			// SAFETY: Preserve the validated boundary type for this assertion.
-			&& typeof (part as { text?: unknown }).text === "string"
-			// SAFETY: Preserve the validated boundary type for this assertion.
-			? [(part as { text: string }).text]
-			: [],
-	).join("");
+	const content = value.content;
+
+	if (isString(content)) {return content;}
+
+	if (!Array.isArray(content)) {return "";}
+
+	const text: Array<string> = [];
+
+	for (const part of content) {
+		if (isTextContentPart(part)) {text.push(part.text);}
+	}
+
+	return text.join("");
 }
 
 function entriesForSubmission(view: ContextView, inputEntryId: EntryId, answerEntryId?: EntryId): ContextView["entries"] {
@@ -94,8 +129,7 @@ function captureConversationContent(
 
 	for (const entry of entriesForSubmission(view, inputEntryId, answerEntryId)) {
 		if (AssistantEntry.is(entry)) {
-			// SAFETY: Preserve the validated boundary type for this assertion.
-			const message = entry.model?.[0] as AssistantMessage | undefined;
+			const message = entry.model?.[0];
 
 			if (message?.role !== "assistant") {continue;}
 
@@ -119,9 +153,7 @@ function captureConversationContent(
 		}
 
 		if (UserEntry.is(entry)) {
-			// SAFETY: Preserve the validated boundary type for this assertion.
-			const message = entry.model?.[0] as UserMessage | undefined;
-			const text = textContent(message);
+			const text = textContent(entry.model?.[0]);
 
 			if (text.trim() !== "") {safeAddEvent(span, "managed_agent.user_message", cappedContentAttributes("content", text));}
 
@@ -129,8 +161,7 @@ function captureConversationContent(
 		}
 
 		if (ToolResultEntry.is(entry)) {
-			// SAFETY: Preserve the validated boundary type for this assertion.
-			const result = entry.model?.[0] as ToolResultMessage | undefined;
+			const result = entry.model?.[0];
 
 			if (result?.role !== "toolResult") {continue;}
 
@@ -149,13 +180,16 @@ function captureConversationContent(
 					"tool.call_id": nested.id,
 					"tool.status": nested.status,
 				};
+
 				if (nested.arguments !== undefined) {
 					Object.assign(attributes, cappedContentAttributes("tool.arguments", JSON.stringify(redactArguments(nested.arguments))));
 				}
+
 				if (nested.argumentsBytes !== undefined) {
 					attributes["tool.arguments.truncated"] = true;
 					attributes["tool.arguments.original_size_bytes"] = nested.argumentsBytes;
 				}
+
 				safeAddEvent(span, "managed_agent.nested_tool_call", attributes);
 			}
 		}
@@ -249,9 +283,18 @@ export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 							// A failed status read must not replace the original submission failure.
 						}
 
-						safeAddEvent(span, "managed_agent.execution_failed", {
-							"error.type": error instanceof Error ? error.name : typeof error,
-						});
+						let errorKind = "object";
+
+						if (error instanceof Error) {errorKind = error.name;}
+						else if (error === undefined) {errorKind = "undefined";}
+						else if (isString(error)) {errorKind = "string";}
+						else if (isNumber(error)) {errorKind = "number";}
+						else if (isBoolean(error)) {errorKind = "boolean";}
+						else if (isBigInt(error)) {errorKind = "bigint";}
+						else if (isSymbol(error)) {errorKind = "symbol";}
+						else if (isFunction(error)) {errorKind = "function";}
+
+						safeAddEvent(span, "managed_agent.execution_failed", { "error.type": errorKind });
 						throw error;
 					}
 
@@ -281,9 +324,9 @@ export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 							entry.id === settled.answer && AssistantEntry.is(entry),
 						);
 
-						// SAFETY: Preserve the validated boundary type for this assertion.
-						const answer = answerEntry?.model?.[0] as AssistantMessage | undefined;
-						reportText = assistantText(answer) || "The agent finished without a text response.";
+						const answer = answerEntry?.model?.[0];
+						const assistantAnswer = answer?.role === "assistant" ? answer : undefined;
+						reportText = assistantText(assistantAnswer) || "The agent finished without a text response.";
 						await captureSubmissionContentBestEffort(span, settled.entry, settled.answer, async () => answerContext);
 					}
 

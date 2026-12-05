@@ -46,7 +46,10 @@ export function formatPresets(catalog: PresetCatalog, packagedPresets: ReadonlyA
 		.map(([id, entry]) => {
 			if (entry.error !== undefined) {return `${id} — INVALID: ${entry.error}${entry.file === undefined ? "" : ` (${entry.file})`}`;}
 
-			const preset = entry.preset!;
+			const preset = entry.preset;
+
+			if (preset === undefined) {return `${id} — INVALID: missing parsed preset` ;}
+
 			const tools = preset.tools === undefined ? "all durable tools" : `tools: ${preset.tools.join(", ")}`;
 
 			return `${id} — ${preset.description} (${tools})`;

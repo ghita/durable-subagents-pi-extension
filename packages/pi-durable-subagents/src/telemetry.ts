@@ -18,7 +18,7 @@ const warnOnce = (() => {
 
 		warned = true;
 
-		try { console.warn(`[pi-durable-subagents] ${message}`); } catch { /* optional diagnostics */ }
+		try { process.emitWarning(`[pi-durable-subagents] ${message}`); } catch { /* optional diagnostics */ }
 	};
 })();
 
@@ -44,7 +44,9 @@ export function cappedContentAttributes(key: string, value: string): SpanAttribu
 	const capped = capContent(value);
 
 	const attributes: SpanAttributes = { [key]: capped.value, [`${key}.truncated`]: capped.truncated };
+
 	if (capped.truncated) {attributes[`${key}.original_size_bytes`] = capped.originalSizeBytes;}
+
 	return attributes;
 }
 
@@ -56,28 +58,27 @@ export async function inTelemetrySpan<T>(
 ): Promise<T> {
 	if (context === undefined) {return work(undefined);}
 
-	let callbackStarted = false;
-	let result: T | undefined;
-	let resultReady = false;
+	let completed: { value: T } | undefined;
 	let workFailure: unknown;
 	let workFailed = false;
 
 	try {
 		return await context.startSpan(options, async (span) => {
-			callbackStarted = true;
+			try {
+				const value = await work(span);
+				completed = { value };
 
-			try { result = await work(span); resultReady = true;
-
- return result; }
-			catch (error) { workFailed = true; workFailure = error; throw error; }
+				return value;
+			} catch (error) {
+				workFailed = true;
+				workFailure = error;
+				throw error;
+			}
 		});
 	} catch {
 		if (workFailed) {throw workFailure;}
 
-		if (callbackStarted && resultReady) {
-			// SAFETY: callbackStarted and resultReady are set only after work returns T.
-			return result as T;
-		}
+		if (completed !== undefined) {return completed.value;}
 
 		warnOnce("Telemetry instrumentation failed; managed-agent work continues.");
 

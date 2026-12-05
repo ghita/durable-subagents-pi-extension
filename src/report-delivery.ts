@@ -1,4 +1,6 @@
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { cappedContentAttributes, extractTelemetryContext, inTelemetrySpan, safeAddEvent } from "./telemetry.ts";
 
 export const SUBAGENT_REPORT_TYPE = "durable-subagent-report";
@@ -36,14 +38,15 @@ export interface ManagedReport {
 	traceContext?: Record<string, string> | null;
 }
 
+const PiReportDetailsSchema = Type.Object({ reportId: Type.Unknown() });
+
 export function hasPiReportEntry(entries: ReadonlyArray<ReportEntryLike>, reportId: string): boolean {
 	return entries.some((entry) => {
 		if (entry.type !== "custom_message" || entry.customType !== SUBAGENT_REPORT_TYPE) {return false;}
 
-		if (entry.details === null || typeof entry.details !== "object") {return false;}
+		if (!Value.Check(PiReportDetailsSchema, entry.details)) {return false;}
 
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		return (entry.details as { reportId?: unknown }).reportId === reportId;
+		return entry.details.reportId === reportId;
 	});
 }
 

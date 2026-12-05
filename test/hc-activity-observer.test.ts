@@ -2,21 +2,21 @@ import { createHash } from "node:crypto";
 import { createServer } from 'node:net';
 import type { Server } from 'node:net';
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-
-const hcMock = vi.hoisted(() => ({ execFile: vi.fn() }));
-
-vi.mock("node:child_process", () => ({
-	execFile: Object.assign(hcMock.execFile, {
-		[Symbol.for("nodejs.util.promisify.custom")]: (file: string, args: Array<string>, options: unknown) => new Promise((resolve, reject) => {
-			hcMock.execFile(file, args, options, (error: Error | null, stdout: string, stderr: string) => error ? reject(error) : resolve({ stdout, stderr }));
-		}),
-	}),
-}));
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import type { ConversationId } from "@earendil-works/pi-durable";
 
 import { HcActivityObserver } from "../src/hc-activity-observer.ts";
 import type { ActivityEvent, AgentActivity } from "../src/activity-feed.ts";
 
 type TerminalRecord = { id: string; name: string; labels: Record<string, string>; alive: boolean; path: string };
+
+const RendererMessageSchema = Type.Object({ id: Type.String(), type: Type.String(), text: Type.Optional(Type.String()) });
+
+function parseConversationId(_name: string): ConversationId {
+	return ROOT_CONVERSATION_ID;
+}
 
 const terminals = new Map<string, TerminalRecord>();
 const servers = new Map<string, Server>();
@@ -29,7 +29,7 @@ function closeServer(path: string): Promise<void> {
 
 	if (server === undefined || !server.listening) {return Promise.resolve();}
 
-	return new Promise((resolve) => server.close(() => resolve()));
+	return new Promise((resolve) => { server.close(() => resolve()); });
 }
 
 function startServer(path: string): Promise<void> {
@@ -43,8 +43,11 @@ function startServer(path: string): Promise<void> {
 
 				if (newline < 0) {return;}
 
-				// SAFETY: Preserve the validated boundary type for this assertion.
-				const message = JSON.parse(buffered.slice(0, newline)) as { id: string; type: string; text?: string };
+				const parsed: unknown = JSON.parse(buffered.slice(0, newline));
+
+				if (!Value.Check(RendererMessageSchema, parsed)) {throw new Error("Invalid renderer message.");}
+
+				const message = parsed;
 
 				if (message.type === "reset") {output.get(path)!.push("<reset>");}
 
@@ -59,131 +62,146 @@ function startServer(path: string): Promise<void> {
 	});
 }
 
-function callbackOf(args: Array<any>): (error: Error | null, stdout?: string, stderr?: string) => void {
-	// SAFETY: Preserve the validated boundary type for this assertion.
-	return args.at(-1) as (error: Error | null, stdout?: string, stderr?: string) => void;
+const hcCalls: Array<Array<string>> = [];
+
+async function hcRunner(args: ReadonlyArray<string>): Promise<string> {
+	hcCalls.push([...args]);
+
+	if (args[0] === "ls") {
+		const labelIndex = args.indexOf("--label");
+		const filter = labelIndex < 0 ? undefined : args[labelIndex + 1];
+		const [key, value] = filter?.split("=") ?? [];
+
+		return JSON.stringify([...terminals.values()].flatMap((item) => item.alive && (filter === undefined || item.labels[key] === value) ? [{ id: item.id }] : []));
+	}
+
+	if (args[0] === "get") {
+		const terminal = [...terminals.values()].find((item) => item.id === args[1] || item.name === args[1]);
+
+		if (terminal === undefined) {throw new Error("terminal not found");}
+
+		return JSON.stringify(terminal);
+	}
+
+	if (args[0] === "run") {
+		const nameIndex = args.indexOf("--name");
+		const name = nameIndex >= 0 ? args[nameIndex + 1] : undefined;
+
+		if (name === undefined) {throw new Error("HC run missing terminal name.");}
+
+		const labels: Record<string, string> = {};
+
+		for (let index = 0; index < args.length; index++) {
+			if (args[index] === "--label") {
+				const label = args[index + 1];
+
+				if (label === undefined) {throw new Error("HC run missing label.");}
+
+				const separator = label.indexOf("=");
+
+				if (separator < 0) {throw new Error("Invalid HC label.");}
+
+				labels[label.slice(0, separator)] = label.slice(separator + 1);
+			}
+		}
+
+		const path = args.at(-1);
+
+		if (path === undefined) {throw new Error("HC run missing renderer path.");}
+
+		const terminal: TerminalRecord = { id: `t${++nextId}`, name, labels, alive: true, path };
+		terminals.set(terminal.id, terminal);
+		output.set(path, []);
+		await startServer(path);
+
+		return "";
+	}
+
+	if (args[0] === "label") {
+		const terminal = [...terminals.values()].find((item) => item.id === args[1]);
+
+		if (terminal === undefined) {throw new Error("terminal not found");}
+
+		const label = args[2];
+
+		if (label === undefined) {throw new Error("HC label missing.");}
+
+		const separator = label.indexOf("=");
+
+		if (separator < 0) {throw new Error("Invalid HC label.");}
+
+		const key = label.slice(0, separator);
+		const value = label.slice(separator + 1);
+
+		if (value === "") {delete terminal.labels[key];} else {terminal.labels[key] = value;}
+
+		return "";
+	}
+
+	if (args[0] === "kill") {
+		const terminal = [...terminals.values()].find((item) => item.id === args[1]);
+
+		if (terminal === undefined) {throw new Error("terminal not found");}
+
+		terminal.alive = false;
+		await closeServer(terminal.path);
+
+		return "";
+	}
+
+	if (args[0] === "rm") {return "";}
+
+	throw new Error(`unexpected hc command: ${args.join(" ")}`);
 }
 
 beforeEach(() => {
+	hcCalls.length = 0;
 	terminals.clear();
 	output.clear();
 	nextId = 0;
-	hcMock.execFile.mockReset();
-	hcMock.execFile.mockImplementation((file: string, args: Array<string>, ...rest: Array<any>) => {
-		const callback = callbackOf(rest);
-		const done = (stdout = "") => callback(null, stdout, "");
-		void (async () => {
-			try {
-				if (args[0] === "ls") {
-					const labelIndex = args.indexOf("--label");
-					const filter = labelIndex < 0 ? undefined : args[labelIndex + 1];
-					const [key, value] = filter?.split("=") ?? [];
-
-					return done(JSON.stringify([...terminals.values()].flatMap((item) => item.alive && (filter === undefined || item.labels[key] === value) ? [{ id: item.id }] : [])));
-				}
-
-				if (args[0] === "get") {
-					const terminal = [...terminals.values()].find((item) => item.id === args[1] || item.name === args[1]);
-
-					if (!terminal) {throw new Error("terminal not found");}
-
-					return done(JSON.stringify(terminal));
-				}
-
-				if (args[0] === "run") {
-					const name = args[args.indexOf("--name") + 1];
-					const labels: Record<string, string> = {};
-
-					for (let index = 0; index < args.length; index++) {if (args[index] === "--label") {
-						const [key, value] = args[index + 1].split("="); labels[key] = value!;
-					}}
-
-					const path = args.at(-1)!;
-					const terminal: TerminalRecord = { id: `t${++nextId}`, name, labels, alive: true, path };
-					terminals.set(terminal.id, terminal);
-					output.set(path, []);
-					await startServer(path);
-
-					return done();
-				}
-
-				if (args[0] === "label") {
-					const terminal = [...terminals.values()].find((item) => item.id === args[1]);
-
-					if (!terminal) {throw new Error("terminal not found");}
-
-					const [key, value] = args[2].split("=");
-
-					if (value === "") {delete terminal.labels[key];} else {terminal.labels[key] = value!;}
-
-					return done();
-				}
-
-				if (args[0] === "kill") {
-					const terminal = [...terminals.values()].find((item) => item.id === args[1]);
-
-					if (!terminal) {throw new Error("terminal not found");}
-
-					terminal.alive = false;
-					await closeServer(terminal.path);
-
-					return done();
-				}
-
-				if (args[0] === "rm") {return done();}
-
-				throw new Error(`unexpected hc command: ${args.join(" ")}`);
-			} catch (error) {
-				// SAFETY: Rejections from the hc mock are Error instances by the mock contract.
-				callback(error as Error, "", "");
-			}
-		})();
-	});
 });
 
 afterEach(async () => {
-	for (const path of [...servers.keys()]) {await closeServer(path);}
+	for (const path of servers.keys()) {await closeServer(path);}
 
 	vi.useRealTimers();
 });
 
 function agent(name: string, active: boolean, lines: Array<string> = []): AgentActivity {
-	// SAFETY: Preserve the validated boundary type for this assertion.
-	return { name, conversationId: `conversation-${name}` as unknown as AgentActivity["conversationId"], active, sequence: 0, lines };
+	return { name, conversationId: parseConversationId(name), active, sequence: 0, lines };
 }
 
 function makeFeed(agents: Array<AgentActivity>) {
 	let observer: ((event: ActivityEvent) => void | Promise<void>) | undefined;
 
+	const snapshot: ActivityEvent = { type: "snapshot", sequence: 0, agents };
+
 	return {
-		// SAFETY: Preserve the validated boundary type for this assertion.
 		feed: {
 			subscribe(callback: typeof observer) {
 				observer = callback;
 
-				// SAFETY: Preserve the validated boundary type for this assertion.
-				return { snapshot: { type: "snapshot", sequence: 0, agents } as ActivityEvent, unsubscribe() { observer = undefined; } };
+				return { snapshot, unsubscribe() { observer = undefined; } };
 			},
-		} as any,
+		},
 		async emit(event: ActivityEvent) { await observer?.(event); },
 	};
 }
 
 function recordFor(name: string): TerminalRecord | undefined { return [...terminals.values()].find((item) => item.name.includes(name)); }
 
-// SAFETY: Preserve the validated boundary type for this assertion.
-const environment = { HC_TERMINAL_ID: "parent-terminal" } as NodeJS.ProcessEnv;
+const environment: NodeJS.ProcessEnv = { HC_TERMINAL_ID: "parent-terminal" };
 
 describe("HC activity observer", () => {
 	it("does nothing outside an HC-managed terminal", async () => {
 		const { feed } = makeFeed([]);
-		expect(await HcActivityObserver.attach(feed, {})).toBeUndefined();
-		expect(hcMock.execFile).not.toHaveBeenCalled();
+		expect(await HcActivityObserver.attach(feed, {}, hcRunner)).toBeUndefined();
+		expect(hcCalls).toHaveLength(0);
 	});
 
 	it("creates stable readable child names and one renderer for every active agent", async () => {
 		const { feed } = makeFeed([agent("Long Agent Name / One", true, ["task one"]), agent("researcher", true, ["task two"])]);
-		const observer = await HcActivityObserver.attach(feed, environment);
+		const observer = await HcActivityObserver.attach(feed, environment, hcRunner);
 		expect(observer).toBeDefined();
 		const created = [...terminals.values()];
 		expect(created).toHaveLength(2);
@@ -202,7 +220,7 @@ describe("HC activity observer", () => {
 	it("adopts legacy hashed renderer names across reload and applies idle retention", async () => {
 		const names = ["legacy-one", "legacy-two", "legacy-three", "legacy-four"];
 		const first = makeFeed(names.map((name) => agent(name, true, [`existing work ${name}`])));
-		const firstObserver = await HcActivityObserver.attach(first.feed, environment);
+		const firstObserver = await HcActivityObserver.attach(first.feed, environment, hcRunner);
 		const byAgent = new Map(names.map((name) => [name, recordFor(name)!]));
 
 		for (const name of names) {byAgent.get(name)!.name = `dsa-${createHash("sha256").update(`parent-terminal\0${name}`).digest("hex").slice(0, 20)}`;}
@@ -210,7 +228,7 @@ describe("HC activity observer", () => {
 		await firstObserver!.close();
 
 		const reload = makeFeed(names.map((name) => agent(name, false)));
-		const reloaded = await HcActivityObserver.attach(reload.feed, environment);
+		const reloaded = await HcActivityObserver.attach(reload.feed, environment, hcRunner);
 		const alive = [...terminals.values()].filter((item) => item.alive);
 		expect(alive).toHaveLength(3);
 		const evictedName = [...names].sort((left, right) => left.localeCompare(right))[0];
@@ -219,7 +237,7 @@ describe("HC activity observer", () => {
 		const retained = byAgent.get(resumedName)!;
 		expect(retained.labels["durable-subagents-idle-since"]).toMatch(/^\d+$/);
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		await reload.emit({ type: "state", sequence: 1, name: resumedName, conversationId: `conversation-${resumedName}` as unknown as AgentActivity["conversationId"], active: true, lines: ["replayed"] });
+		await reload.emit({ type: "state", sequence: 1, name: resumedName, conversationId: parseConversationId(resumedName), active: true, lines: ["replayed"] });
 		expect([...terminals.values()].filter((item) => item.alive)).toHaveLength(3);
 		expect(retained.alive).toBe(true);
 		expect(retained.labels["durable-subagents-idle-since"]).toBeUndefined();
@@ -231,13 +249,13 @@ describe("HC activity observer", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date("2026-02-03T04:05:06.000Z"));
 		const first = makeFeed([agent("returning-worker", true, ["work"])]);
-		const firstObserver = await HcActivityObserver.attach(first.feed, environment);
+		const firstObserver = await HcActivityObserver.attach(first.feed, environment, hcRunner);
 		const terminal = recordFor("returning-worker")!;
 		delete terminal.labels["durable-subagents-idle-since"];
 		await firstObserver!.close();
 
 		const reload = makeFeed([agent("returning-worker", false)]);
-		const reloaded = await HcActivityObserver.attach(reload.feed, environment);
+		const reloaded = await HcActivityObserver.attach(reload.feed, environment, hcRunner);
 		expect(terminal.labels["durable-subagents-idle-since"]).toBe(String(Date.now()));
 		await reloaded!.close();
 	});
@@ -247,13 +265,13 @@ describe("HC activity observer", () => {
 		vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
 		const names = ["agent-one", "agent-two", "agent-three", "agent-four"];
 		const { feed, emit } = makeFeed(names.map((name) => agent(name, true, [`initial ${name}`])));
-		const observer = await HcActivityObserver.attach(feed, environment);
+		const observer = await HcActivityObserver.attach(feed, environment, hcRunner);
 		expect([...terminals.values()].filter((item) => item.alive)).toHaveLength(4);
 		let sequence = 0;
 
 		for (const name of names) {
 			// SAFETY: Preserve the validated boundary type for this assertion.
-			await emit({ type: "state", sequence: ++sequence, name, conversationId: `conversation-${name}` as unknown as AgentActivity["conversationId"], active: false, lines: [`idle ${name}`] });
+			await emit({ type: "state", sequence: ++sequence, name, conversationId: parseConversationId(name), active: false, lines: [`idle ${name}`] });
 			vi.setSystemTime(Date.now() + 1000);
 		}
 
@@ -269,13 +287,13 @@ describe("HC activity observer", () => {
 		await observer!.close();
 
 		const reload = makeFeed(names.map((name) => agent(name, false)));
-		const reloaded = await HcActivityObserver.attach(reload.feed, environment);
+		const reloaded = await HcActivityObserver.attach(reload.feed, environment, hcRunner);
 		expect([...terminals.values()].filter((item) => item.alive)).toHaveLength(beforeReloadCount);
 		expect(names.slice(1).map((name) => recordFor(name)?.labels["durable-subagents-idle-since"])).toEqual(idleTimes);
 		const second = recordFor("agent-two")!;
 		const previousLines = output.get(second.path)!.length;
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		await reload.emit({ type: "state", sequence: 2, name: "agent-two", conversationId: "conversation-agent-two" as unknown as AgentActivity["conversationId"], active: true, lines: ["replayed current work"] });
+		await reload.emit({ type: "state", sequence: 2, name: "agent-two", conversationId: parseConversationId("agent-two"), active: true, lines: ["replayed current work"] });
 		expect(recordFor("agent-two")?.id).toBe(second.id);
 		expect(second.labels["durable-subagents-idle-since"]).toBeUndefined();
 		expect(output.get(second.path)!.length).toBeGreaterThan(previousLines);
@@ -286,16 +304,16 @@ describe("HC activity observer", () => {
 	it("drops a renderer closed while idle without recreating it until the agent resumes", async () => {
 		vi.useFakeTimers();
 		const { feed, emit } = makeFeed([agent("idle-worker", true, ["work"])]);
-		const observer = await HcActivityObserver.attach(feed, environment);
+		const observer = await HcActivityObserver.attach(feed, environment, hcRunner);
 		const original = recordFor("idle-worker")!;
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		await emit({ type: "state", sequence: 1, name: "idle-worker", conversationId: "conversation-idle-worker" as unknown as AgentActivity["conversationId"], active: false, lines: ["finished"] });
+		await emit({ type: "state", sequence: 1, name: "idle-worker", conversationId: parseConversationId("idle-worker"), active: false, lines: ["finished"] });
 		original.alive = false;
 		await closeServer(original.path);
 		await vi.advanceTimersByTimeAsync(1000);
 		expect([...terminals.values()].filter((item) => item.alive)).toHaveLength(0);
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		await emit({ type: "state", sequence: 2, name: "idle-worker", conversationId: "conversation-idle-worker" as unknown as AgentActivity["conversationId"], active: true, lines: ["resumed work"] });
+		await emit({ type: "state", sequence: 2, name: "idle-worker", conversationId: parseConversationId("idle-worker"), active: true, lines: ["resumed work"] });
 		const resumed = [...terminals.values()].filter((item) => item.alive);
 		expect(resumed).toHaveLength(1);
 		expect(resumed[0].id).not.toBe(original.id);
@@ -307,11 +325,11 @@ describe("HC activity observer", () => {
 		vi.useFakeTimers();
 		const name = "live-worker";
 		const { feed, emit } = makeFeed([agent(name, false)]);
-		const observer = await HcActivityObserver.attach(feed, environment);
+		const observer = await HcActivityObserver.attach(feed, environment, hcRunner);
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		await emit({ type: "state", sequence: 1, name, conversationId: `conversation-${name}` as unknown as AgentActivity["conversationId"], active: true, lines: ["current task"] });
+		await emit({ type: "state", sequence: 1, name, conversationId: parseConversationId(name), active: true, lines: ["current task"] });
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		await emit({ type: "activity", sequence: 2, name, conversationId: `conversation-${name}` as unknown as AgentActivity["conversationId"], line: "one live line" });
+		await emit({ type: "activity", sequence: 2, name, conversationId: parseConversationId(name), line: "one live line" });
 		const original = recordFor(name)!;
 		await closeServer(original.path);
 		await vi.advanceTimersByTimeAsync(2000);
@@ -324,22 +342,22 @@ describe("HC activity observer", () => {
 	it("does not recover a failed renderer after ownership labels no longer match", async () => {
 		vi.useFakeTimers();
 		const { feed } = makeFeed([agent("protected-worker", true, ["current work"])]);
-		const observer = await HcActivityObserver.attach(feed, environment);
+		const observer = await HcActivityObserver.attach(feed, environment, hcRunner);
 		const original = recordFor("protected-worker")!;
 		original.labels["durable-subagents-observer"] = "someone-else";
 		await closeServer(original.path);
-		const runCount = hcMock.execFile.mock.calls.filter((call: Array<any>) => call[1]?.[0] === "run").length;
+		const runCount = hcCalls.filter((call) => call[0] === "run").length;
 		await vi.advanceTimersByTimeAsync(2000);
 		expect(original.alive).toBe(true);
-		expect(hcMock.execFile.mock.calls.filter((call: Array<any>) => call[1]?.[0] === "run")).toHaveLength(runCount);
-		expect(hcMock.execFile.mock.calls.some((call: Array<any>) => call[1]?.[0] === "kill")).toBe(false);
+		expect(hcCalls.filter((call) => call[0] === "run")).toHaveLength(runCount);
+		expect(hcCalls.some((call) => call[0] === "kill")).toBe(false);
 		await observer!.close();
 	});
 
 	it("recovers an unhealthy active renderer only after two failed health pings", async () => {
 		vi.useFakeTimers();
 		const { feed } = makeFeed([agent("worker", true, ["current work"])]);
-		const observer = await HcActivityObserver.attach(feed, environment);
+		const observer = await HcActivityObserver.attach(feed, environment, hcRunner);
 		const original = recordFor("worker")!;
 		await closeServer(original.path);
 		await vi.advanceTimersByTimeAsync(1000);

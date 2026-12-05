@@ -2,6 +2,8 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { spawn } from "node:child_process";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 
 type SmokeResult = { provider?: string; model?: string; text?: string; error?: string };
 
@@ -39,8 +41,20 @@ try {
 		child.once("close", (code) => (code === 0 ? resolveOutput(captured) : reject(new Error(`pi exited ${code}: ${captured}`))));
 	});
 
-	// SAFETY: Preserve the validated boundary type for this assertion.
-	const result = JSON.parse(await readFile(resultPath, "utf8")) as SmokeResult;
+	const parsed: unknown = JSON.parse(await readFile(resultPath, "utf8"));
+
+	const SmokePayload = Type.Object({
+		provider: Type.Optional(Type.String()),
+		model: Type.Optional(Type.String()),
+		text: Type.Optional(Type.String()),
+		error: Type.Optional(Type.String()),
+	});
+
+	if (!Value.Check(SmokePayload, parsed)) {
+		throw new Error(`Unexpected bridge result payload: ${JSON.stringify(parsed)}`);
+	}
+
+	const result: SmokeResult = parsed;
 
 	if (result.error !== undefined) {throw new Error(result.error);}
 
@@ -48,7 +62,7 @@ try {
 		throw new Error(`Unexpected bridge result: ${JSON.stringify(result)}\nPi output: ${output}`);
 	}
 
-	console.log(`Pi ModelRegistry bridge succeeded with ${result.provider}/${result.model}: ${result.text}`);
+	process.stdout.write(`Pi ModelRegistry bridge succeeded with ${result.provider}/${result.model}: ${result.text}\n`);
 } finally {
 	await rm(directory, { recursive: true, force: true });
 }

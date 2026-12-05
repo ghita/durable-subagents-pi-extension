@@ -5,20 +5,40 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { AgentState, ConversationId, ConversationView, EntryId, Harness, ModelRef } from '@earendil-works/pi-durable';
+import type { Context } from "@earendil-works/chord/context";
+import type { ConversationId, ConversationView, EntryId, ModelRef } from '@earendil-works/pi-durable';
+import type { JsonValue } from '@earendil-works/pi-ai';
+
 import { ActivityEventState } from './activity-feed.ts';
 import type { ActivityEvent, ActivityState } from './activity-feed.ts';
-import type { AgentService, HerdrTarget } from "./agent-service.ts";
+import type { HerdrDisplayAgent, HerdrTarget } from "./agent-service.ts";
 
 const execFileAsync = promisify(execFile);
 const HERDR_SOURCE = "pi-durable-subagents";
 const HERDR_AGENT = "pi";
 const METADATA_TTL_MS = 24 * 60 * 60 * 1000;
 const HERDR_OUTPUT_VERSION = 1;
-const HERDR_RENDERER_PATH = fileURLToPath(new URL("./herdr-pane-renderer.cjs", import.meta.url));
+const HERDR_RENDERER_PATH = fileURLToPath(new URL("./herdr-pane-renderer.mjs", import.meta.url));
 const RENDERER_START_TIMEOUT_MS = 5000;
 const RENDERER_REQUEST_TIMEOUT_MS = 5000;
+const STRING_SCHEMA = Type.String();
+const RECORD_SCHEMA = Type.Record(Type.String(), Type.Unknown());
+const RECORD_ARRAY_SCHEMA = Type.Array(RECORD_SCHEMA);
+const RECT_SCHEMA = Type.Object({ x: Type.Number(), y: Type.Number(), width: Type.Number(), height: Type.Number() });
+
+
+const MODEL_REF_SCHEMA = Type.Object({ provider: Type.String(), modelId: Type.String() });
+
+const AGENT_IDENTITY_SCHEMA = Type.Object({
+	model: Type.Optional(Type.Union([Type.Null(), MODEL_REF_SCHEMA])),
+	thinkingLevel: Type.Optional(Type.Unknown()),
+}, { additionalProperties: true });
+
+const LAYOUT_SCHEMA = Type.Object({ panes: Type.Array(Type.Unknown()) }, { additionalProperties: true });
+const STRING_CODE_SCHEMA = Type.Object({ code: Type.String() }, { additionalProperties: true });
 
 export interface HerdrMetadata {
 	displayAgent: string;
@@ -62,25 +82,24 @@ function defaultHerdrCommand(args: ReadonlyArray<string>): Promise<string> {
 	}).then(({ stdout }) => stdout);
 }
 
-interface HerdrPaneApiRecord { pane_id?: unknown; tab_id?: unknown; }
-interface HerdrLayoutRecord { panes?: unknown; }
+
+
 interface HerdrApiResult {
-	pane?: HerdrPaneApiRecord;
+	pane?: unknown;
 	panes?: unknown;
-	layout?: HerdrLayoutRecord;
+	layout?: unknown;
 }
 
 function apiResult(output: string): HerdrApiResult {
-	// SAFETY: Preserve the validated boundary type for this assertion.
-	const response = JSON.parse(output) as { result?: unknown };
-	const result = response?.result ?? response;
+	const response: unknown = JSON.parse(output);
 
-	if (result === null || typeof result !== "object" || Array.isArray(result)) {
-		throw new Error("Herdr returned an invalid API response.");
-	}
+	if (!Value.Check(RECORD_SCHEMA, response)) {throw new Error("Herdr returned an invalid API response.");}
 
-	// SAFETY: Parsed result is validated at each use by its Herdr API owner contract.
-	return result as HerdrApiResult;
+	const result = response.result ?? response;
+
+	if (!Value.Check(RECORD_SCHEMA, result)) {throw new Error("Herdr returned an invalid API response.");}
+
+	return { pane: result.pane, panes: result.panes, layout: result.layout };
 }
 
 function rendererSocketPath(paneId: string): string {
@@ -128,11 +147,14 @@ function rendererRequest(
 			if (newline === -1) {return;}
 
 			try {
-				// SAFETY: Preserve the validated boundary type for this assertion.
-				const response = JSON.parse(responseBuffer.slice(0, newline)) as { id?: unknown; ok?: unknown; error?: unknown };
+				const response: unknown = JSON.parse(responseBuffer.slice(0, newline));
 
-				if (response.id !== request.id || response.ok !== true) {
-					finish(new Error(typeof response.error === "string" ? response.error : "Herdr pane renderer rejected the update."));
+				if (!Value.Check(RECORD_SCHEMA, response) || response.id !== request.id || response.ok !== true) {
+					const message = Value.Check(RECORD_SCHEMA, response) && Value.Check(STRING_SCHEMA, response.error)
+						? response.error
+						: "Herdr pane renderer rejected the update.";
+
+					finish(new Error(message));
 
 					return;
 				}
@@ -161,11 +183,12 @@ export class HerdrCliApi implements HerdrApi {
 	}
 
 	#paneTarget(output: string): HerdrTarget {
-		const pane = apiResult(output).pane;
+		const paneValue = apiResult(output).pane;
+		const pane = Value.Check(RECORD_SCHEMA, paneValue) ? paneValue : undefined;
 		const paneId = pane?.pane_id;
 		const tabId = pane?.tab_id ?? this.#currentTabId;
 
-		if (typeof tabId !== "string" || typeof paneId !== "string") {
+		if (!Value.Check(STRING_SCHEMA, tabId) || !Value.Check(STRING_SCHEMA, paneId)) {
 			throw new Error("Herdr did not return the pane and tab IDs.");
 		}
 
@@ -182,8 +205,7 @@ export class HerdrCliApi implements HerdrApi {
 		try {
 			output = await this.#run(args);
 		} catch (error) {
-			// SAFETY: Preserve the validated boundary type for this assertion.
-			const code = (error as NodeJS.ErrnoException | undefined)?.code;
+			const code = Value.Check(STRING_CODE_SCHEMA, error) ? error.code : undefined;
 
 			if (code === "ENOENT" || code === "EACCES") {
 				throw new HerdrPaneCreationRejectedError("The Herdr CLI could not start; no pane was created.", { cause: error });
@@ -215,8 +237,9 @@ export class HerdrCliApi implements HerdrApi {
 				try {
 					const panes = apiResult(await this.#run(["pane", "list", "--workspace", workspace])).panes;
 
-					if (Array.isArray(panes) && panes.every((pane) => typeof pane === "object" && pane !== null && "pane_id" in pane && typeof pane.pane_id === "string")
-						&& !panes.some((pane) => typeof pane === "object" && pane !== null && "pane_id" in pane && pane.pane_id === paneId)) {
+					if (Value.Check(RECORD_ARRAY_SCHEMA, panes)
+						&& panes.every((pane) => Value.Check(STRING_SCHEMA, pane.pane_id))
+						&& !panes.some((pane) => pane.pane_id === paneId)) {
 						throw new HerdrPaneMissingError(`Herdr pane ${paneId} no longer exists.`);
 					}
 				} catch (inventoryError) {
@@ -250,26 +273,17 @@ export class HerdrCliApi implements HerdrApi {
 	async paneLayout(paneId: string): Promise<Array<HerdrPaneGeometry>> {
 		const layout = apiResult(await this.#run(["pane", "layout", "--pane", paneId])).layout;
 
-		if (layout === null || typeof layout !== "object" || !Array.isArray(layout.panes)) {
-			throw new Error("Herdr did not return pane layout geometry.");
-		}
+		if (!Value.Check(LAYOUT_SCHEMA, layout)) {throw new Error("Herdr did not return pane layout geometry.");}
 
 		return layout.panes.flatMap((pane) => {
-			if (pane === null || typeof pane !== "object") {return [] as Array<HerdrPaneGeometry>;}
-			const paneRecord = pane as { pane_id?: unknown; rect?: unknown };
-			const rect = paneRecord.rect;
+			if (!Value.Check(RECORD_SCHEMA, pane) || !Value.Check(STRING_SCHEMA, pane.pane_id)
+				|| !Value.Check(RECT_SCHEMA, pane.rect)) {return [];}
 
-			if (typeof paneRecord.pane_id !== "string" || rect === null || typeof rect !== "object") {return [];}
+			const { x, y, width, height } = pane.rect;
 
-			const geometry = rect as { x?: unknown; y?: unknown; width?: unknown; height?: unknown };
-			if (![geometry.x, geometry.y, geometry.width, geometry.height].every((value) => typeof value === "number" && Number.isFinite(value))) {return [];}
+			if (![x, y, width, height].every(Number.isFinite)) {return [];}
 
-			return [{ paneId: paneRecord.pane_id, rect: {
-				x: geometry.x as number,
-				y: geometry.y as number,
-				width: geometry.width as number,
-				height: geometry.height as number,
-			} }];
+			return [{ paneId: pane.pane_id, rect: { x, y, width, height } }];
 		});
 	}
 
@@ -365,7 +379,7 @@ export class HerdrCliApi implements HerdrApi {
 				return;
 			} catch (error) {
 				lastError = error;
-				await new Promise((resolve) => setTimeout(resolve, 50));
+				await new Promise((resolve) => { setTimeout(resolve, 50); });
 			}
 		}
 
@@ -384,34 +398,50 @@ export function herdrApiFromEnvironment(
 	const tabId = environment.HERDR_TAB_ID;
 	const paneId = environment.HERDR_PANE_ID;
 
-	const result: { api: HerdrApi; currentPane?: HerdrTarget } = { api: new HerdrCliApi(run, tabId) };
-	if (tabId !== undefined && paneId !== undefined) {result.currentPane = { tabId, paneId };}
-	return result;
+	const api = new HerdrCliApi(run, tabId);
+
+	if (tabId !== undefined && paneId !== undefined) {
+		return { api, currentPane: { tabId, paneId } };
+	}
+
+	return { api };
 }
 
 type AgentIdentity = { model?: ModelRef; thinking: string };
 
-function stringValue(value: unknown): string | undefined {
-	return typeof value === "string" ? value : undefined;
+function stringValue(candidate: JsonValue): string | undefined {
+	return Value.Check(STRING_SCHEMA, candidate) ? candidate : undefined;
 }
 
 function cleanText(text: string, limit = 240): string {
-	const cleaned = text.replaceAll(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replaceAll(/\s{2,}/g, " ");
+	const cleaned = Array.from(text, (character) => {
+		const codePoint = character.codePointAt(0) ?? 0;
+
+		return codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f) ? " " : character;
+	}).join("").replaceAll(/\s{2,}/g, " ");
 
 	return cleaned.length > limit ? `${cleaned.slice(0, limit - 1)}…` : cleaned;
 }
 
-function modelLabel(model: ModelRef | undefined): string {
+function modelLabel(model?: ModelRef): string {
 	return model === undefined ? "no-model" : cleanText(`${model.provider}/${model.modelId}`, 120);
 }
 
 function identityFromView(view: ConversationView, fallback: AgentIdentity): AgentIdentity {
-	// SAFETY: Preserve the validated boundary type for this assertion.
-	const agent = view.docs["pi.agent"] as AgentState | undefined;
+	const document = view.docs["pi.agent"];
+	const agent = Value.Check(AGENT_IDENTITY_SCHEMA, document) ? document : undefined;
+
+	const model = agent?.model;
+
+	const modelRef: ModelRef | undefined = model === null || model === undefined
+		? fallback.model
+		: Value.Check(MODEL_REF_SCHEMA, model)
+			? { provider: model.provider, modelId: model.modelId }
+			: fallback.model;
 
 	return {
-		model: agent?.model ?? fallback.model,
-		thinking: stringValue(agent?.thinkingLevel) ?? fallback.thinking,
+		model: modelRef,
+		thinking: stringValue(agent?.thinkingLevel ?? null) ?? fallback.thinking,
 	};
 }
 
@@ -482,15 +512,35 @@ type DisplaySlot = {
 	yielding?: boolean;
 };
 
+export interface HerdrMonitorHarness {
+	conversation(id: ConversationId, context: Context): Promise<{
+		agent(context: Context): Promise<{ model?: ModelRef; thinkingLevel: string }>;
+	} | undefined>;
+}
+
+export interface HerdrMonitorService {
+	herdrPaneCreationPending(): Promise<boolean>;
+	setHerdrPaneCreationPending(pending: boolean): Promise<void>;
+	herdrDisplayAgents(): Promise<Array<HerdrDisplayAgent>>;
+	herdrTarget(name: string): Promise<HerdrTarget | undefined>;
+	herdrOutputVersion(name: string): Promise<number | undefined>;
+	herdrDisplayedWorkKey(name: string): Promise<string | undefined>;
+	herdrDisplayedProjection(name: string): Promise<string | undefined>;
+	setHerdrOutputVersion(name: string, version: number): Promise<void>;
+	setHerdrDisplayedWorkKey(name: string, workKey?: string): Promise<void>;
+	setHerdrDisplayedProjection(name: string, projection?: string): Promise<void>;
+	setHerdrTarget(name: string, target?: HerdrTarget, completePaneCreation?: boolean): Promise<void>;
+}
+
 export interface HerdrAgentMonitorOptions {
 	api: HerdrApi;
 	currentPane?: HerdrTarget;
 	cwd: string;
-	harness: Harness;
-	service: AgentService;
+	harness: HerdrMonitorHarness;
+	service: HerdrMonitorService;
 	activityView: (name: string, conversationId: ConversationId) => ConversationView | undefined;
 	paneLimit?: number;
-	onError?: (error: unknown, agentName: string) => void;
+	onError?: (error: Error, agentName: string) => void;
 }
 
 /** A serialized display scheduler. Agent lifetime is independent of the bounded pane slots. */
@@ -498,11 +548,11 @@ export class HerdrAgentMonitor {
 	readonly #api: HerdrApi;
 	readonly #currentPane?: HerdrTarget;
 	readonly #cwd: string;
-	readonly #harness: Harness;
-	readonly #service: AgentService;
+	readonly #harness: HerdrMonitorHarness;
+	readonly #service: HerdrMonitorService;
 	readonly #activityView: (name: string, conversationId: ConversationId) => ConversationView | undefined;
 	readonly #activityState = new ActivityEventState();
-	readonly #onError: (error: unknown, agentName: string) => void;
+	readonly #onError: (error: Error, agentName: string) => void;
 	readonly #agents = new Map<string, WatchedAgent>();
 	readonly #slots: Array<DisplaySlot> = [];
 	readonly #errors = new Map<string, number>();
@@ -526,7 +576,7 @@ export class HerdrAgentMonitor {
 		this.#activityView = options.activityView;
 		this.#paneLimit = options.paneLimit ?? 3;
 		this.#validateLimit(this.#paneLimit);
-		this.#onError = options.onError ?? ((error, name) => console.error(`[durable-subagents] Herdr update failed for ${name}:`, error));
+		this.#onError = options.onError ?? ((error, name) => process.stderr.write(`[durable-subagents] Herdr update failed for ${name}: ${String(error)}\n`));
 	}
 
 	get paneLimit(): number { return this.#paneLimit; }
@@ -535,7 +585,7 @@ export class HerdrAgentMonitor {
 		if (!Number.isSafeInteger(value) || value < 0) {throw new Error("Pane limit must be a nonnegative safe integer.");}
 	}
 
-	#error(error: unknown, name: string): void {
+	#error(error: Error, name: string): void {
 		const key = `${name}:${error instanceof Error ? error.message : String(error)}`;
 		const now = Date.now();
 
@@ -554,7 +604,7 @@ export class HerdrAgentMonitor {
 			if (!this.#closed) {await action();}
 		});
 
-		this.#tail = next.catch((error) => this.#error(error, "display"));
+		this.#tail = next.catch(() => this.#error(new Error("Herdr display refresh failed."), "display"));
 
 		return this.#tail;
 	}
@@ -648,7 +698,7 @@ export class HerdrAgentMonitor {
 			if (stored.paneId === this.#currentPane?.paneId) {
 				// Never allow corrupt/stale association data to turn the main pane into a slot.
 				try { await this.#service.setHerdrTarget(name, undefined); }
-				catch (error) { this.#error(error, name); }
+				catch (error) { this.#error(error instanceof Error ? error : new Error(String(error)), name); }
 			} else if (!this.#slots.some((slot) => slot.target.paneId === stored.paneId)) {
 				const currentProjection = activityProjectionIdentity(activity);
 
@@ -672,7 +722,7 @@ export class HerdrAgentMonitor {
 				// A crash during handoff can leave two associations to the same pane.
 				// Count it once; the inactive duplicate can safely re-enter assignment.
 				try { await this.#service.setHerdrTarget(name, undefined); }
-				catch (error) { this.#error(error, name); }
+				catch (error) { this.#error(error instanceof Error ? error : new Error(String(error)), name); }
 			}
 		}
 
@@ -707,7 +757,7 @@ export class HerdrAgentMonitor {
 
 			if (agent === undefined) {
 				try { agent = await this.#addAgent(summary.name, summary.conversationId, activity, summary.workKey, summary.workStart); }
-				catch (error) { importFailed = true; this.#error(error, summary.name); continue; }
+				catch (error) { importFailed = true; this.#error(error instanceof Error ? error : new Error(String(error)), summary.name); continue; }
 			} else {
 				agent.activity = activity;
 				agent.view = sharedView;
@@ -740,12 +790,12 @@ export class HerdrAgentMonitor {
 		// Confirm existence, never interpret a generic CLI failure as a missing pane.
 		const unavailable = new Set<DisplaySlot>();
 
-		for (const slot of [...this.#slots]) {
+		for (const slot of this.#slots.slice()) {
 			if (this.#agents.get(slot.agent.name) !== slot.agent) {
 				try {
 					await this.#api.closePane(slot.target.paneId);
 					await this.#forgetSlot(slot);
-				} catch (error) { unavailable.add(slot); this.#error(error, slot.agent.name); }
+				} catch (error) { unavailable.add(slot); this.#error(error instanceof Error ? error : new Error(String(error)), slot.agent.name); }
 
 				continue;
 			}
@@ -767,7 +817,7 @@ export class HerdrAgentMonitor {
 					await this.#forgetSlot(slot);
 				} else {
 					unavailable.add(slot);
-					this.#error(error, slot.agent.name);
+					this.#error(error instanceof Error ? error : new Error(String(error)), slot.agent.name);
 				}
 			}
 		}
@@ -785,7 +835,7 @@ export class HerdrAgentMonitor {
 			try {
 				await this.#api.closePane(slot.target.paneId);
 				await this.#forgetSlot(slot);
-			} catch (error) { this.#error(error, slot.agent.name); }
+			} catch (error) { this.#error(error instanceof Error ? error : new Error(String(error)), slot.agent.name); }
 		}
 
 		for (const slot of this.#slots) {
@@ -801,7 +851,7 @@ export class HerdrAgentMonitor {
 					slot.relocate = false;
 					this.#layoutDirty = true;
 				}
-			} catch (error) { unavailable.add(slot); this.#error(error, slot.agent.name); }
+			} catch (error) { unavailable.add(slot); this.#error(error instanceof Error ? error : new Error(String(error)), slot.agent.name); }
 		}
 
 		const waiting = [...this.#agents.values()]
@@ -811,6 +861,11 @@ export class HerdrAgentMonitor {
 		for (const agent of waiting) {
 			const own = this.#slots.find((slot) => slot.agent === agent && slot.yielding && !unavailable.has(slot));
 
+			const hasExistingWaiter = waiting.some((candidate) => candidate !== agent
+				&& !this.#slots.some((slot) => slot.agent === candidate && slot.yielding && !unavailable.has(slot)));
+
+			if (own !== undefined && hasExistingWaiter) {continue;}
+
 			const idle = own ?? this.#slots.filter((slot) => (!slot.agent.active || slot.yielding) && !unavailable.has(slot))
 				.sort((a, b) => a.agent.idleSince - b.agent.idleSince)[0];
 
@@ -819,7 +874,7 @@ export class HerdrAgentMonitor {
 					if (idle.agent === agent) {idle.yielding = false;}
 					else {await this.#assign(idle, agent);}
 				}
-				catch (error) { unavailable.add(idle); this.#error(error, agent.name); }
+				catch (error) { unavailable.add(idle); this.#error(error instanceof Error ? error : new Error(String(error)), agent.name); }
 			} else if (this.#slots.length < this.#paneLimit && !this.#creationUncertain && !importFailed) {
 				if (!await this.#createSlot(agent)) {break;}
 			}
@@ -829,7 +884,7 @@ export class HerdrAgentMonitor {
 			if (unavailable.has(slot)) {continue;}
 
 			try { await this.#publish(slot); }
-			catch (error) { this.#error(error, slot.agent.name); }
+			catch (error) { this.#error(error instanceof Error ? error : new Error(String(error)), slot.agent.name); }
 		}
 
 		await this.#equalizeAgentPaneHeights();
@@ -842,7 +897,7 @@ export class HerdrAgentMonitor {
 		this.#layoutDirty = true;
 
 		try { await this.#service.setHerdrTarget(slot.agent.name, undefined); }
-		catch (error) { this.#error(error, slot.agent.name); }
+		catch (error) { this.#error(error instanceof Error ? error : new Error(String(error)), slot.agent.name); }
 	}
 
 	async #createSlot(agent: WatchedAgent): Promise<boolean> {
@@ -854,7 +909,7 @@ export class HerdrAgentMonitor {
 			// process dies after split but before its target is saved, reload cannot retry.
 			await this.#service.setHerdrPaneCreationPending(true);
 		} catch (error) {
-			this.#error(error, agent.name);
+			this.#error(error instanceof Error ? error : new Error(String(error)), agent.name);
 
 			return false;
 		}
@@ -864,9 +919,9 @@ export class HerdrAgentMonitor {
 		} catch (error) {
 			if (error instanceof HerdrPaneCreationRejectedError) {
 				try { await this.#service.setHerdrPaneCreationPending(false); }
-				catch (storageError) { this.#creationUncertain = true; this.#error(storageError, agent.name); }
+				catch (storageError) { this.#creationUncertain = true; this.#error(storageError instanceof Error ? storageError : new Error(String(storageError)), agent.name); }
 
-				this.#error(error, agent.name);
+				this.#error(error instanceof Error ? error : new Error(String(error)), agent.name);
 			} else {
 				this.#creationUncertain = true;
 				this.#error(new Error("Herdr split outcome is uncertain; further pane creation is suspended to prevent duplicates.", { cause: error }), agent.name);
@@ -892,7 +947,7 @@ export class HerdrAgentMonitor {
 		catch (error) {
 			slot.needsPersistence = true;
 			this.#creationUncertain = true;
-			this.#error(error, agent.name);
+			this.#error(error instanceof Error ? error : new Error(String(error)), agent.name);
 		}
 
 		return true;
@@ -922,7 +977,7 @@ export class HerdrAgentMonitor {
 		slot.lastMetadata = undefined;
 
 		try { await this.#service.setHerdrTarget(previous.name, undefined); }
-		catch (error) { this.#error(error, previous.name); }
+		catch (error) { this.#error(error instanceof Error ? error : new Error(String(error)), previous.name); }
 	}
 
 	async #publish(slot: DisplaySlot): Promise<void> {
@@ -1017,7 +1072,11 @@ export class HerdrAgentMonitor {
 				}
 
 				const pane = rows[index];
-				const bottom = rows.at(-1)!.rect.y + rows.at(-1)!.rect.height;
+				const last = rows.at(-1);
+
+				if (last === undefined) {return;}
+
+				const bottom = last.rect.y + last.rect.height;
 				const remaining = bottom - pane.rect.y;
 				const difference = (bottom - first.rect.y) / rows.length / remaining - pane.rect.height / remaining;
 
@@ -1025,7 +1084,7 @@ export class HerdrAgentMonitor {
 
 				await this.#api.resizePane(pane.paneId, difference > 0 ? "down" : "up", Math.abs(difference));
 			}
-		} catch (error) { this.#layoutDirty = true; this.#error(error, "layout"); }
+		} catch (error) { this.#layoutDirty = true; this.#error(error instanceof Error ? error : new Error(String(error)), "layout"); }
 	}
 
 	async close(): Promise<void> {

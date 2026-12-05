@@ -1,4 +1,6 @@
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import type {
 	AnyModel,
 	Api,
@@ -33,15 +35,19 @@ import type {
 	Provider,
 } from "@earendil-works/pi-ai";
 
+type ModelAuth = { type: AuthType; source?: string };
+
 /**
  * The public Pi extension context exposes a ModelRegistry, not pi-ai's complete
  * Models implementation. This adapter forwards actual model requests to that
  * registry, so request-time provider authentication remains owned by Pi.
  * It never reads or copies credential files.
  */
+function unsupported(operation: string): Error {
+	return new Error(`Pi's public ModelRegistry does not expose ${operation}; this durable model operation is unavailable.`);
+}
+
 export function createPiModelBridge(registry: ModelRegistry): Models {
-	const unsupported = (operation: string): Error =>
-		new Error(`Pi's public ModelRegistry does not expose ${operation}; this durable model operation is unavailable.`);
 
 	const models: Models = {
 		getProviders: () =>
@@ -70,10 +76,12 @@ export function createPiModelBridge(registry: ModelRegistry): Models {
 
 			const provider = registry.getProvider(providerId);
 
-			const auth: { type: "api_key" | "oauth"; source?: string } = {
+			const auth: ModelAuth = {
 				type: provider?.auth.oauth === undefined ? "api_key" : "oauth",
 			};
+
 			if (status.source !== undefined) {auth.source = status.source;}
+
 			return auth;
 		},
 		getAvailable: async (provider) =>
@@ -86,7 +94,7 @@ export function createPiModelBridge(registry: ModelRegistry): Models {
 			...await registry.getAvailableOfType("classifier", provider),
 		],
 		getAuth: (modelOrProvider, _options): Promise<AuthResult | undefined> =>
-			registry.getProviderAuth(typeof modelOrProvider === "string" ? modelOrProvider : modelOrProvider.provider),
+			registry.getProviderAuth(Value.Check(Type.String(), modelOrProvider) ? modelOrProvider : modelOrProvider.provider),
 		login: async (
 			_providerId: string,
 			_type: AuthType,
@@ -156,7 +164,7 @@ export interface ModelReference {
 }
 
 /** Convert a Pi model selection to Durable's persisted provider/model reference. */
-export function modelReference(model: Model<Api>): ModelReference {
+export function modelReference(model: Pick<AnyModel, "provider" | "id">): ModelReference {
 	return { provider: model.provider, modelId: model.id };
 }
 

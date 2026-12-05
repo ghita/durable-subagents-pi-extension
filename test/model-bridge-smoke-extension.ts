@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { Api } from "@earendil-works/pi-ai";
 import { createPiModelBridge } from "../src/model-bridge.ts";
 
 /**
@@ -19,8 +20,10 @@ export default function modelBridgeSmoke(pi: ExtensionAPI): void {
 				throw new Error("Pi has no selected model for the model bridge smoke test.");
 			}
 
+			const apiModel: typeof model & { api: Api } = model;
+
 			const response = await createPiModelBridge(ctx.modelRegistry).completeSimple(
-				model,
+				apiModel,
 				{ messages: [{ role: "user", content: "Reply with exactly: durable bridge ok", timestamp: Date.now() }] },
 				{ maxTokens: 32 },
 			);

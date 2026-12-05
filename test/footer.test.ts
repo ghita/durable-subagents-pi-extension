@@ -1,20 +1,108 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Theme } from "@earendil-works/pi-coding-agent";
+import type { ThemeColor } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import type { Terminal, TUI } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
-import type { AgentFooterSummary, AgentService } from "../src/agent-service.ts";
+import type { AgentFooterSummary } from "../src/agent-service.ts";
+import { MemoryStorage } from "@earendil-works/pi-durable";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { AgentFooterController, renderAgentFooterLines } from "../src/footer.ts";
+import type { AgentFooterContext, AgentFooterService } from "../src/footer.ts";
 
-// SAFETY: Preserve the validated boundary type for this assertion.
-const theme = {
-	fg: (_color: string, value: string) => value,
-	bold: (value: string) => value,
-} as never;
+type FooterSet = Exclude<Parameters<ExtensionContext["ui"]["setFooter"]>[0], undefined>;
+
+function testTui(rows: number, requestRender: (force?: boolean) => void): TUI {
+	const terminal: Terminal = {
+		start: () => undefined,
+		stop: () => undefined,
+		drainInput: async () => undefined,
+		write: () => undefined,
+		get columns() { return 160; },
+		get rows() { return rows; },
+		get kittyProtocolActive() { return false; },
+		moveBy: () => undefined,
+		hideCursor: () => undefined,
+		showCursor: () => undefined,
+		clearLine: () => undefined,
+		clearFromCursor: () => undefined,
+		clearScreen: () => undefined,
+		setTitle: () => undefined,
+		setProgress: () => undefined,
+		setProgramStatus: () => undefined,
+	};
+
+	return {
+		mode: "regular",
+		children: [],
+		terminal,
+		fullRedraws: 0,
+		addChild: () => undefined,
+		removeChild: () => undefined,
+		clear: () => undefined,
+		getShowHardwareCursor: () => false,
+		setShowHardwareCursor: () => undefined,
+		getClearOnShrink: () => false,
+		setClearOnShrink: () => undefined,
+		setFocus: () => undefined,
+		showOverlay: () => ({
+			hide: () => undefined,
+			setHidden: () => undefined,
+			isHidden: () => false,
+			focus: () => undefined,
+			unfocus: () => undefined,
+			isFocused: () => false,
+			getBounds: () => undefined,
+		}),
+		hideOverlay: () => undefined,
+		hasOverlay: () => false,
+		start: () => undefined,
+		stop: () => undefined,
+		renderNow: () => undefined,
+		requestRender,
+		addInputListener: () => () => undefined,
+		removeInputListener: () => undefined,
+		onTerminalColorSchemeChange: () => () => undefined,
+		setTerminalColorSchemeNotifications: () => undefined,
+		setSuspendSignalHandler: () => undefined,
+		queryTerminalColors: async () => ({ foreground: { r: 0, g: 0, b: 0 }, background: { r: 0, g: 0, b: 0 }, palette: [] }),
+		render: () => [],
+		invalidate: () => undefined,
+	};
+}
+
+class TestTheme extends Theme {
+	override fg(_color: ThemeColor, value: string): string {return value;}
+	override bold(value: string): string {return value;}
+}
+
+const theme = new TestTheme({
+	accent: "#a8a8ff", border: "#808080", borderAccent: "#b080ff", borderMuted: "#707070",
+	success: "#80ff80", error: "#ff8080", warning: "#ffff80", muted: "#a0a0a0", dim: "#707070",
+	text: "#e8e8e8", thinkingText: "#b8b8b8", scrollbarThumb: "#a0a0a0", searchMatchText: "#a0a0a0",
+	userMessageText: "#e8e8e8", customMessageText: "#a0a0a0", customMessageLabel: "#a8a8ff",
+	toolTitle: "#e8e8e8", toolOutput: "#a0a0a0", mdHeading: "#ffff80", mdLink: "#8080ff",
+	mdLinkUrl: "#a0a0a0", mdCode: "#a8a8ff", mdCodeBlock: "#80ff80", mdCodeBlockBorder: "#a0a0a0",
+	mdQuote: "#a0a0a0", mdQuoteBorder: "#a0a0a0", mdHr: "#a0a0a0", mdListBullet: "#a8a8ff",
+	toolDiffAdded: "#80ff80", toolDiffRemoved: "#ff8080", toolDiffContext: "#a0a0a0",
+	syntaxComment: "#a0a0a0", syntaxKeyword: "#8080ff", syntaxFunction: "#ffff80", syntaxVariable: "#80c0ff",
+	syntaxString: "#ffffc0", syntaxNumber: "#80ff80", syntaxType: "#a8a8ff", syntaxOperator: "#a0a0a0",
+	syntaxPunctuation: "#a0a0a0", thinkingOff: "#707070", thinkingMinimal: "#808080", thinkingLow: "#909090",
+	thinkingMedium: "#a0a0a0", thinkingHigh: "#b0b0b0", thinkingXhigh: "#c0c0c0", thinkingMax: "#d0d0d0",
+	bashMode: "#80ff80",
+}, {
+	selectedBg: "#303030", searchMatchBg: "#505020", userMessageBg: "#303050",
+	customMessageBg: "#403040", toolPendingBg: "#303030", toolSuccessBg: "#204020", toolErrorBg: "#402020",
+}, "truecolor");
+
+const storage = new MemoryStorage();
+const footerConversationId = await storage.mintId<ConversationId>();
 
 function summary(name: string, overrides: Partial<AgentFooterSummary> = {}): AgentFooterSummary {
 	return {
 		name,
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		conversationId: `conversation-${name}` as unknown as AgentFooterSummary["conversationId"],
+		conversationId: footerConversationId,
 		active: true,
 		queued: false,
 		presetId: null,
@@ -92,12 +180,12 @@ describe("agent footer formatting", () => {
 					getLeafId: () => null,
 					getSessionName: () => undefined,
 				},
-			} as unknown as ExtensionContext;
+			} satisfies AgentFooterContext;
 
 			// SAFETY: Preserve the validated boundary type for this assertion.
 			const service = {
 				footerSummaries: vi.fn().mockResolvedValueOnce([summary("scout")]).mockResolvedValue([]),
-			} as unknown as AgentService;
+			} satisfies AgentFooterService;
 
 			controller = new AgentFooterController(context, service);
 			controller.wake();
@@ -137,10 +225,10 @@ describe("agent footer formatting", () => {
 					getLeafId: () => null,
 					getSessionName: () => undefined,
 				},
-			} as unknown as ExtensionContext;
+			} satisfies AgentFooterContext;
 
 			// SAFETY: Preserve the validated boundary type for this assertion.
-			const service = { footerSummaries: vi.fn().mockResolvedValue([]) } as unknown as AgentService;
+			const service = { footerSummaries: vi.fn().mockResolvedValue([]) } satisfies AgentFooterService;
 			controller = new AgentFooterController(context, service);
 			controller.setAlwaysOn(true);
 			await vi.advanceTimersByTimeAsync(0);
@@ -164,14 +252,13 @@ describe("agent footer formatting", () => {
 	it("keeps the most recent agent summary visible after it becomes idle in always-on mode", async () => {
 		vi.useFakeTimers();
 		let controller: AgentFooterController | undefined;
-		let factory: ((...args: Array<any>) => any) | undefined;
-		let component: any;
+		let factory: FooterSet | undefined;
+		let component: ReturnType<FooterSet> | undefined;
 
 		try {
-			const setFooter = vi.fn((value: unknown) => {
-				if (typeof value === "function") {
-					// SAFETY: setFooter is a function by the runtime value guard.
-					factory = value as (...args: Array<any>) => any;
+			const setFooter = vi.fn((value: Parameters<ExtensionContext["ui"]["setFooter"]>[0]) => {
+				if (value !== undefined) {
+					factory = value;
 				}
 			});
 
@@ -189,7 +276,7 @@ describe("agent footer formatting", () => {
 					getLeafId: () => null,
 					getSessionName: () => undefined,
 				},
-			} as unknown as ExtensionContext;
+			} satisfies AgentFooterContext;
 
 			// SAFETY: Preserve the validated boundary type for this assertion.
 			const service = {
@@ -197,7 +284,7 @@ describe("agent footer formatting", () => {
 					.mockResolvedValueOnce([summary("scout")])
 					.mockResolvedValueOnce([summary("scout", { active: false })])
 					.mockResolvedValue([]),
-			} as unknown as AgentService;
+			} satisfies AgentFooterService;
 
 			controller = new AgentFooterController(context, service, true);
 			controller.wake();
@@ -205,7 +292,8 @@ describe("agent footer formatting", () => {
 			expect(factory).toBeTypeOf("function");
 			expect(service.footerSummaries).toHaveBeenLastCalledWith(true);
 
-			const tui = { terminal: { rows: 30 }, requestRender: vi.fn() };
+			const requestRender = vi.fn();
+			const tui = testTui(30, requestRender);
 
 			const footerData = {
 				getGitBranch: () => null,
@@ -224,18 +312,17 @@ describe("agent footer formatting", () => {
 			expect(setFooter).not.toHaveBeenLastCalledWith(undefined);
 		} finally {
 			controller?.dispose();
-			component?.dispose();
+			component?.dispose?.();
 			vi.useRealTimers();
 		}
 	});
 
 	it("installs a structured footer for active agents and restores the default on disposal", async () => {
-		let factory: ((...args: Array<any>) => any) | undefined;
+		let factory: FooterSet | undefined;
 
-		const setFooter = vi.fn((value: unknown) => {
-			if (typeof value === "function") {
-				// SAFETY: setFooter is a function by the runtime value guard.
-				factory = value as (...args: Array<any>) => any;
+		const setFooter = vi.fn((value: Parameters<ExtensionContext["ui"]["setFooter"]>[0]) => {
+			if (value !== undefined) {
+				factory = value;
 			}
 		});
 
@@ -253,15 +340,16 @@ describe("agent footer formatting", () => {
 				getLeafId: () => null,
 				getSessionName: () => undefined,
 			},
-		} as unknown as ExtensionContext;
+		} satisfies AgentFooterContext;
 
 		// SAFETY: Preserve the validated boundary type for this assertion.
-		const service = { footerSummaries: vi.fn().mockResolvedValue([summary("scout")]) } as unknown as AgentService;
+		const service = { footerSummaries: vi.fn().mockResolvedValue([summary("scout")]) } satisfies AgentFooterService;
 		const controller = new AgentFooterController(context, service);
 		controller.wake();
 		await vi.waitFor(() => expect(factory).toBeTypeOf("function"));
 
-		const tui = { terminal: { rows: 30 }, requestRender: vi.fn() };
+		const requestRender = vi.fn();
+		const tui = testTui(30, requestRender);
 
 		const footerData = {
 			getGitBranch: () => null,
@@ -276,10 +364,10 @@ describe("agent footer formatting", () => {
 		expect(firstRender).toContain("/workspace");
 
 		controller.wake();
-		await vi.waitFor(() => expect(tui.requestRender).toHaveBeenCalled());
+		await vi.waitFor(() => expect(requestRender).toHaveBeenCalled());
 		expect(component.render(160).join("\n")).not.toBe(firstRender);
 		controller.dispose();
 		expect(setFooter).toHaveBeenLastCalledWith(undefined);
-		component.dispose();
+		component.dispose?.();
 	});
 });

@@ -5,7 +5,11 @@ export function validateAgentName(name: string): string {
 
 	if (trimmed.length > 80) {throw new Error("Agent names must be 80 characters or fewer.");}
 
-	if (/[\u0000-\u001f\u007f]/.test(trimmed)) {throw new Error("Agent names cannot contain control characters.");}
+	if (Array.from(trimmed).some((character) => {
+		const code = character.codePointAt(0) ?? 0;
+
+		return code <= 0x1f || code === 0x7f;
+	})) {throw new Error("Agent names cannot contain control characters.");}
 
 	if (trimmed === "__proto__") {throw new Error('The agent name "__proto__" is reserved.');}
 

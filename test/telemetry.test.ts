@@ -33,8 +33,10 @@ describe("opt-in OpenTelemetry", () => {
 	it("runs work exactly once when instrumentation setup throws", async () => {
 		const warn = vi.fn();
 		const work = vi.fn(async () => "done");
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		const context = { startSpan: async () => { throw new Error("exporter unavailable"); } } as never;
+		const context = new InMemoryTelemetryContext();
+		vi.spyOn(context, "startSpan").mockImplementation(async () => {
+			throw new Error("exporter unavailable");
+		});
 
 		await expect(inTelemetrySpan(context, { name: "test" }, work, warn)).resolves.toBe("done");
 		expect(work).toHaveBeenCalledTimes(1);
@@ -97,26 +99,32 @@ describe("opt-in OpenTelemetry", () => {
 			const chunks: Array<Buffer> = [];
 			request.on("data", (chunk: Buffer) => { chunks.push(Buffer.from(chunk)); });
 			request.on("end", () => {
+				const testHeader = request.headers["x-test-header"];
 				requests.push({
 					path: request.url ?? "",
-					// SAFETY: Preserve the validated boundary type for this assertion.
-					header: request.headers["x-test-header"] as string | undefined,
-					contentType: request.headers["content-type"],
+					header: Array.isArray(testHeader) ? undefined : testHeader,
+					contentType: Array.isArray(request.headers["content-type"])
+						? undefined
+						: request.headers["content-type"],
 					body: Buffer.concat(chunks),
 				});
 				response.writeHead(200, { "content-type": "application/x-protobuf" }).end();
 			});
 		});
 
-		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve); });
 		const address = server.address();
 
-		if (address === null || typeof address === "string") {throw new Error("Test OTLP server did not bind a TCP port.");}
+		if (address === null) {throw new Error("Test OTLP server did not bind a TCP port.");}
+
+		const addressObject = Object(address);
+
+		if (!("port" in addressObject)) {throw new Error("Test OTLP server did not bind a TCP port.");}
 
 		const warn = vi.fn();
 
 		const telemetry = createOptInTelemetry({
-			DURABLE_SUBAGENTS_OTLP_ENDPOINT: `http://127.0.0.1:${address.port}`,
+			DURABLE_SUBAGENTS_OTLP_ENDPOINT: `http://127.0.0.1:${addressObject.port}`,
 			OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf",
 			OTEL_EXPORTER_OTLP_HEADERS: "x-test-header=collector%20token",
 			OTEL_METRIC_EXPORT_INTERVAL: "60000",
@@ -149,7 +157,9 @@ describe("opt-in OpenTelemetry", () => {
 			expect(metricRequest?.body.includes(Buffer.from("managed_agent.test.count"))).toBe(true);
 			expect(warn).not.toHaveBeenCalled();
 		} finally {
-			await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+			await new Promise<void>((resolve, reject) => {
+				server.close((error) => { if (error) {reject(error);} else {resolve();} });
+			});
 		}
 	});
 });

@@ -4,10 +4,24 @@ import { mkdtemp, readdir, readFile, mkdir, rename, rm, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 
 const repository = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const packageDirectory = join(repository, "packages", "pi-durable-subagents");
-const metadata = JSON.parse(await readFile(join(packageDirectory, "package.json"), "utf8"));
+
+const packageMetadataSchema = Type.Object({
+	name: Type.String(),
+	version: Type.String(),
+	dependencies: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+	peerDependencies: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+}, { additionalProperties: true });
+
+const packageMetadata = JSON.parse(await readFile(join(packageDirectory, "package.json"), "utf8"));
+
+if (!Value.Check(packageMetadataSchema, packageMetadata)) {throw new Error("Invalid runtime package metadata.");}
+
+const metadata = packageMetadata;
 
 if (metadata.name !== "pi-durable-subagents") {throw new Error("Unexpected managed-agent runtime package name.");}
 
@@ -63,7 +77,9 @@ try {
 	try {
 		const runtime = await import(pathToFileURL(join(extraction, "dist", "index.js")).href);
 
-		if (typeof runtime.openManagedAgentRuntime !== "function") {throw new Error("Runtime open API is not exported by the package tarball.");}
+		const runtimeApiSchema = Type.Object({ openManagedAgentRuntime: Type.Function([], Type.Unknown()) }, { additionalProperties: true });
+
+		if (!Value.Check(runtimeApiSchema, runtime)) {throw new Error("Runtime open API is not exported by the package tarball.");}
 	} finally {
 		await rename(unavailablePiCodingAgent, piCodingAgent);
 	}
