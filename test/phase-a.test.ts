@@ -37,10 +37,12 @@ describe("Phase A model bridge", () => {
 		const requestContext = { messages: [] } as never;
 		const requestOptions = { signal: new AbortController().signal };
 
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		const stream = { result: vi.fn().mockResolvedValue(answer) } as unknown as {
+		interface DeferredAssistantStream {
 			result(): Promise<AssistantMessage>;
-		};
+		}
+
+		// SAFETY: Preserve the validated boundary type for this assertion.
+		const stream = { result: vi.fn().mockResolvedValue(answer) } as unknown as DeferredAssistantStream;
 
 		// SAFETY: Preserve the validated boundary type for this assertion.
 		const registry = {

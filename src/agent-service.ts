@@ -64,9 +64,13 @@ function validateModelReference(registry: ModelRegistry, model: ModelRef, source
 	if (!registry.hasConfiguredAuth(resolved)) {throw new Error(`${source} model "${model.provider}/${model.modelId}" is unavailable with Pi's configured provider authentication.`);}
 }
 
-function choosePreset(catalog: PresetCatalog, requestedName: string | undefined, requestedPresetId: string | undefined): {
-	preset?: AgentPreset; presetId: string | null; baseName: string;
-} {
+interface PresetSelection {
+	preset?: AgentPreset;
+	presetId: string | null;
+	baseName: string;
+}
+
+function choosePreset(catalog: PresetCatalog, requestedName: string | undefined, requestedPresetId: string | undefined): PresetSelection {
 	const explicitPresetId = requestedPresetId === "" ? undefined : requestedPresetId;
 
 	if (explicitPresetId !== undefined && !catalog.entries.has(explicitPresetId)) {throw new Error(`Preset "${explicitPresetId}" was not found.`);}

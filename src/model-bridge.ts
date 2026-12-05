@@ -149,8 +149,13 @@ export function createPiModelBridge(registry: ModelRegistry): Models {
 /** A narrow contract used by tests to prove requests are delegated unchanged. */
 export type PiModelRequestRegistry = Pick<ModelRegistry, "find" | "streamSimple">;
 
+export interface ModelReference {
+	provider: string;
+	modelId: string;
+}
+
 /** Convert a Pi model selection to Durable's persisted provider/model reference. */
-export function modelReference(model: Model<Api>): { provider: string; modelId: string } {
+export function modelReference(model: Model<Api>): ModelReference {
 	return { provider: model.provider, modelId: model.id };
 }
 

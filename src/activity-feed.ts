@@ -26,6 +26,11 @@ export type ActivityEvent =
 
 export type ActivityObserver = (event: ActivityEvent) => void | Promise<void>;
 
+export interface ActivitySubscription {
+	snapshot: ActivityEvent;
+	unsubscribe(): void;
+}
+
 export interface ActivityState extends AgentActivity {
 	/** Sequence of the snapshot/state event that most recently replaced `lines`. */
 	resetSequence: number;
@@ -184,7 +189,7 @@ export class ManagedAgentActivityFeed {
 
 	async start(): Promise<void> { await this.refresh(); }
 
-	subscribe(callback: ActivityObserver): { snapshot: ActivityEvent; unsubscribe(): void } {
+	subscribe(callback: ActivityObserver): ActivitySubscription {
 		if (this.#closed) {throw new Error("Activity feed is closed.");}
 
 		const subscriber: Subscriber = { callback, tail: Promise.resolve(), closed: false, queued: 0 };

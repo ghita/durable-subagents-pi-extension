@@ -17,6 +17,7 @@ import type {
 	SpanOptions,
 	SpanStatus,
 	TelemetryContext,
+	TelemetryCarrier,
 	TelemetryCounter,
 	TelemetryHistogram,
 	TelemetryMetrics,
@@ -68,8 +69,11 @@ function parsePositiveInteger(value: string | undefined, fallback: number): numb
 	return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-function parseHeaders(...values: Array<string | undefined>): Record<string, string> {
-	const headers: Record<string, string> = {};
+type TelemetryHeaders = Record<string, string>;
+type TelemetryResourceAttributes = Record<string, string>;
+
+function parseHeaders(...values: Array<string | undefined>) {
+	const headers = new Map<string, string>();
 
 	for (const value of values) {
 		if (value === undefined) {continue;}
@@ -84,20 +88,20 @@ function parseHeaders(...values: Array<string | undefined>): Record<string, stri
 			if (key === "") {continue;}
 
 			try {
-				headers[key] = decodeURIComponent(part.slice(separator + 1).trim());
+				headers.set(key, decodeURIComponent(part.slice(separator + 1).trim()));
 			} catch {
 				// Ignore malformed optional header values rather than failing agent startup.
 			}
 		}
 	}
 
-	return headers;
+	return Object.fromEntries(headers);
 }
 
-function resourceAttributes(environment: TelemetryEnvironment): Record<string, string> {
-	const attributes: Record<string, string> = {
-		"service.name": environment.OTEL_SERVICE_NAME?.trim() || "pi-durable-subagents",
-	};
+function resourceAttributes(environment: TelemetryEnvironment) {
+	const attributes = new Map<string, string>([
+		["service.name", environment.OTEL_SERVICE_NAME?.trim() || "pi-durable-subagents"],
+	]);
 
 	for (const entry of (environment.OTEL_RESOURCE_ATTRIBUTES ?? "").split(",")) {
 		const separator = entry.indexOf("=");
@@ -109,13 +113,13 @@ function resourceAttributes(environment: TelemetryEnvironment): Record<string, s
 		if (key === "") {continue;}
 
 		try {
-			attributes[key] = decodeURIComponent(entry.slice(separator + 1).trim());
+			attributes.set(key, decodeURIComponent(entry.slice(separator + 1).trim()));
 		} catch {
 			// Malformed optional resource attributes are ignored.
 		}
 	}
 
-	return attributes;
+	return Object.fromEntries(attributes);
 }
 
 function httpEndpoint(base: string, signal: "traces" | "metrics", specific: string | undefined): string {
@@ -124,12 +128,18 @@ function httpEndpoint(base: string, signal: "traces" | "metrics", specific: stri
 	return `${base.trim().replace(/\/+$/, "")}/v1/${signal}`;
 }
 
+interface ExporterOptions {
+	url: string;
+	headers: TelemetryHeaders;
+	timeoutMillis: number;
+}
+
 function exporterOptions(
 	environment: TelemetryEnvironment,
 	baseEndpoint: string,
 	signal: "traces" | "metrics",
 	protocol: string,
-): { url: string; headers: Record<string, string>; timeoutMillis: number } {
+): ExporterOptions {
 	const upper = signal.toUpperCase();
 	const specificEndpoint = environment[`OTEL_EXPORTER_OTLP_${upper}_ENDPOINT`];
 
@@ -276,7 +286,7 @@ function createPropagation(tracer: Tracer, metrics: TelemetryMetrics): Telemetry
 
 			if (spanContext === undefined || /^0+$/.test(spanContext.traceId) || /^0+$/.test(spanContext.spanId)) {return undefined;}
 
-			const carrier: Record<string, string> = {
+			const carrier: TelemetryCarrier = {
 				traceparent: `00-${spanContext.traceId}-${spanContext.spanId}-${spanContext.traceFlags.toString(16).padStart(2, "0")}`,
 			};
 
@@ -602,7 +612,7 @@ export function safeAddEvent(
 /** Extract a carrier to parent a later extension-owned span; invalid/missing carriers safely use the root. */
 export function extractTelemetryContext(
 	context: TelemetryContext | undefined,
-	carrier: Record<string, string> | undefined,
+	carrier: TelemetryHeaders | undefined,
 ): TelemetryContext | undefined {
 	if (context?.propagation === undefined) {return undefined;}
 

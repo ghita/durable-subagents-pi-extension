@@ -22,7 +22,13 @@ const warnOnce = (() => {
 	};
 })();
 
-export function capContent(value: string, maxBytes = MAX_PAYLOAD_BYTES): { value: string; truncated: boolean; originalSizeBytes: number } {
+export interface CappedContent {
+	value: string;
+	truncated: boolean;
+	originalSizeBytes: number;
+}
+
+export function capContent(value: string, maxBytes = MAX_PAYLOAD_BYTES): CappedContent {
 	const bytes = Buffer.from(value, "utf8");
 
 	if (bytes.byteLength <= maxBytes) {return { value, truncated: false, originalSizeBytes: bytes.byteLength };}
