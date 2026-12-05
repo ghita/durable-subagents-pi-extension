@@ -8,7 +8,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: runtime-release-${{ github.ref }}
+  group: npm-publish-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -29,14 +29,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run tests
-        run: npm test
-
       - name: Typecheck and build declarations
         run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Run tests
+        run: npm test
 
       - name: Verify the independent package tarball and import
         run: npm run check:runtime-package
 
-      - name: Publish @ghita/pi-durable-subagents with provenance
-        run: npm publish --workspace packages/pi-durable-subagents --provenance
+      - name: Publish runtime if its version is missing from npm
+        run: node scripts/publish-runtime-if-needed.mjs
