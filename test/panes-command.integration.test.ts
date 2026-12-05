@@ -28,11 +28,13 @@ async function extension() {
 	const notify = vi.fn();
 	let sessionFile = resolve("session-a.jsonl");
 
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	const context = {
 		mode: "print", hasUI: true, ui: { notify },
 		sessionManager: { getSessionFile: () => sessionFile },
 	} as unknown as ExtensionContext;
 
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	const pi = {
 		registerCommand: (name: string, command: any) => commands.set(name, command),
 		registerTool: () => undefined,

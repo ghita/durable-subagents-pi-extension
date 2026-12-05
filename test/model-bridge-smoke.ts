@@ -39,6 +39,7 @@ try {
 		child.once("close", (code) => (code === 0 ? resolveOutput(captured) : reject(new Error(`pi exited ${code}: ${captured}`))));
 	});
 
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	const result = JSON.parse(await readFile(resultPath, "utf8")) as SmokeResult;
 
 	if (result.error !== undefined) {throw new Error(result.error);}

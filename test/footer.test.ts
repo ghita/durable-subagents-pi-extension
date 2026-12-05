@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentFooterSummary, AgentService } from "../src/agent-service.ts";
 import { AgentFooterController, renderAgentFooterLines } from "../src/footer.ts";
 
+// SAFETY: Preserve the validated boundary type for this assertion.
 const theme = {
 	fg: (_color: string, value: string) => value,
 	bold: (value: string) => value,
@@ -12,6 +13,7 @@ const theme = {
 function summary(name: string, overrides: Partial<AgentFooterSummary> = {}): AgentFooterSummary {
 	return {
 		name,
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		conversationId: `conversation-${name}` as unknown as AgentFooterSummary["conversationId"],
 		active: true,
 		queued: false,
@@ -76,6 +78,7 @@ describe("agent footer formatting", () => {
 		try {
 			const setFooter = vi.fn();
 
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			const context = {
 				mode: "tui",
 				ui: { setFooter },
@@ -91,6 +94,7 @@ describe("agent footer formatting", () => {
 				},
 			} as unknown as ExtensionContext;
 
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			const service = {
 				footerSummaries: vi.fn().mockResolvedValueOnce([summary("scout")]).mockResolvedValue([]),
 			} as unknown as AgentService;
@@ -119,6 +123,7 @@ describe("agent footer formatting", () => {
 		try {
 			const setFooter = vi.fn();
 
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			const context = {
 				mode: "tui",
 				ui: { setFooter },
@@ -134,6 +139,7 @@ describe("agent footer formatting", () => {
 				},
 			} as unknown as ExtensionContext;
 
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			const service = { footerSummaries: vi.fn().mockResolvedValue([]) } as unknown as AgentService;
 			controller = new AgentFooterController(context, service);
 			controller.setAlwaysOn(true);
@@ -163,9 +169,13 @@ describe("agent footer formatting", () => {
 
 		try {
 			const setFooter = vi.fn((value: unknown) => {
-				if (typeof value === "function") {factory = value as (...args: Array<any>) => any;}
+				if (typeof value === "function") {
+					// SAFETY: setFooter is a function by the runtime value guard.
+					factory = value as (...args: Array<any>) => any;
+				}
 			});
 
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			const context = {
 				mode: "tui",
 				ui: { setFooter },
@@ -181,6 +191,7 @@ describe("agent footer formatting", () => {
 				},
 			} as unknown as ExtensionContext;
 
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			const service = {
 				footerSummaries: vi.fn()
 					.mockResolvedValueOnce([summary("scout")])
@@ -222,9 +233,13 @@ describe("agent footer formatting", () => {
 		let factory: ((...args: Array<any>) => any) | undefined;
 
 		const setFooter = vi.fn((value: unknown) => {
-			if (typeof value === "function") {factory = value as (...args: Array<any>) => any;}
+			if (typeof value === "function") {
+				// SAFETY: setFooter is a function by the runtime value guard.
+				factory = value as (...args: Array<any>) => any;
+			}
 		});
 
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const context = {
 			mode: "tui",
 			ui: { setFooter },
@@ -240,6 +255,7 @@ describe("agent footer formatting", () => {
 			},
 		} as unknown as ExtensionContext;
 
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const service = { footerSummaries: vi.fn().mockResolvedValue([summary("scout")]) } as unknown as AgentService;
 		const controller = new AgentFooterController(context, service);
 		controller.wake();

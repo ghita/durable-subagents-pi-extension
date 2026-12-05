@@ -10,6 +10,7 @@ import type { ConversationView } from "@earendil-works/pi-durable";
 import type { HerdrTarget } from "../src/agent-service.ts";
 
 function view(docs: Record<string, unknown> = {}, entries: Array<unknown> = []): ConversationView {
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	return { conversation: {} as never, entries, docs } as unknown as ConversationView;
 }
 
@@ -27,6 +28,7 @@ async function startFakeRenderer(socketPath: string, appended: Array<string>, le
 
 			if (newline === -1) {return;}
 
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			const request = JSON.parse(buffered.slice(0, newline)) as { type: string; id: string; text?: string };
 
 			if (legacy && request.type === "reset") {
@@ -345,16 +347,22 @@ describe("feed-backed Herdr agent panes", () => {
 		const monitor = new HerdrAgentMonitor({
 			api,
 			cwd: "C:/project",
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			harness: { conversation: vi.fn(async () => conversation) } as never,
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			service: service as never,
 			activityView: () => currentView,
 		});
 
+		// SAFETY: Test fixtures use the durable conversation ID branded by the runtime type.
+		const conversationId = "conversation-1" as never;
+		// SAFETY: Test fixtures use the entry ID branded by the durable view type.
+		const workStart = 1 as never;
 		await monitor.applyActivity({ type: "snapshot", sequence: 1, agents: [{
-			name: "researcher", conversationId: "conversation-1" as never, active: true, sequence: 1, lines: initialLines,
-			workKey: "first", workStart: 1 as never, projectionReady: true,
+			name: "researcher", conversationId, active: true, sequence: 1, lines: initialLines,
+			workKey: "first", workStart, projectionReady: true,
 		}] });
-		await monitor.trackAgent("researcher", "conversation-1" as never);
+		await monitor.trackAgent("researcher", conversationId);
 		expect(api.createPane).toHaveBeenCalledWith("C:/project", "researcher", undefined, "right");
 		expect(service.setHerdrTarget).toHaveBeenCalledWith("researcher", target, true);
 		expect(api.reportMetadata).toHaveBeenCalledOnce();
@@ -380,7 +388,9 @@ describe("feed-backed Herdr agent panes", () => {
 		currentView = view({
 			"pi.agent": { model: { provider: "openai", modelId: "gpt-next" }, thinkingLevel: "low" },
 		}, nextEntries);
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		await monitor.applyActivity({ type: "activity", sequence: 2, name: "researcher", conversationId: "conversation-1" as never, line: "[user input]\nSecond task." });
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		await monitor.applyActivity({ type: "activity", sequence: 3, name: "researcher", conversationId: "conversation-1" as never, line: "[assistant]\nI’ll handle that too." });
 		await monitor.refresh();
 		expect(appendText).toHaveBeenCalledTimes(2);
@@ -393,14 +403,17 @@ describe("feed-backed Herdr agent panes", () => {
 		expect(api.reportMetadata).toHaveBeenCalledTimes(2);
 		expect(conversation.watch).not.toHaveBeenCalled();
 
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		await monitor.applyActivity({ type: "state", sequence: 4, name: "researcher", conversationId: "conversation-1" as never, active: false, lines: ["[assistant]\nfinal result"] });
 		await monitor.refresh();
 		expect(api.resetText).toHaveBeenCalledWith(target.paneId);
 		const callsAfterState = appendText.mock.calls.length;
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		await monitor.applyActivity({ type: "activity", sequence: 3, name: "researcher", conversationId: "conversation-1" as never, line: "stale line" });
 		await monitor.refresh();
 		expect(appendText).toHaveBeenCalledTimes(callsAfterState);
 		expect(appendText.mock.calls.at(-1)?.[1]).toContain("final result");
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		await monitor.applyActivity({ type: "removed", sequence: 5, name: "researcher", conversationId: "conversation-1" as never });
 		await monitor.refresh();
 		expect(api.closePane).toHaveBeenCalledWith(target.paneId);

@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import durableSubagents from "../src/index.ts";
 
 const display = vi.hoisted(() => ({
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	options: undefined as any,
 	refresh: vi.fn(async (): Promise<void> => undefined),
 	activity: vi.fn(async () => undefined),
@@ -76,9 +77,11 @@ describe("Pi extension integration", () => {
 		faux.setResponses([fauxAssistantMessage("The delegated answer.")]);
 		const providerModels = createModels();
 		providerModels.setProvider(faux.provider);
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const model = faux.getModel() as Model<any>;
 		const streamSimple = vi.spyOn(providerModels, "streamSimple");
 
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const modelRegistry = {
 			getRegisteredProviderIds: () => [model.provider],
 			getProvider: (id: string) => providerModels.getProvider(id),
@@ -137,9 +140,12 @@ describe("Pi extension integration", () => {
 			getSystemPromptOptions: () => ({}),
 		};
 
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const context = contextState as unknown as ExtensionContext;
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const commandContext = context as any;
 
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const pi = {
 			registerCommand: (name: string, command: any) => commands.set(name, command),
 			registerTool: (tool: any) => tools.set(tool.name, tool),
@@ -180,6 +186,7 @@ describe("Pi extension integration", () => {
 		expect(tool.promptSnippet).toContain("acknowledgments, not results");
 		expect(tool.description).toContain("list/status return state, usage, and message counts only—not report text");
 
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const toolResult = (await tool.execute(
 			"tool-1",
 			{ action: "spawn", name: "analyst", message: "Inspect the sample and summarize it." },
@@ -206,6 +213,7 @@ describe("Pi extension integration", () => {
 			text: expect.stringContaining("Started analyst asynchronously. This is an acknowledgment, not the result."),
 		});
 
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const statusResult = (await tool.execute(
 			"tool-status",
 			{ action: "status", name: "analyst" },

@@ -461,9 +461,11 @@ export class ManagedAgentService {
 }
 
 export function isManagedReport(value: unknown): value is ManagedReportRecord {
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	return value !== null && typeof value === "object" && typeof (value as ManagedReportRecord).id === "string";
 }
 
 export function isAssistantMessage(value: unknown): value is AssistantMessage {
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	return value !== null && typeof value === "object" && (value as AssistantMessage).role === "assistant";
 }

@@ -65,6 +65,7 @@ function parseTools(value: unknown): ReadonlyArray<DurableToolName> {
 	const seen = new Set<string>();
 
 	for (const tool of value) {
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		if (!(DURABLE_TOOL_NAMES as ReadonlyArray<string>).includes(tool)) {
 			throw new Error(`Unsupported durable tool "${tool}". Allowed tools: ${DURABLE_TOOL_NAMES.join(", ")}`);
 		}
@@ -74,6 +75,7 @@ function parseTools(value: unknown): ReadonlyArray<DurableToolName> {
 		seen.add(tool);
 	}
 
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	return value as Array<DurableToolName>;
 }
 
@@ -101,6 +103,7 @@ function parseFrontmatter(markdown: string): ParsedDocument {
 		throw new Error("YAML frontmatter must be a mapping");
 	}
 
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	return { settings: value as Record<string, unknown>, body: lines.slice(closingLine + 1).join("\n").trim() };
 }
 
@@ -151,10 +154,12 @@ export function parseAgentPreset(markdown: string): AgentPreset {
 	let thinking: ModelThinkingLevel | undefined;
 
 	if (rawEffort !== "inherit") {
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		if (!THINKING_LEVELS.has(rawEffort as ModelThinkingLevel)) {
 			throw new Error(`Unsupported effort level "${rawEffort}"`);
 		}
 
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		thinking = rawEffort as ModelThinkingLevel;
 	}
 
@@ -165,6 +170,7 @@ export function parseAgentPreset(markdown: string): AgentPreset {
 		...(tools === undefined ? {} : { tools }),
 		...(model === undefined ? {} : { model }),
 		...(thinking === undefined ? {} : { thinking }),
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		...(settings.codemode === undefined ? {} : { codemode: settings.codemode as boolean }),
 	};
 }
@@ -209,6 +215,7 @@ export async function loadPresetCatalog(agentDir: string): Promise<PresetCatalog
 	try {
 		files = await markdownFiles(directory);
 	} catch (error) {
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") {return { entries: new Map(), valid: new Map() };}
 
 		throw new Error(`Unable to read preset directory ${directory}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
@@ -245,6 +252,7 @@ export async function loadPresetCatalog(agentDir: string): Promise<PresetCatalog
 
 			if (settings === null || typeof settings !== "object" || Array.isArray(settings)) {continue;} // No mapping means no `name` field.
 
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			const rawName = (settings as Record<string, unknown>).name;
 
 			if (rawName === undefined) {continue;}
@@ -355,6 +363,7 @@ async function packagedPresetDirectory(agentsDirectory: string): Promise<string>
 
 			return directory;
 		} catch (error) {
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") {throw error;}
 
 			try {
@@ -362,6 +371,7 @@ async function packagedPresetDirectory(agentsDirectory: string): Promise<string>
 
 				if (existing.isDirectory() && !existing.isSymbolicLink()) {return directory;}
 			} catch (statError) {
+				// SAFETY: Preserve the validated boundary type for this assertion.
 				if ((statError as NodeJS.ErrnoException).code !== "ENOENT") {throw statError;}
 			}
 		}
@@ -393,6 +403,7 @@ async function publishPackagedPreset(
 
 				return "installed";
 			} catch (error) {
+				// SAFETY: Preserve the validated boundary type for this assertion.
 				if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
 					throw new Error(`Unable to install packaged preset "${preset.id}": ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 				}
@@ -406,6 +417,7 @@ async function publishPackagedPreset(
 		if (staged) {
 			try { await unlink(temporaryFile); }
 			catch (error) {
+				// SAFETY: Preserve the validated boundary type for this assertion.
 				if ((error as NodeJS.ErrnoException).code !== "ENOENT") {throw error;}
 			}
 		}

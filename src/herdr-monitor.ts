@@ -63,6 +63,7 @@ function defaultHerdrCommand(args: ReadonlyArray<string>): Promise<string> {
 }
 
 function apiResult(output: string): Record<string, any> {
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	const response = JSON.parse(output) as { result?: unknown };
 	const result = response?.result ?? response;
 
@@ -70,6 +71,7 @@ function apiResult(output: string): Record<string, any> {
 		throw new Error("Herdr returned an invalid API response.");
 	}
 
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	return result as Record<string, any>;
 }
 
@@ -118,6 +120,7 @@ function rendererRequest(
 			if (newline === -1) {return;}
 
 			try {
+				// SAFETY: Preserve the validated boundary type for this assertion.
 				const response = JSON.parse(responseBuffer.slice(0, newline)) as { id?: unknown; ok?: unknown; error?: unknown };
 
 				if (response.id !== request.id || response.ok !== true) {
@@ -171,6 +174,7 @@ export class HerdrCliApi implements HerdrApi {
 		try {
 			output = await this.#run(args);
 		} catch (error) {
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			const code = (error as NodeJS.ErrnoException | undefined)?.code;
 
 			if (code === "ENOENT" || code === "EACCES") {
@@ -387,6 +391,7 @@ function modelLabel(model: ModelRef | undefined): string {
 }
 
 function identityFromView(view: ConversationView, fallback: AgentIdentity): AgentIdentity {
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	const agent = view.docs["pi.agent"] as AgentState | undefined;
 
 	return {

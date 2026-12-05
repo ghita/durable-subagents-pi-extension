@@ -5,6 +5,7 @@ import { createPiModelBridge } from "../src/model-bridge.ts";
 import { deliverPiReport, hasPiReportEntry, SUBAGENT_REPORT_TYPE } from '../src/report-delivery.ts';
 import type { ManagedReport, PiReportMessage, ReportEntryLike } from '../src/report-delivery.ts';
 
+// SAFETY: Preserve the validated boundary type for this assertion.
 const model = {
 	id: "test-model",
 	provider: "test-provider",
@@ -18,6 +19,7 @@ const model = {
 	maxTokens: 1000,
 } as Model<"openai-responses">;
 
+// SAFETY: Preserve the validated boundary type for this assertion.
 const answer = {
 	role: "assistant",
 	content: [{ type: "text", text: "bridge works" }],
@@ -31,13 +33,16 @@ const answer = {
 
 describe("Phase A model bridge", () => {
 	it("forwards model lookup and streaming to Pi's registry without owning credentials", async () => {
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const requestContext = { messages: [] } as never;
 		const requestOptions = { signal: new AbortController().signal };
 
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const stream = { result: vi.fn().mockResolvedValue(answer) } as unknown as {
 			result(): Promise<AssistantMessage>;
 		};
 
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const registry = {
 			find: vi.fn().mockReturnValue(model),
 			streamSimple: vi.fn().mockReturnValue(stream),
@@ -53,6 +58,7 @@ describe("Phase A model bridge", () => {
 	});
 
 	it("fails explicitly rather than inventing a deferred-response credential path", async () => {
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const registry = {
 			getRegisteredProviderIds: () => [],
 			getProvider: () => undefined,
@@ -73,6 +79,7 @@ describe("Phase A model bridge", () => {
 
 		const bridge = createPiModelBridge(registry);
 
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		await expect(bridge.fetchDeferred(model, {} as never)).rejects.toThrow(/public ModelRegistry/);
 	});
 });

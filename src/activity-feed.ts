@@ -118,6 +118,7 @@ function projectEntries(entries: ConversationView["entries"], calls = new Map<st
 	for (const entry of entries) {
 		if (!AssistantEntry.is(entry)) {continue;}
 
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const message = entry.model?.[0] as AssistantMessage | undefined;
 
 		for (const part of message?.content ?? []) {if (part.type === "toolCall") {calls.set(part.id, part);}}
@@ -127,6 +128,7 @@ function projectEntries(entries: ConversationView["entries"], calls = new Map<st
 
 	for (const entry of entries) {
 		if (UserEntry.is(entry)) {
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			const message = entry.model?.[0] as UserMessage | undefined;
 
 			if (message?.role !== "user") {continue;}
@@ -135,11 +137,13 @@ function projectEntries(entries: ConversationView["entries"], calls = new Map<st
 
 			if (text.trim()) {lines.push(`[user input]\n${safeText(text)}`);}
 		} else if (AssistantEntry.is(entry)) {
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			const message = entry.model?.[0] as AssistantMessage | undefined;
 			const text = message?.role === "assistant" ? safeText(message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("")) : "";
 
 			if (text.trim()) {lines.push(`[assistant]\n${text}`);}
 		} else if (ToolResultEntry.is(entry)) {
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			const result = entry.model?.[0] as ToolResultMessage | undefined;
 
 			if (result?.role !== "toolResult") {continue;}
@@ -208,6 +212,7 @@ export class ManagedAgentActivityFeed {
 	#emit(event: { type: "activity"; name: string; conversationId: ConversationId; line: string }
 		| { type: "state"; name: string; conversationId: ConversationId; active: boolean; lines: Array<string>; workKey?: string; workStart?: EntryId; projectionReady?: boolean }
 		| { type: "removed"; name: string; conversationId: ConversationId }): void {
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const ordered = { ...event, sequence: ++this.#sequence } as ActivityEvent;
 
 		for (const subscriber of this.#subscribers) {

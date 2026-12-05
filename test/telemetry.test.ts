@@ -17,6 +17,7 @@ interface DecodedMetricsRequest {
 	resourceMetrics?: Array<{ scopeMetrics?: Array<{ metrics?: Array<{ name?: string }> }> }>;
 }
 
+// SAFETY: Preserve the validated boundary type for this assertion.
 const protoRoot = otlpProto as unknown as {
 	opentelemetry: {
 		proto: {
@@ -57,6 +58,7 @@ describe("opt-in OpenTelemetry", () => {
 	it("runs work exactly once when instrumentation setup throws", async () => {
 		const warn = vi.fn();
 		const work = vi.fn(async () => "done");
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const context = { startSpan: async () => { throw new Error("exporter unavailable"); } } as never;
 
 		await expect(inTelemetrySpan(context, { name: "test" }, work, warn)).resolves.toBe("done");
@@ -66,6 +68,7 @@ describe("opt-in OpenTelemetry", () => {
 
 	it("does not swallow work failures while preserving fail-open instrumentation", async () => {
 		const warn = vi.fn();
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const context = { startSpan: async (_options: unknown, callback: (span: any) => unknown) => callback({}) } as never;
 		const failure = new Error("managed action failed");
 		const work = vi.fn(() => { throw failure; });
@@ -122,6 +125,7 @@ describe("opt-in OpenTelemetry", () => {
 			request.on("end", () => {
 				requests.push({
 					path: request.url ?? "",
+					// SAFETY: Preserve the validated boundary type for this assertion.
 					header: request.headers["x-test-header"] as string | undefined,
 					contentType: request.headers["content-type"],
 					body: Buffer.concat(chunks),

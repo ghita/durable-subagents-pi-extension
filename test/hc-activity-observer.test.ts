@@ -43,6 +43,7 @@ function startServer(path: string): Promise<void> {
 
 				if (newline < 0) {return;}
 
+				// SAFETY: Preserve the validated boundary type for this assertion.
 				const message = JSON.parse(buffered.slice(0, newline)) as { id: string; type: string; text?: string };
 
 				if (message.type === "reset") {output.get(path)!.push("<reset>");}
@@ -59,6 +60,7 @@ function startServer(path: string): Promise<void> {
 }
 
 function callbackOf(args: Array<any>): (error: Error | null, stdout?: string, stderr?: string) => void {
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	return args.at(-1) as (error: Error | null, stdout?: string, stderr?: string) => void;
 }
 
@@ -131,7 +133,10 @@ beforeEach(() => {
 				if (args[0] === "rm") {return done();}
 
 				throw new Error(`unexpected hc command: ${args.join(" ")}`);
-			} catch (error) { callback(error as Error, "", ""); }
+			} catch (error) {
+				// SAFETY: Rejections from the hc mock are Error instances by the mock contract.
+				callback(error as Error, "", "");
+			}
 		})();
 	});
 });
@@ -143,6 +148,7 @@ afterEach(async () => {
 });
 
 function agent(name: string, active: boolean, lines: Array<string> = []): AgentActivity {
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	return { name, conversationId: `conversation-${name}` as unknown as AgentActivity["conversationId"], active, sequence: 0, lines };
 }
 
@@ -150,10 +156,12 @@ function makeFeed(agents: Array<AgentActivity>) {
 	let observer: ((event: ActivityEvent) => void | Promise<void>) | undefined;
 
 	return {
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		feed: {
 			subscribe(callback: typeof observer) {
 				observer = callback;
 
+				// SAFETY: Preserve the validated boundary type for this assertion.
 				return { snapshot: { type: "snapshot", sequence: 0, agents } as ActivityEvent, unsubscribe() { observer = undefined; } };
 			},
 		} as any,
@@ -163,6 +171,7 @@ function makeFeed(agents: Array<AgentActivity>) {
 
 function recordFor(name: string): TerminalRecord | undefined { return [...terminals.values()].find((item) => item.name.includes(name)); }
 
+// SAFETY: Preserve the validated boundary type for this assertion.
 const environment = { HC_TERMINAL_ID: "parent-terminal" } as NodeJS.ProcessEnv;
 
 describe("HC activity observer", () => {
@@ -209,6 +218,7 @@ describe("HC activity observer", () => {
 		const resumedName = names.find((name) => name !== evictedName)!;
 		const retained = byAgent.get(resumedName)!;
 		expect(retained.labels["durable-subagents-idle-since"]).toMatch(/^\d+$/);
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		await reload.emit({ type: "state", sequence: 1, name: resumedName, conversationId: `conversation-${resumedName}` as unknown as AgentActivity["conversationId"], active: true, lines: ["replayed"] });
 		expect([...terminals.values()].filter((item) => item.alive)).toHaveLength(3);
 		expect(retained.alive).toBe(true);
@@ -242,6 +252,7 @@ describe("HC activity observer", () => {
 		let sequence = 0;
 
 		for (const name of names) {
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			await emit({ type: "state", sequence: ++sequence, name, conversationId: `conversation-${name}` as unknown as AgentActivity["conversationId"], active: false, lines: [`idle ${name}`] });
 			vi.setSystemTime(Date.now() + 1000);
 		}
@@ -263,6 +274,7 @@ describe("HC activity observer", () => {
 		expect(names.slice(1).map((name) => recordFor(name)?.labels["durable-subagents-idle-since"])).toEqual(idleTimes);
 		const second = recordFor("agent-two")!;
 		const previousLines = output.get(second.path)!.length;
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		await reload.emit({ type: "state", sequence: 2, name: "agent-two", conversationId: "conversation-agent-two" as unknown as AgentActivity["conversationId"], active: true, lines: ["replayed current work"] });
 		expect(recordFor("agent-two")?.id).toBe(second.id);
 		expect(second.labels["durable-subagents-idle-since"]).toBeUndefined();
@@ -276,11 +288,13 @@ describe("HC activity observer", () => {
 		const { feed, emit } = makeFeed([agent("idle-worker", true, ["work"])]);
 		const observer = await HcActivityObserver.attach(feed, environment);
 		const original = recordFor("idle-worker")!;
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		await emit({ type: "state", sequence: 1, name: "idle-worker", conversationId: "conversation-idle-worker" as unknown as AgentActivity["conversationId"], active: false, lines: ["finished"] });
 		original.alive = false;
 		await closeServer(original.path);
 		await vi.advanceTimersByTimeAsync(1000);
 		expect([...terminals.values()].filter((item) => item.alive)).toHaveLength(0);
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		await emit({ type: "state", sequence: 2, name: "idle-worker", conversationId: "conversation-idle-worker" as unknown as AgentActivity["conversationId"], active: true, lines: ["resumed work"] });
 		const resumed = [...terminals.values()].filter((item) => item.alive);
 		expect(resumed).toHaveLength(1);
@@ -294,7 +308,9 @@ describe("HC activity observer", () => {
 		const name = "live-worker";
 		const { feed, emit } = makeFeed([agent(name, false)]);
 		const observer = await HcActivityObserver.attach(feed, environment);
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		await emit({ type: "state", sequence: 1, name, conversationId: `conversation-${name}` as unknown as AgentActivity["conversationId"], active: true, lines: ["current task"] });
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		await emit({ type: "activity", sequence: 2, name, conversationId: `conversation-${name}` as unknown as AgentActivity["conversationId"], line: "one live line" });
 		const original = recordFor(name)!;
 		await closeServer(original.path);

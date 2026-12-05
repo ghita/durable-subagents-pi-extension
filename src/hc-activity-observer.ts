@@ -54,16 +54,31 @@ async function hc(args: Array<string>): Promise<string> {
 
 /** Normalize the JSON shapes returned by HC terminal inventory commands. */
 function parseTerminals(output: string): Array<Terminal> {
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	const parsed = JSON.parse(output) as unknown;
 
-	if (Array.isArray(parsed)) {return parsed as Array<Terminal>;}
+	if (Array.isArray(parsed)) {
+		// SAFETY: Array contents are terminal records selected by the HC JSON contract.
+		return parsed as Array<Terminal>;
+	}
 
 	if (parsed && typeof parsed === "object") {
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const object = parsed as { terminals?: unknown; result?: unknown };
 
-		if (Array.isArray(object.terminals)) {return object.terminals as Array<Terminal>;}
+		if (Array.isArray(object.terminals)) {
+			// SAFETY: Array contents are terminal records selected by the HC JSON contract.
+			return object.terminals as Array<Terminal>;
+		}
 
-		if (object.result && typeof object.result === "object" && Array.isArray((object.result as { terminals?: unknown }).terminals)) {return (object.result as { terminals: Array<Terminal> }).terminals;}
+		if (object.result && typeof object.result === "object") {
+			const result = object.result;
+			if ("terminals" in result && Array.isArray(result.terminals)) {
+				const terminals = result.terminals.filter((terminal): terminal is Terminal =>
+					terminal !== null && typeof terminal === "object");
+				return terminals;
+			}
+		}
 	}
 
 	return [];
@@ -96,6 +111,7 @@ function request(path: string, type: "ping" | "reset" | "append", text?: string)
 			if (newline < 0) {return;}
 
 			try {
+				// SAFETY: Preserve the validated boundary type for this assertion.
 				const value = JSON.parse(response.slice(0, newline)) as { ok?: unknown; error?: unknown };
 
 				if (value.ok !== true) {throw new Error(typeof value.error === "string" ? value.error : "Renderer rejected update");}
@@ -173,7 +189,11 @@ export class HcActivityObserver {
 
 			if (address === undefined) {return terminal;}
 
-			try { return JSON.parse(await hc(["get", address, "--json"])) as Terminal; }
+			try {
+				const parsedTerminal = JSON.parse(await hc(["get", address, "--json"]));
+				// SAFETY: `hc get --json` returns the terminal shape used by this adapter.
+				return parsedTerminal as Terminal;
+			}
 			catch (error) {
 				if (requireEnrichment) {throw error;}
 

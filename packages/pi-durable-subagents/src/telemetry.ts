@@ -67,7 +67,10 @@ export async function inTelemetrySpan<T>(
 	} catch {
 		if (workFailed) {throw workFailure;}
 
-		if (callbackStarted && resultReady) {return result as T;}
+		if (callbackStarted && resultReady) {
+			// SAFETY: callbackStarted and resultReady are set only after work returns T.
+			return result as T;
+		}
 
 		warnOnce("Telemetry instrumentation failed; managed-agent work continues.");
 

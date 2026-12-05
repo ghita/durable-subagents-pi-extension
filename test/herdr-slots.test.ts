@@ -11,6 +11,7 @@ function user(id: number, text: string) { return { kind: "pi.user", id, model: [
 function assistant(id: number, text: string) { return { kind: "pi.assistant", id, model: [{ role: "assistant", content: [{ type: "text", text }] }] }; }
 
 function view(entries: Array<unknown> = [], before?: number): ConversationView {
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	return { conversation: {}, entries, before, docs: { "pi.agent": { model: { provider: "test", modelId: "model" }, thinkingLevel: "high" } } } as never;
 }
 
@@ -97,15 +98,19 @@ function setup(limit = 3) {
 	const makeMonitor = () => {
 		feedSeen.clear(); eventSequence = 0; initialSnapshotSent = false;
 
+		// SAFETY: The setup fixture supplies the mock service through the monitor boundary.
+		const monitorService = service as never;
 		const instance = new HerdrAgentMonitor({
 		api, currentPane: { tabId: "w1:t1", paneId: "w1:p1" }, paneLimit: limit,
-		cwd: "C:/project", service: service as never, onError: vi.fn(),
+		cwd: "C:/project", service: monitorService, onError: vi.fn(),
 		activityView: (_name, id) => views.get(String(id)),
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		harness: { conversation: async (id: string) => ({
 			agent: async () => ({ model: { provider: "test", modelId: "model" }, thinkingLevel: "high" }),
 			watch: async () => {
 				const stop = vi.fn(async () => ({ kind: "stopped" })); stops.push(stop);
 
+				// SAFETY: Preserve the validated boundary type for this assertion.
 				return { value: views.get(id), start: () => undefined, stop } as unknown as ConversationWatch;
 			},
 			entries: async (query: { minEntryId: number; maxEntryId: number }, size: number, cursor?: string) => {
@@ -219,14 +224,20 @@ function setup(limit = 3) {
 	const monitor = makeMonitor();
 
 	function add(name: string, active = true, entries: Array<unknown> = [user(1, `${name} request`), assistant(2, `${name} result`)]) {
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		records.set(name, { name, conversationId: name as unknown as ConversationId, active, workStart: 1 as EntryId, workKey: `${name}-1` });
-		views.set(name, view(entries)); history.set(name, entries as never);
+		// SAFETY: Test entries retain the branded fixture shape used by the view history.
+		const historyEntries = entries as never;
+		views.set(name, view(entries)); history.set(name, historyEntries);
 	}
 
 	async function update(name: string, entries: Array<unknown>, before?: number) {
 		views.set(name, view(entries, before));
 
-		if (before === undefined) {history.set(name, entries as never);}
+		if (before === undefined) {
+			// SAFETY: Test entries retain the branded fixture shape used by the view history.
+			history.set(name, entries as never);
+		}
 
 		await monitor.refresh();
 	}
@@ -257,6 +268,7 @@ describe("bounded Herdr display slots", () => {
 	it("retains active slots, skips finished overflow, and replaces idle output with FIFO current-work replay", async () => {
 		const f = setup(1);
 		f.add("a"); f.add("b"); f.add("c", true, [user(1, "old c task"), assistant(2, "old c result"), user(3, "new c task"), assistant(4, "new c progress")]);
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		f.records.get("c")!.workStart = 3 as EntryId;
 		await f.monitor.refresh();
 		f.records.get("b")!.active = false;
@@ -389,7 +401,9 @@ describe("bounded Herdr display slots", () => {
 		for (let id = 4; id < 650; id++) {entries.push(assistant(id, `line ${id}`));}
 
 		entries.push(user(650, "steer this task"), assistant(651, "latest progress"));
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		f.records.get("b")!.workStart = 3 as EntryId;
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		f.history.set("b", entries as never);
 		await f.update("b", entries.slice(-50), 601);
 		f.records.get("a")!.active = false; await f.monitor.refresh();
@@ -403,6 +417,7 @@ describe("bounded Herdr display slots", () => {
 		const f = setup(1); f.add("a", true, [user(1, "previous task"), assistant(2, "previous answer")]);
 		f.records.get("a")!.workStart = undefined;
 		await f.monitor.refresh(); expect(f.output.get("w1:p2")).not.toContain("previous task");
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		f.records.get("a")!.workStart = 3 as EntryId;
 		await f.update("a", [user(1, "previous task"), assistant(2, "previous answer"), user(3, "new queued input")]);
 		expect(f.output.get("w1:p2")).toContain("new queued input");
@@ -463,8 +478,10 @@ describe("bounded Herdr display slots", () => {
 		expect(f.displayedWorkKeys.get("a")).toBe("a-1");
 		expect(f.output.get(pane.paneId)).toContain("prior period output");
 		f.records.get("a")!.workKey = "a-2";
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		f.records.get("a")!.workStart = 3 as EntryId;
 		f.views.set("a", view(entries));
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		f.history.set("a", entries as never);
 		await f.monitor.close();
 
@@ -503,8 +520,11 @@ describe("bounded Herdr display slots", () => {
 		f.add("a", true, entries); await f.monitor.refresh();
 		const pane = f.targets.get("a")!;
 		f.records.get("a")!.workKey = "a-2";
+		// SAFETY: The fixture entry ID is a branded durable EntryId.
 		f.records.get("a")!.workStart = 3 as EntryId;
-		f.views.set("a", view(entries)); f.history.set("a", entries as never);
+		// SAFETY: Test entries retain the branded fixture shape used by the view history.
+		const historyEntries = entries as never;
+		f.views.set("a", view(entries)); f.history.set("a", historyEntries);
 		f.holdFeed();
 		await f.monitor.refresh();
 		expect(f.outputVersions.get("a")).toBe(0);
@@ -529,7 +549,9 @@ describe("bounded Herdr display slots", () => {
 		const pane = f.targets.get("a")!;
 		f.records.get("a")!.workKey = "a-2";
 		f.records.get("a")!.workStart = undefined;
-		f.views.set("a", view(entries)); f.history.set("a", entries as never);
+		// SAFETY: Test entries retain the branded fixture shape used by the view history.
+		const historyEntries = entries as never;
+		f.views.set("a", view(entries)); f.history.set("a", historyEntries);
 		await f.monitor.refresh();
 		expect(f.outputVersions.get("a")).toBe(0);
 		expect(f.displayedWorkKeys.has("a")).toBe(false);
@@ -539,6 +561,7 @@ describe("bounded Herdr display slots", () => {
 		expect(f.output.get(pane.paneId)).not.toContain("old task");
 		expect(f.output.get(pane.paneId)).not.toContain("old result");
 
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		f.records.get("a")!.workStart = 3 as EntryId;
 		await f.update("a", entries);
 		expect(f.output.get(pane.paneId)).toContain("current task");

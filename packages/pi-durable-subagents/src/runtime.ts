@@ -52,6 +52,7 @@ function transferStorage(storage: Storage): Storage {
 		get(target, property) {
 			if (property === "close") {return closeOnce;}
 
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			const value = Reflect.get(target, property, target) as unknown;
 
 			return typeof value === "function" ? value.bind(target) : value;

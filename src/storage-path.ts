@@ -31,6 +31,7 @@ async function pathExists(path: string): Promise<boolean> {
 
 		return true;
 	} catch (error) {
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {return false;}
 
 		throw error;

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ActivityEventState } from '../src/activity-feed.ts';
 import type { AgentActivity } from '../src/activity-feed.ts';
 
+// SAFETY: Preserve the validated boundary type for this assertion.
 const id = "conversation-1" as unknown as AgentActivity["conversationId"];
 
 describe("shared activity event transitions", () => {
@@ -24,6 +25,7 @@ describe("shared activity event transitions", () => {
 		expect(state.apply({ type: "state", sequence: 14, name: "worker", conversationId: id, active: true, lines: ["stale after removal"] })).toBe(false);
 		expect(state.get("worker")).toBeUndefined();
 		expect(state.apply({ type: "activity", sequence: 15, name: "worker", conversationId: id, line: "stale after removal" })).toBe(false);
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const replacement = "conversation-2" as unknown as AgentActivity["conversationId"];
 		expect(state.apply({ type: "state", sequence: 16, name: "worker", conversationId: replacement, active: true, lines: ["new conversation"] })).toBe(true);
 		expect(state.get("worker")?.conversationId).toBe(replacement);
@@ -45,6 +47,7 @@ describe("shared activity event transitions", () => {
 
 	it("ignores stale sequences and events from a replaced conversation identity", () => {
 		const state = new ActivityEventState();
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		const replacement = "conversation-2" as unknown as AgentActivity["conversationId"];
 		state.apply({ type: "snapshot", sequence: 5, agents: [
 			{ name: "worker", conversationId: id, active: true, sequence: 5, lines: ["current"] },

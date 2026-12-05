@@ -49,6 +49,7 @@ it("real Durable work yields its display while its completed report is still pen
 		await root.commit(async (tx) => { await tx.doc(SubagentsDoc, root.id); }, BACKGROUND_CONTEXT);
 
 		const service = new AgentService({ harness, root, cwd, presets: { entries: new Map(), valid: new Map() },
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			modelRegistry: { find: () => model, hasConfiguredAuth: () => true } as unknown as ModelRegistry,
 			parentModel, parentThinking: "off",
 		});

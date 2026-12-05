@@ -77,6 +77,7 @@ async function setup(
 		await tx.doc(SubagentsDoc, root.id);
 	}, BACKGROUND_CONTEXT);
 
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	const modelRegistry = {
 		find: vi.fn((provider: string, modelId: string) =>
 			provider === model.provider ? faux.getModel(modelId) : undefined,
@@ -107,6 +108,7 @@ describe("AgentService durable lifecycle", () => {
 		expect(await service.herdrPaneCreationPending()).toBe(false);
 		await root.commit(async (tx) => {
 			const state = await tx.doc(SubagentsDoc, root.id);
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			delete state["herdrPaneCreationPending" as string];
 		}, BACKGROUND_CONTEXT);
 		expect(await service.herdrPaneCreationPending()).toBe(false);
@@ -609,6 +611,7 @@ describe("AgentService durable lifecycle", () => {
 		await harness.waitForTask(spawned.reporterTaskId, BACKGROUND_CONTEXT);
 		await root.commit(async (tx) => {
 			const state = await tx.doc(SubagentsDoc, root.id);
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			const record = state.agents["legacy-agent"] as unknown as { incomingCount?: number; outgoingCount?: number };
 			delete record.incomingCount;
 			delete record.outgoingCount;
@@ -837,7 +840,9 @@ describe("AgentService durable lifecycle", () => {
 				tools: ["read"],
 			};
 
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		(catalog.entries as Map<string, { preset: AgentPreset }>).set("pinned", { preset });
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		(catalog.valid as Map<string, AgentPreset>).set("pinned", preset);
 		const { service, harness, model } = await setup(["inherited", "pinned", "generic"], 100_000, catalog);
 

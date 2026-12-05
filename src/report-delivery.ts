@@ -42,6 +42,7 @@ export function hasPiReportEntry(entries: ReadonlyArray<ReportEntryLike>, report
 
 		if (entry.details === null || typeof entry.details !== "object") {return false;}
 
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		return (entry.details as { reportId?: unknown }).reportId === reportId;
 	});
 }

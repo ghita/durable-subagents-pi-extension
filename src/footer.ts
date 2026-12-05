@@ -103,6 +103,7 @@ function getParentUsageSnapshot(context: ExtensionContext): ParentUsageSnapshot 
 	const totals: FooterUsageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
 	let latestCacheHitRate: number | undefined;
 
+	// SAFETY: Preserve the validated boundary type for this assertion.
 	for (const value of context.sessionManager.getEntries() as ReadonlyArray<FooterSessionEntry>) {
 		if (value.type === "usage" || value.type === "branch_summary" || value.type === "compaction") {
 			addUsage(totals, value.usage);

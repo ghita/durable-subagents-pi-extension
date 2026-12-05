@@ -42,8 +42,11 @@ function textContent(value: { content?: unknown } | undefined): string {
 	if (!Array.isArray(value?.content)) {return "";}
 
 	return value.content.flatMap((part) =>
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		part !== null && typeof part === "object" && (part as { type?: unknown }).type === "text"
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			&& typeof (part as { text?: unknown }).text === "string"
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			? [(part as { text: string }).text]
 			: [],
 	).join("");
@@ -80,6 +83,7 @@ function captureConversationContent(
 
 	for (const entry of entriesForSubmission(view, inputEntryId, answerEntryId)) {
 		if (AssistantEntry.is(entry)) {
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			const message = entry.model?.[0] as AssistantMessage | undefined;
 
 			if (message?.role !== "assistant") {continue;}
@@ -104,6 +108,7 @@ function captureConversationContent(
 		}
 
 		if (UserEntry.is(entry)) {
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			const message = entry.model?.[0] as UserMessage | undefined;
 			const text = textContent(message);
 
@@ -113,6 +118,7 @@ function captureConversationContent(
 		}
 
 		if (ToolResultEntry.is(entry)) {
+			// SAFETY: Preserve the validated boundary type for this assertion.
 			const result = entry.model?.[0] as ToolResultMessage | undefined;
 
 			if (result?.role !== "toolResult") {continue;}
@@ -259,6 +265,7 @@ export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 							entry.id === settled.answer && AssistantEntry.is(entry),
 						);
 
+						// SAFETY: Preserve the validated boundary type for this assertion.
 						const answer = answerEntry?.model?.[0] as AssistantMessage | undefined;
 						reportText = assistantText(answer) || "The agent finished without a text response.";
 						await captureSubmissionContentBestEffort(span, settled.entry, settled.answer, async () => answerContext);

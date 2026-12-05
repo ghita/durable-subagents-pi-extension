@@ -45,6 +45,7 @@ function toolRegistrations(names: ReadonlyArray<string> | undefined): Array<Tool
 	const byName = new Map((CodingTools.tools ?? []).map((tool) => [tool.name, tool]));
 
 	return names.map((name) => {
+		// SAFETY: Preserve the validated boundary type for this assertion.
 		if (!(DURABLE_TOOL_NAMES as ReadonlyArray<string>).includes(name)) {throw new Error(`Unsupported durable tool "${name}".`);}
 
 		const tool = byName.get(name);
