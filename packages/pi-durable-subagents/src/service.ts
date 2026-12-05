@@ -193,7 +193,7 @@ export class ManagedAgentService {
 
 			return this.root.commit(async (tx) => {
 				const state = ensureStateContract(await tx.doc(ManagedAgentsDoc, this.root.id));
-				const name = uniqueAgentName(requestedName, state.agents);
+				const name = uniqueAgentName(requestedName, new Set(Object.keys(state.agents)));
 				const anchorTaskId = await tx.createTask(AgentAnchor, null, { ownership: { kind: "conversation" }, background: true });
 				const child = await tx.createConversation({ ownership: { kind: "task", taskId: anchorTaskId } });
 

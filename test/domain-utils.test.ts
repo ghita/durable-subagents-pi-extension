@@ -62,7 +62,7 @@ describe("durable subagent domain helpers", () => {
 	});
 
 	it("increments collision suffixes across registered idle and active names", () => {
-		const registered = { analyst: {}, "analyst-2": {}, "analyst-4": {} };
+		const registered = new Set(["analyst", "analyst-2", "analyst-4"]);
 		expect(uniqueAgentName(" analyst ", registered)).toBe("analyst-3");
 		expect(uniqueAgentName("new agent", registered)).toBe("new agent");
 		expect(() => validateAgentName("\n")).toThrow(/meaningful/);
