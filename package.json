@@ -47,6 +47,7 @@
     "test": "npm run build:runtime && vitest run",
     "test:watch": "npm run build:runtime && vitest",
     "typecheck": "npm run build:runtime && tsc --noEmit",
+    "lint": "oxlint",
     "check:runtime-package": "npm run build:runtime && node scripts/check-runtime-package.mjs",
     "test:model-bridge": "node --experimental-strip-types test/model-bridge-smoke.ts"
   },
@@ -56,10 +57,13 @@
     "typebox": "*"
   },
   "devDependencies": {
+    "@cloudflare/oxlint-config": "^0.2.0",
     "@earendil-works/pi-ai": "1.5.2",
     "@earendil-works/pi-coding-agent": "1.5.2",
     "@opentelemetry/otlp-transformer": "^0.57.2",
     "@types/node": "^22.19.19",
+    "oxlint": "^1.96.0",
+    "tsrs": "^7.1.0-beta.tsrs9",
     "typebox": "1.4.7",
     "typescript": "^6.0.3",
     "vitest": "^4.1.12"
