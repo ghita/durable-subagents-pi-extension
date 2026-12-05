@@ -6,16 +6,27 @@ import type { AssistantMessage, JsonValue, ToolCall, ToolResultMessage, UserMess
 import type { SpanAttributes, TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { cappedContentAttributes, injectTelemetryContext, inTelemetrySpan, safeAddEvent } from "./telemetry.ts";
 
+/** Durable input payload for a background task that runs one managed-agent request. */
 export interface ReporterInput {
+	/** Name of the managed agent receiving the request. */
 	agentName: string;
+	/** Durable child conversation in which the request runs. */
 	conversationId: ConversationId;
+	/** Full instruction submitted to the child conversation. */
 	message: string;
+	/** Original task text, used for reporting and telemetry when supplied. */
 	taskText?: string;
+	/** Stable identifier associated with the Durable submission. */
 	requestId: string;
+	/** Stable identifier for the report produced by this request. */
 	reportId: string;
 }
 
-type ReporterState = { phase: "deliver" };
+/** Persisted phase state for {@link AgentReporter}. */
+export interface ReporterState {
+	/** The reporter task is waiting to submit work, collect its answer, and persist the report. */
+	phase: "deliver";
+}
 
 function assistantText(message: AssistantMessage | undefined): string {
 	return (message?.content ?? []).flatMap((part) => (part.type === "text" ? [part.text] : [])).join("").trim();
@@ -166,7 +177,7 @@ async function captureSubmissionContentBestEffort(
 	}
 }
 
-/** Each child conversation is owned by a short-lived background anchor. */
+/** Durable task that owns a child conversation for its lifetime. */
 export const AgentAnchor = defineTask<null, { phase: "done" }, null>({
 	name: "app.durable-subagents.anchor",
 	version: 1,
@@ -181,8 +192,7 @@ export const AgentAnchor = defineTask<null, { phase: "done" }, null>({
 
 /**
  * Root-owned background task that submits work to a child conversation and waits for that submission to settle.
- * Its `deliver` phase captures request-local transcript activity, persists a report with trace context, and leaves
- * delivery to the host adapter.
+ * It persists a report with trace context; delivering that report to the host is the host adapter's responsibility.
  */
 export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 	name: "app.durable-subagents.reporter",
@@ -311,9 +321,11 @@ export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 	},
 });
 
+/** Durable extension definition registering the anchor and reporter task types. */
 export const SubagentTasksExtension = defineExtension({
 	name: "durable-subagents-tasks",
 	tasks: [AgentAnchor, AgentReporter],
 });
 
+/** Durable task ID returned for a managed-agent reporter task. */
 export type ReporterTaskId = TaskId<null>;

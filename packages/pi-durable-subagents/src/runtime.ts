@@ -8,8 +8,9 @@ import { ManagedAgentService } from "./service.ts";
 import { SubagentTasksExtension } from "./tasks.ts";
 import { MANAGED_AGENTS_DOCUMENT_VERSION, ManagedAgentsDoc } from "./state.ts";
 
+/** Configuration for opening a managed-agent runtime. */
 export interface OpenManagedAgentRuntimeOptions {
-	/** Ownership transfers to open() immediately; close() will close the Harness and this storage. */
+	/** Durable storage ownership transfers to `openManagedAgentRuntime`; the runtime closes it. */
 	storage: Storage;
 	/** Durable-native model catalog or a getter that returns the current catalog. */
 	models: HarnessOptions["models"];
@@ -19,20 +20,35 @@ export interface OpenManagedAgentRuntimeOptions {
 	telemetry?: HarnessOptions["telemetry"];
 	/** Additional host-owned extension definitions, registered but not selected by default. */
 	extensions?: ReadonlyArray<Extension>;
-	/** Optional Durable root agent configuration, including a Durable-native model reference. */
+	/** Optional Durable root-agent configuration, including a Durable-native model reference. */
 	rootAgent?: AgentChange;
-	/** Harness policy other than extension defaults, which are runtime-owned. */
+	/** Harness policy other than extensions, whose defaults are managed by this runtime. */
 	settings?: Omit<HarnessSettings, "extensions">;
+	/** Default working directory for managed conversations when one is not supplied in agent config. */
 	cwd?: string;
 }
 
+/** Runtime-owned extensions registered with Durable and available for agent configuration. */
+export interface ManagedAgentExtensions {
+	/** Durable Coding Tools extension selected by default for managed agents. */
+	codingTools: typeof CodingTools;
+	/** Runtime-owned Code Mode extension, registered but not selected by default. */
+	codeMode: Extension;
+	/** Extra extensions supplied by the host, registered but not selected by default. */
+	additional: ReadonlyArray<Extension>;
+}
+
+/** Handles and services returned by {@link openManagedAgentRuntime}. */
 export interface ManagedAgentRuntime {
+	/** High-level API for spawning, messaging, stopping, and querying managed agents. */
 	service: ManagedAgentService;
-	/** Borrowed native handles. They and the transferred storage are owned by this runtime and must not be closed by the host. */
+	/** Borrowed Durable harness. It is owned by this runtime and must not be closed by the host. */
 	harness: Awaited<ReturnType<typeof Harness.open>>;
+	/** Borrowed root Durable conversation used to own managed-agent state and tasks. */
 	root: Conversation;
-	/** Runtime-owned extensions are exposed for native Durable agent selection. */
-	extensions: { codingTools: typeof CodingTools; codeMode: Extension; additional: ReadonlyArray<Extension> };
+	/** Runtime-owned and host-provided extensions available for native Durable agent selection. */
+	extensions: ManagedAgentExtensions;
+	/** Close the harness, transferred storage, and runtime-owned Code Mode sandbox. Safe to call more than once. */
 	close(): Promise<void>;
 }
 
@@ -83,8 +99,16 @@ async function rejectLegacyDocument(storage: Storage, rootId: Conversation["id"]
 }
 
 /**
- * Open the Node.js managed-agent runtime. Passing storage transfers its ownership even when initialization rejects.
- * The root and Harness returned here are borrowed handles; close only the runtime.
+ * Open a Node.js managed-agent runtime backed by Durable.
+ *
+ * The runtime installs Coding Tools, Code Mode, and its reporter tasks. Coding Tools are selected by default;
+ * additional extensions are registered but must be selected in an agent's Durable configuration.
+ * Storage ownership transfers immediately, including when initialization fails. Close the returned runtime rather
+ * than closing its borrowed `harness` or `root` handles directly.
+ *
+ * @param options Storage, model catalog, execution environment, and optional Durable runtime settings.
+ * @returns The runtime service and borrowed Durable handles.
+ * @throws If initialization fails, required configuration is missing, or the stored document version is unsupported.
  */
 export async function openManagedAgentRuntime(options: OpenManagedAgentRuntimeOptions): Promise<ManagedAgentRuntime> {
 	const storage = transferStorage(options.storage);

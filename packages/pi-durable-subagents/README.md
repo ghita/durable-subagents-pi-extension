@@ -31,3 +31,13 @@ The runtime selects Durable `CodingTools` by default. Code Mode and extensions p
 Passing storage transfers ownership immediately. `runtime.close()` closes the Harness (and thus storage) and the Code Mode sandbox. Do not separately close the returned borrowed `harness` or `root`, or the transferred storage. Models, environment, telemetry/exporters, additional extension definitions, and resources owned by those extensions remain host-owned and should be closed by the host after `runtime.close()`. If initialization fails, runtime-owned resources and transferred storage are cleaned up before the promise rejects.
 
 The `app.durable-subagents` document is version 2. Version 1 is explicitly rejected; there is no migration. The document is initialized lazily when the runtime opens, and contains only managed-agent execution and report-delivery state.
+
+## API reference
+
+The package's public API is exported from `src/index.ts` and documented with TypeDoc comments. Generate the HTML reference from the repository root with:
+
+```sh
+npm --workspace pi-durable-subagents run docs
+```
+
+The generated reference is written to `packages/pi-durable-subagents/docs/api/`.

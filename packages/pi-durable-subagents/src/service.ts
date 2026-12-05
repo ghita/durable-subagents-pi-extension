@@ -10,47 +10,117 @@ import { AgentAnchor, AgentReporter } from "./tasks.ts";
 import { uniqueAgentName, validateAgentName } from "./names.ts";
 import { cappedContentAttributes, inTelemetrySpan } from "./telemetry.ts";
 
+/** Summary of a managed agent's current activity and cumulative usage. */
 export interface AgentSummary {
+	/** User-facing managed-agent name. */
 	name: string;
+	/** Durable conversation that stores this agent's conversation history. */
 	conversationId: ConversationId;
+	/** Whether the agent currently has an active model run. */
 	active: boolean;
+	/** Number of task messages accepted for this agent. */
 	incomingCount: number;
+	/** Number of reports recorded as delivered to the host. */
 	outgoingCount: number;
+	/** Cumulative model usage recorded for the agent's conversation. */
 	usage: UsageTotals;
 }
 
+/** Agent summary augmented with the details used by the interactive footer. */
 export interface AgentFooterSummary extends AgentSummary {
+	/** Whether accepted work is queued but not currently running. */
 	queued: boolean;
+	/** Model identifier shown in the footer. */
 	modelLabel: string;
+	/** Configured model thinking level. */
 	thinkingLevel: ModelThinkingLevel;
+	/** Number of assistant turns observed in the conversation. */
 	turns: number;
+	/** Number of successfully executed tool calls, including nested calls. */
 	toolUses: number;
+	/** Estimated current context size, or `null` when unavailable. */
 	contextTokens: number | null;
+	/** Model context window size, or `null` when unavailable. */
 	contextWindow: number | null;
+	/** Most recently accepted task text. */
 	latestTask: string;
+	/** Whether this is the agent's first task. */
 	fresh: boolean;
 }
 
-export interface UsageTotals { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number; cost: number }
+/** Aggregated token usage and cost for a managed agent or a group of agents. */
+export interface UsageTotals {
+	/** Input tokens. */
+	input: number;
+	/** Output tokens. */
+	output: number;
+	/** Cached input tokens read. */
+	cacheRead: number;
+	/** Tokens written to the prompt cache. */
+	cacheWrite: number;
+	/** Total tokens across usage categories. */
+	totalTokens: number;
+	/** Best available estimated or provider-reported cost. */
+	cost: number;
+}
 
-export interface StatsRow { name: string; usage: UsageTotals }
-
-export interface SpawnResult { name: string; conversationId: ConversationId; reporterTaskId: TaskId<null> }
-
-export interface MessageResult { reporterTaskId: TaskId<null>; requestId: string; conversationId: ConversationId }
-
-export interface ManagedAgentActivitySummary {
+/** Named usage row used by aggregate statistics. */
+export interface StatsRow {
+	/** Managed-agent name. */
 	name: string;
+	/** Usage totals for this agent. */
+	usage: UsageTotals;
+}
+
+/** Aggregate and per-agent usage returned by {@link ManagedAgentService.stats}. */
+export interface ManagedAgentStats {
+	/** Combined usage across all managed agents. */
+	total: UsageTotals;
+	/** Per-agent usage rows, ordered by descending cost. */
+	rows: Array<StatsRow>;
+}
+
+/** Acknowledgment returned after a new managed agent is created. */
+export interface SpawnResult {
+	/** Assigned managed-agent name. */
+	name: string;
+	/** Durable child conversation ID. */
 	conversationId: ConversationId;
+	/** Background task ID responsible for running and reporting the initial request. */
+	reporterTaskId: TaskId<null>;
+}
+
+/** Acknowledgment returned after work is submitted to an existing agent. */
+export interface MessageResult {
+	/** Background task ID responsible for submitting and reporting this request. */
+	reporterTaskId: TaskId<null>;
+	/** Stable request identifier used to track this submission. */
+	requestId: string;
+	/** Durable child conversation receiving the message. */
+	conversationId: ConversationId;
+}
+
+/** Current work-period activity for a managed agent, independent of a UI integration. */
+export interface ManagedAgentActivitySummary {
+	/** Managed-agent name. */
+	name: string;
+	/** Durable child conversation ID. */
+	conversationId: ConversationId;
+	/** Whether work is running or queued. */
 	active: boolean;
 	/** Durable acceptance order of this work period's first reporter, independent of registry order. */
 	workOrder: number;
+	/** First transcript entry associated with this work period, when available. */
 	workStart?: EntryId;
+	/** Stable identity for this work period, when available. */
 	workKey?: string;
 }
 
+/** Input for creating a named managed agent and assigning its first task. */
 export interface SpawnAgentRequest {
+	/** Requested name; the runtime makes it unique if that name is already in use. */
 	name: string;
+	/** Non-empty task instruction sent to the new agent. */
 	message: string;
 	/** Native Durable conversation configuration. Extra extensions must be registered at open and selected here. */
 	config?: AgentChange;
@@ -58,11 +128,17 @@ export interface SpawnAgentRequest {
 	instructions?: string;
 }
 
+/** Dependencies and host-owned resources required by {@link ManagedAgentService}. */
 export interface ManagedAgentServiceOptions {
+	/** Durable harness that owns agent conversations and tasks. */
 	harness: Harness;
+	/** Root conversation under which managed-agent state is stored. */
 	root: Conversation;
+	/** Default working directory for child conversations. */
 	cwd?: string;
+	/** Optional Durable-native model catalog used for model metadata in summaries. */
 	models?: HarnessOptions["models"];
+	/** Optional host-owned telemetry context. */
 	telemetry?: HarnessOptions["telemetry"];
 }
 
@@ -73,6 +149,7 @@ function addUsage(totals: UsageTotals, usage: { input?: number; output?: number;
 	totals.cacheWrite += usage.cacheWrite ?? 0; totals.totalTokens += usage.totalTokens ?? 0; totals.cost += usage.cost?.total ?? 0;
 }
 
+/** Aggregate per-model usage into one total, treating a missing usage document as zero. */
 export function aggregateUsage(state: UsageState | undefined): UsageTotals {
 	const totals = emptyUsage();
 
@@ -81,6 +158,7 @@ export function aggregateUsage(state: UsageState | undefined): UsageTotals {
 	return totals;
 }
 
+/** Sort usage rows by descending cost, then alphabetically by agent name. */
 export function orderStatsRows(rows: ReadonlyArray<StatsRow>): Array<StatsRow> {
 	return [...rows].sort((a, b) => b.usage.cost - a.usage.cost || a.name.localeCompare(b.name));
 }
@@ -151,14 +229,29 @@ const HISTORY_PAGE_SIZE = 256;
 
 type AgentHistoryCounts = { lastEntryId?: EntryId; turns: number; toolUses: number; contextTokens: number | null };
 
+/**
+ * Host-independent API for creating and managing Durable-backed child agents.
+ *
+ * Create this service through {@link openManagedAgentRuntime} in normal usage so the Harness,
+ * required extensions, and runtime-owned resources are initialized consistently.
+ */
 export class ManagedAgentService {
+	/** Durable harness used to manage conversations, documents, and background tasks. */
 	readonly harness: Harness;
+	/** Root conversation that owns this service's managed-agent registry and reports. */
 	readonly root: Conversation;
+	/** Default working directory inherited by new child conversations. */
 	readonly cwd?: string;
 	readonly #models?: HarnessOptions["models"];
 	#telemetry?: HarnessOptions["telemetry"];
 	#footerHistory = new Map<ConversationId, AgentHistoryCounts>();
 
+	/**
+	 * Create a service around an existing Durable harness and root conversation.
+	 * Prefer {@link openManagedAgentRuntime} when the service should own its Harness lifecycle and required extensions.
+	 *
+	 * @param options Harness, root conversation, and optional host configuration.
+	 */
 	constructor(options: ManagedAgentServiceOptions) {
 		this.harness = options.harness; this.root = options.root; this.cwd = options.cwd;
 		this.#models = options.models; this.#telemetry = options.telemetry;
@@ -170,6 +263,14 @@ export class ManagedAgentService {
 		return { agents: { ...(snapshot?.agents ?? {}) }, reports: { ...(snapshot?.reports ?? {}) } };
 	}
 
+	/**
+	 * Create a named child conversation and start its first task asynchronously.
+	 * The returned value acknowledges acceptance; the result arrives later as a pending report.
+	 *
+	 * @param request Agent name, task text, and optional Durable conversation settings.
+	 * @returns The assigned name, child conversation ID, and reporter task ID.
+	 * @throws If the task is empty, the requested name is invalid, or no Durable-native model is configured.
+	 */
 	async spawn(request: SpawnAgentRequest): Promise<SpawnResult> {
 		if (request.message.trim() === "") {throw new Error("spawn needs a non-empty task message.");}
 
@@ -234,6 +335,15 @@ export class ManagedAgentService {
 		});
 	}
 
+	/**
+	 * Submit another task to an existing agent without waiting for its answer.
+	 * The result is made available later through {@link pendingReports}.
+	 *
+	 * @param name Name of the existing managed agent.
+	 * @param message Non-empty task instruction.
+	 * @returns An acknowledgment containing the request and reporter task IDs.
+	 * @throws If the message is empty or no agent has the given name.
+	 */
 	async send(name: string, message: string): Promise<MessageResult> {
 		const agentName = validateAgentName(name);
 
@@ -271,6 +381,7 @@ export class ManagedAgentService {
 		});
 	}
 
+	/** List all managed agents with activity and cumulative usage summaries. */
 	async list(): Promise<Array<AgentSummary>> {
 		const state = await this.#state();
 		const summaries: Array<AgentSummary> = [];
@@ -285,6 +396,7 @@ export class ManagedAgentService {
 		return summaries.sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));
 	}
 
+	/** Get one agent's summary by name. Throws if the name is not registered. */
 	async status(name: string): Promise<AgentSummary> {
 		const agentName = validateAgentName(name);
 		const found = (await this.list()).find((agent) => agent.name === agentName);
@@ -294,6 +406,11 @@ export class ManagedAgentService {
 		return found;
 	}
 
+	/**
+	 * Return agent summaries enriched with turn, tool, model, and context details for a footer.
+	 *
+	 * @param includeIdle Include agents with no active or queued work.
+	 */
 	async footerSummaries(includeIdle = false): Promise<Array<AgentFooterSummary>> {
 		const state = await this.#state();
 
@@ -381,7 +498,7 @@ export class ManagedAgentService {
  return counts;
 	}
 
-	/** Generic activity state, independent of any integration observer. */
+	/** Return generic work-period activity snapshots, independent of any UI integration observer. */
 	async activityAgents(): Promise<Array<ManagedAgentActivitySummary>> {
 		return this.root.commit(async (tx) => {
 			const state = ensureStateContract(await tx.doc(ManagedAgentsDoc, this.root.id));
@@ -400,6 +517,7 @@ export class ManagedAgentService {
 		}, BACKGROUND_CONTEXT);
 	}
 
+	/** Abort outstanding work and the child conversation for the named agent. */
 	async stop(name: string): Promise<void> {
 		const agentName = validateAgentName(name); const state = await this.#state();
 		const agent = Object.hasOwn(state.agents, agentName) ? state.agents[agentName] : undefined;
@@ -415,6 +533,7 @@ export class ManagedAgentService {
 		const child = await this.harness.conversation(agent.conversationId, BACKGROUND_CONTEXT); await child?.abort(BACKGROUND_CONTEXT);
 	}
 
+	/** Stop every agent with active or queued work and return the names that were stopped. */
 	async stopAll(): Promise<Array<string>> {
 		const state = await this.#state(); const active: Array<string> = [];
 
@@ -436,6 +555,7 @@ export class ManagedAgentService {
 		return active;
 	}
 
+	/** Mark a pending report as delivered after the host has recorded it. */
 	async markReportDelivered(reportId: string): Promise<void> {
 		await this.root.commit(async (tx) => {
 			const state = ensureStateContract(await tx.doc(ManagedAgentsDoc, this.root.id));
@@ -450,13 +570,15 @@ export class ManagedAgentService {
 		}, BACKGROUND_CONTEXT);
 	}
 
+	/** Return reports not yet acknowledged by the host. Acknowledgment does not delete report history. */
 	async pendingReports(): Promise<Array<ManagedReportRecord>> {
 		const state = await this.#state();
 
  return Object.values(state.reports).filter((report) => report.delivered !== true);
 	}
 
-	async stats(): Promise<{ total: UsageTotals; rows: Array<StatsRow> }> {
+	/** Return total managed-agent usage and per-agent rows, sorted by cost. */
+	async stats(): Promise<ManagedAgentStats> {
 		const agents = await this.list(); const rows = orderStatsRows(agents.map(({ name, usage }) => ({ name, usage })));
 		const total = emptyUsage();
 

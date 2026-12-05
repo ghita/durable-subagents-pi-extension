@@ -10,8 +10,16 @@
     "directory": "packages/pi-durable-subagents"
   },
   "homepage": "https://github.com/ghita/durable-subagents-pi-extension#readme",
-  "files": ["dist", "README.md", "CHANGELOG.md", "LICENSE"],
-  "engines": { "node": ">=22.19.0" },
+  "files": [
+    "dist",
+    "docs/api",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -23,19 +31,21 @@
   "scripts": {
     "clean": "node scripts/clean.mjs",
     "build": "npm run clean && tsc -p tsconfig.build.json",
-    "prepublishOnly": "npm run build",
-    "pack:check": "npm run build && npm pack --dry-run"
+    "docs": "typedoc --entryPoints src/index.ts --tsconfig tsconfig.build.json --out docs/api",
+    "prepublishOnly": "npm run build && npm run docs",
+    "pack:check": "npm run build && npm run docs && npm pack --dry-run"
   },
   "peerDependencies": {
-    "@earendil-works/pi-durable": "^1.5.2",
+    "@earendil-works/chord": "^1.5.2",
     "@earendil-works/pi-ai": "^1.5.2",
-    "@earendil-works/chord": "^1.5.2"
+    "@earendil-works/pi-durable": "^1.5.2"
   },
   "dependencies": {
     "@earendil-works/pi-codemode": "^1.5.2"
   },
   "devDependencies": {
     "@types/node": "^22.19.19",
+    "typedoc": "^0.28.20",
     "typescript": "^6.0.3"
   }
 }

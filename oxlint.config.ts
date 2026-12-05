@@ -7,6 +7,7 @@ export default defineConfig({
   ignorePatterns: [
     ...cloudflare.ignorePatterns,
     "**/dist/**",
+    "**/docs/api/**",
     "coverage/**",
     "tools/oxlint/anti-slop/**",
   ],
