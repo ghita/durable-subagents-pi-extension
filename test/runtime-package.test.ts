@@ -130,8 +130,10 @@ describe("independent Durable managed-agent runtime package", () => {
 			get(target, property) {
 				if (property === "scanTasks") {return failOpenTasks;}
 
-				// SAFETY: Preserve the validated boundary type for this assertion.
-				const value = Reflect.get(target, property, target) as unknown;
+				const storageTarget: Storage = target;
+				const value: unknown = typeof property === "string" && property in storageTarget
+					? storageTarget[property as keyof Storage]
+					: undefined;
 
 				return typeof value === "function" ? value.bind(target) : value;
 			},
