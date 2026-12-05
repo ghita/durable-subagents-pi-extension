@@ -17,5 +17,6 @@ export default defineConfig({
     "anti-slop/no-module-mocking": "error",
     "anti-slop/no-array-filter-map": "error",
     "anti-slop/no-reduce-accumulator-copy": "error",
+    "anti-slop/no-object-parameters": "error",
   },
 });
