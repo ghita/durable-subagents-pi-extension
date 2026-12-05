@@ -100,6 +100,7 @@ function setup(limit = 3) {
 
 		// SAFETY: The setup fixture supplies the mock service through the monitor boundary.
 		const monitorService = service as never;
+
 		const instance = new HerdrAgentMonitor({
 		api, currentPane: { tabId: "w1:t1", paneId: "w1:p1" }, paneLimit: limit,
 		cwd: "C:/project", service: monitorService, onError: vi.fn(),

@@ -73,9 +73,11 @@ function parseTerminals(output: string): Array<Terminal> {
 
 		if (object.result && typeof object.result === "object") {
 			const result = object.result;
+
 			if ("terminals" in result && Array.isArray(result.terminals)) {
 				const terminals = result.terminals.filter((terminal): terminal is Terminal =>
 					terminal !== null && typeof terminal === "object");
+
 				return terminals;
 			}
 		}
@@ -191,9 +193,11 @@ export class HcActivityObserver {
 
 			try {
 				const parsedTerminal = JSON.parse(await hc(["get", address, "--json"]));
+
 				// SAFETY: `hc get --json` returns the terminal shape used by this adapter.
 				return parsedTerminal as Terminal;
 			}
+
 			catch (error) {
 				if (requireEnrichment) {throw error;}
 
