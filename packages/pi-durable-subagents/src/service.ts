@@ -85,7 +85,7 @@ export function orderStatsRows(rows: ReadonlyArray<StatsRow>): Array<StatsRow> {
 	return [...rows].sort((a, b) => b.usage.cost - a.usage.cost || a.name.localeCompare(b.name));
 }
 
-function ensureStateShape(state: ManagedAgentsState): ManagedAgentsState { state.agents ??= {}; state.reports ??= {};
+function ensureStateContract(state: ManagedAgentsState): ManagedAgentsState { state.agents ??= {}; state.reports ??= {};
 
  return state; }
 
@@ -192,7 +192,7 @@ export class ManagedAgentService {
 			const context = span === undefined ? BACKGROUND_CONTEXT : withTelemetry(span, BACKGROUND_CONTEXT);
 
 			return this.root.commit(async (tx) => {
-				const state = ensureStateShape(await tx.doc(ManagedAgentsDoc, this.root.id));
+				const state = ensureStateContract(await tx.doc(ManagedAgentsDoc, this.root.id));
 				const name = uniqueAgentName(requestedName, state.agents);
 				const anchorTaskId = await tx.createTask(AgentAnchor, null, { ownership: { kind: "conversation" }, background: true });
 				const child = await tx.createConversation({ ownership: { kind: "task", taskId: anchorTaskId } });
@@ -239,7 +239,7 @@ export class ManagedAgentService {
 			const context = span === undefined ? BACKGROUND_CONTEXT : withTelemetry(span, BACKGROUND_CONTEXT);
 
 			return this.root.commit(async (tx) => {
-				const state = ensureStateShape(await tx.doc(ManagedAgentsDoc, this.root.id));
+				const state = ensureStateContract(await tx.doc(ManagedAgentsDoc, this.root.id));
 				const agent = Object.hasOwn(state.agents, agentName) ? state.agents[agentName] : undefined;
 
 				if (agent === undefined) {throw new Error(`No managed agent named "${agentName}".`);}
@@ -374,7 +374,7 @@ export class ManagedAgentService {
 	/** Generic activity state, independent of any integration observer. */
 	async activityAgents(): Promise<Array<ManagedAgentActivitySummary>> {
 		return this.root.commit(async (tx) => {
-			const state = ensureStateShape(await tx.doc(ManagedAgentsDoc, this.root.id));
+			const state = ensureStateContract(await tx.doc(ManagedAgentsDoc, this.root.id));
 			const summaries: Array<ManagedAgentActivitySummary> = [];
 
 			for (const [name, agent] of Object.entries(state.agents)) {
@@ -428,7 +428,7 @@ export class ManagedAgentService {
 
 	async markReportDelivered(reportId: string): Promise<void> {
 		await this.root.commit(async (tx) => {
-			const state = ensureStateShape(await tx.doc(ManagedAgentsDoc, this.root.id));
+			const state = ensureStateContract(await tx.doc(ManagedAgentsDoc, this.root.id));
 			const report = Object.hasOwn(state.reports, reportId) ? state.reports[reportId] : undefined;
 
 			if (report === undefined || report.delivered === true) {return;}
