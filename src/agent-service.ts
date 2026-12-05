@@ -5,8 +5,8 @@ import type { AgentChange, Conversation, ConversationId, Harness, ModelRef, Tool
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import type { Extension } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { ManagedAgentService } from '@ghita/pi-durable-subagents';
-import type { AgentFooterSummary as RuntimeAgentFooterSummary, AgentSummary as RuntimeAgentSummary, ManagedAgentActivitySummary, MessageResult, SpawnResult, StatsRow, UsageTotals } from '@ghita/pi-durable-subagents';
+import { ManagedAgentService } from '@ghita-m/pi-durable-subagents';
+import type { AgentFooterSummary as RuntimeAgentFooterSummary, AgentSummary as RuntimeAgentSummary, ManagedAgentActivitySummary, MessageResult, SpawnResult, StatsRow, UsageTotals } from '@ghita-m/pi-durable-subagents';
 import { getPresetOrFallback } from './presets.ts';
 import type { AgentPreset, PresetCatalog } from './presets.ts';
 import { PiManagedAgentsDoc, SubagentsDoc } from './agent-state.ts';
@@ -19,7 +19,7 @@ export interface AgentFooterSummary extends RuntimeAgentFooterSummary { presetId
 
 export type { ManagedAgentActivitySummary, MessageResult, SpawnResult, StatsRow, UsageTotals };
 
-export { aggregateUsage, orderStatsRows } from "@ghita/pi-durable-subagents";
+export { aggregateUsage, orderStatsRows } from "@ghita-m/pi-durable-subagents";
 
 export interface HerdrTarget { tabId: string; paneId: string }
 

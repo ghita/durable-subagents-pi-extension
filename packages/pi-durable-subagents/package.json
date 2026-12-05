@@ -1,5 +1,5 @@
 {
-  "name": "@ghita/pi-durable-subagents",
+  "name": "@ghita-m/pi-durable-subagents",
   "version": "1.0.0",
   "description": "Reusable Node.js Durable managed-agent runtime",
   "type": "module",

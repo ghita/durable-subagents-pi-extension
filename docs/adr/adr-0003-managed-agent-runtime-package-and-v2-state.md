@@ -20,7 +20,7 @@ Managed-agent execution was implemented inside the Pi extension alongside Pi mod
 
 ## Decision
 
-Publish a Node.js ESM workspace package named `@ghita/pi-durable-subagents`, with generated TypeScript declarations and its own version and manual release workflow. The package uses `@earendil-works/pi-durable` as a peer dependency and `@earendil-works/pi-codemode` as a runtime dependency. It owns the managed-agent service, Durable task definitions, Code Mode sandbox, and the execution/report document. It has no dependency on `pi-coding-agent`.
+Publish a Node.js ESM workspace package named `@ghita-m/pi-durable-subagents`, with generated TypeScript declarations and its own version and manual release workflow. The package uses `@earendil-works/pi-durable` as a peer dependency and `@earendil-works/pi-codemode` as a runtime dependency. It owns the managed-agent service, Durable task definitions, Code Mode sandbox, and the execution/report document. It has no dependency on `pi-coding-agent`.
 
 The asynchronous open API accepts caller-provided Durable storage, models, environment, optional telemetry, and additional Durable extensions. Storage ownership transfers at the call; runtime shutdown closes the Harness (and supplied storage) and Code Mode sandbox. Host-owned models, environment, telemetry/exporters, additional extension definitions, and resources owned by those extensions remain host-owned. A failed open attempts cleanup of every runtime-owned resource it acquired.
 

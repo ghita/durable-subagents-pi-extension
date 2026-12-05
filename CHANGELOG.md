@@ -5,7 +5,7 @@
 ### Added
 
 - Add a shared managed-agent activity feed to Herdr workspace panes, including live work-period updates and restoration of the displayed activity after a pane or session is reopened.
-- Extract the reusable Node.js managed-agent runtime into the independently versioned `@ghita/pi-durable-subagents` package, with published API documentation.
+- Extract the reusable Node.js managed-agent runtime into the independently versioned `@ghita-m/pi-durable-subagents` package, with published API documentation.
 
 ### Changed
 

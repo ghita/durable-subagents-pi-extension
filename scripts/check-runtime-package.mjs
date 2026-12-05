@@ -23,7 +23,7 @@ if (!Value.Check(packageMetadataSchema, packageMetadata)) {throw new Error("Inva
 
 const metadata = packageMetadata;
 
-if (metadata.name !== "@ghita/pi-durable-subagents") {throw new Error("Unexpected managed-agent runtime package name.");}
+if (metadata.name !== "@ghita-m/pi-durable-subagents") {throw new Error("Unexpected managed-agent runtime package name.");}
 
 if ([...Object.keys(metadata.dependencies ?? {}), ...Object.keys(metadata.peerDependencies ?? {})]
 	.some((name) => name.includes("pi-coding-agent"))) {

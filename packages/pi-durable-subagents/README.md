@@ -1,9 +1,9 @@
-# @ghita/pi-durable-subagents
+# @ghita-m/pi-durable-subagents
 
 A Node.js ESM managed-agent runtime over `@earendil-works/pi-durable`. This package has no dependency on `pi-coding-agent`; hosts supply their Durable-native model catalog, storage, execution environment, optional telemetry, and additional Durable extensions.
 
 ```ts
-import { openManagedAgentRuntime } from "@ghita/pi-durable-subagents";
+import { openManagedAgentRuntime } from "@ghita-m/pi-durable-subagents";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createModels } from "@earendil-works/pi-ai/models";
