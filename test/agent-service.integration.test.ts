@@ -57,13 +57,21 @@ async function setup(
 	durableRegistry.install(SubagentTasksExtension);
 	const cwd = process.cwd();
 
-	const harness = await Harness.open(await openNodeSqliteStorage(join(directory, "session.sqlite")), {
-		models,
-		registry: durableRegistry,
-		...(telemetry === undefined ? {} : { telemetry }),
-		settings: { extensions: [CodingTools] },
-		env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? cwd }),
-	}, BACKGROUND_CONTEXT);
+	const storage = await openNodeSqliteStorage(join(directory, "session.sqlite"));
+	const harness = telemetry === undefined
+		? await Harness.open(storage, {
+			models,
+			registry: durableRegistry,
+			settings: { extensions: [CodingTools] },
+			env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? cwd }),
+		}, BACKGROUND_CONTEXT)
+		: await Harness.open(storage, {
+			models,
+			registry: durableRegistry,
+			telemetry,
+			settings: { extensions: [CodingTools] },
+			env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? cwd }),
+		}, BACKGROUND_CONTEXT);
 
 	openHarnesses.push(harness);
 	const model = faux.getModel();

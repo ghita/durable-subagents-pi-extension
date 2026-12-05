@@ -63,7 +63,9 @@ function handleMessage(socket, line) {
 
 	const text = message.type === "reset" ? "\u001b[3J\u001b[2J\u001b[H" : message.text;
 	process.stdout.write(text, (error) => {
-		socket.end(JSON.stringify({ id: message.id, ok: error === null || error === undefined, ...(error ? { error: error.message } : {}) }) + "\n");
+		const response = { id: message.id, ok: error === null || error === undefined };
+		if (error) {response.error = error.message;}
+		socket.end(JSON.stringify(response) + "\n");
 	});
 }
 

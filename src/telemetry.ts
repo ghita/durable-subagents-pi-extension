@@ -72,6 +72,7 @@ function parsePositiveInteger(value: string | undefined, fallback: number): numb
 type TelemetryHeaders = Record<string, string>;
 type TelemetryResourceAttributes = Record<string, string>;
 
+
 function parseHeaders(...values: Array<string | undefined>) {
 	const headers = new Map<string, string>();
 
@@ -310,8 +311,8 @@ function createPropagation(tracer: Tracer, metrics: TelemetryMetrics): Telemetry
 				spanId: match[3],
 				traceFlags: Number.parseInt(match[4], 16),
 				isRemote: true,
-				...(carrier.tracestate === undefined ? {} : { traceState: new TraceState(carrier.tracestate) }),
 			};
+			if (carrier.tracestate !== undefined) {spanContext.traceState = new TraceState(carrier.tracestate);}
 
 			return new OtelTelemetryContext(trace.setSpanContext(ROOT_CONTEXT, spanContext), tracer, metrics, propagation);
 		},
@@ -354,11 +355,12 @@ function createTelemetryMetrics(meter: ReturnType<MeterProvider["getMeter"]>): T
 		let instrument = histograms.get(name);
 
 		if (instrument === undefined) {
-			instrument = meter.createHistogram(name, {
+			const histogramOptions: Parameters<typeof meter.createHistogram>[1] = {
 				description: options?.description,
 				unit: options?.unit,
-				...(options?.boundaries === undefined ? {} : { advice: { explicitBucketBoundaries: [...options.boundaries] } }),
-			});
+			};
+			if (options?.boundaries !== undefined) {histogramOptions.advice = { explicitBucketBoundaries: [...options.boundaries] };}
+			instrument = meter.createHistogram(name, histogramOptions);
 			histograms.set(name, instrument);
 		}
 
@@ -539,11 +541,12 @@ export function capContent(value: string, maxBytes = MAX_PAYLOAD_BYTES): CappedC
 export function cappedContentAttributes(key: string, value: string): SpanAttributes {
 	const capped = capContent(value);
 
-	return {
+	const attributes: SpanAttributes = {
 		[key]: capped.value,
 		[`${key}.truncated`]: capped.truncated,
-		...(capped.truncated ? { [`${key}.original_size_bytes`]: capped.originalSizeBytes } : {}),
 	};
+	if (capped.truncated) {attributes[`${key}.original_size_bytes`] = capped.originalSizeBytes;}
+	return attributes;
 }
 
 /** A span wrapper that treats adapter exceptions as telemetry loss, never as agent failure. */

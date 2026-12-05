@@ -53,6 +53,7 @@ function transferStorage(storage: Storage): Storage {
 			if (property === "close") {return closeOnce;}
 
 			const value: unknown = typeof property === "string" && property in target
+				// SAFETY: Property is constrained to a key of the Storage interface.
 				? target[property as keyof Storage]
 				: undefined;
 
@@ -107,13 +108,22 @@ export async function openManagedAgentRuntime(options: OpenManagedAgentRuntimeOp
 			registry.install(extension);
 		}
 
-		harness = await Harness.open(storage, {
-			models: options.models,
-			registry,
-			...(options.telemetry === undefined ? {} : { telemetry: options.telemetry }),
-			settings: { ...options.settings, extensions: [CodingTools] },
-			env: options.env,
-		}, BACKGROUND_CONTEXT);
+		if (options.telemetry === undefined) {
+			harness = await Harness.open(storage, {
+				models: options.models,
+				registry,
+				settings: { ...options.settings, extensions: [CodingTools] },
+				env: options.env,
+			}, BACKGROUND_CONTEXT);
+		} else {
+			harness = await Harness.open(storage, {
+				models: options.models,
+				registry,
+				telemetry: options.telemetry,
+				settings: { ...options.settings, extensions: [CodingTools] },
+				env: options.env,
+			}, BACKGROUND_CONTEXT);
+		}
 
 		const rootAgent: AgentChange = {
 			...(options.rootAgent ?? {}),

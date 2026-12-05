@@ -71,14 +71,15 @@ export async function openManagedSessionRuntime(
 		const modelBridge = createPiModelBridge(context.modelRegistry);
 		await mkdir(dirname(databasePath), { recursive: true });
 		const storage = await openNodeSqliteStorage(databasePath);
-		durable = await openManagedAgentRuntime({
+		const runtimeOptions: Parameters<typeof openManagedAgentRuntime>[0] = {
 			storage,
 			models: modelBridge,
 			rootAgent: { model: parentModel, thinkingLevel: parentThinking, extensions: [CodingTools] },
 			env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? cwd }),
-			...(optInTelemetry === undefined ? {} : { telemetry: optInTelemetry.context }),
 			cwd,
-		});
+		};
+		if (optInTelemetry !== undefined) {runtimeOptions.telemetry = optInTelemetry.context;}
+		durable = await openManagedAgentRuntime(runtimeOptions);
 
 		const service = new AgentService({
 			harness: durable.harness,

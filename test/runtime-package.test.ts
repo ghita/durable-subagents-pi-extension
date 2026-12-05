@@ -131,7 +131,9 @@ describe("independent Durable managed-agent runtime package", () => {
 				if (property === "scanTasks") {return failOpenTasks;}
 
 				const storageTarget: Storage = target;
+
 				const value: unknown = typeof property === "string" && property in storageTarget
+					// SAFETY: Property was verified against the Storage key contract above.
 					? storageTarget[property as keyof Storage]
 					: undefined;
 

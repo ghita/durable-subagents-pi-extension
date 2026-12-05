@@ -70,10 +70,11 @@ export function createPiModelBridge(registry: ModelRegistry): Models {
 
 			const provider = registry.getProvider(providerId);
 
-			return {
+			const auth: { type: "api_key" | "oauth"; source?: string } = {
 				type: provider?.auth.oauth === undefined ? "api_key" : "oauth",
-				...(status.source === undefined ? {} : { source: status.source }),
 			};
+			if (status.source !== undefined) {auth.source = status.source;}
+			return auth;
 		},
 		getAvailable: async (provider) =>
 			registry.getAvailable().filter((model) => provider === undefined || model.provider === provider),

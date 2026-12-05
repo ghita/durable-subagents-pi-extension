@@ -105,7 +105,11 @@ function request(path: string, type: "ping" | "reset" | "append", text?: string)
 		};
 
 		socket.setEncoding("utf8");
-		socket.once("connect", () => socket.write(`${JSON.stringify({ id: randomUUID(), type, ...(text === undefined ? {} : { text }) })}\n`));
+		socket.once("connect", () => {
+			const message: { id: string; type: typeof type; text?: string } = { id: randomUUID(), type };
+			if (text !== undefined) {message.text = text;}
+			socket.write(`${JSON.stringify(message)}\n`);
+		});
 		socket.on("data", (chunk: string) => {
 			response += chunk;
 			const newline = response.indexOf("\n");

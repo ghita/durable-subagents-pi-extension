@@ -43,8 +43,9 @@ export function capContent(value: string, maxBytes = MAX_PAYLOAD_BYTES): CappedC
 export function cappedContentAttributes(key: string, value: string): SpanAttributes {
 	const capped = capContent(value);
 
-	return { [key]: capped.value, [`${key}.truncated`]: capped.truncated,
-		...(capped.truncated ? { [`${key}.original_size_bytes`]: capped.originalSizeBytes } : {}) };
+	const attributes: SpanAttributes = { [key]: capped.value, [`${key}.truncated`]: capped.truncated };
+	if (capped.truncated) {attributes[`${key}.original_size_bytes`] = capped.originalSizeBytes;}
+	return attributes;
 }
 
 /** Instrumentation is fail-open: a broken host telemetry adapter never changes agent behavior. */

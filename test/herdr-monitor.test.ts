@@ -9,13 +9,31 @@ import type { HerdrApi, HerdrMetadata } from "../src/herdr-monitor.ts";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import type { HerdrTarget } from "../src/agent-service.ts";
 
-function view(docs: Record<string, unknown> = {}, entries: Array<unknown> = []): ConversationView {
+interface TestAgentDocument {
+	model: { provider: string; modelId: string };
+	thinkingLevel: string;
+}
+
+type TestViewDocuments = Record<string, TestAgentDocument>;
+
+function view(docs: TestViewDocuments = {}, entries: Array<unknown> = []): ConversationView {
 	// SAFETY: Preserve the validated boundary type for this assertion.
 	return { conversation: {} as never, entries, docs } as unknown as ConversationView;
 }
 
-type TestEntryMessage = Record<string, unknown>;
+interface TestEntryMessage {
+	role: string;
+	content?: unknown;
+	toolCallId?: string;
+	toolName?: string;
+	isError?: boolean;
+	type?: string;
+	text?: string;
+	name?: string;
+	arguments?: unknown;
+}
 type TestEntry = { kind: string; id: number; model: Array<TestEntryMessage> };
+
 
 function entry(kind: string, id: number, message: TestEntryMessage): TestEntry {
 	return { kind, id, model: [message] };

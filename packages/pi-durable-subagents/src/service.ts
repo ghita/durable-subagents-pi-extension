@@ -201,14 +201,24 @@ export class ManagedAgentService {
 					`You are the managed agent named "${name}". Follow the task from the main agent and return a useful report.`]
 					.filter((part): part is string => part !== undefined && part !== "").join("\n\n");
 
-				await configure(tx, child.id, {
-					...config,
-					extensions: selectedExtensions,
-					model,
-					thinkingLevel,
-					instructions,
-					...(config.cwd === undefined && this.cwd !== undefined ? { cwd: this.cwd } : {}),
-				});
+				if (config.cwd === undefined && this.cwd !== undefined) {
+					await configure(tx, child.id, {
+						...config,
+						extensions: selectedExtensions,
+						model,
+						thinkingLevel,
+						instructions,
+						cwd: this.cwd,
+					});
+				} else {
+					await configure(tx, child.id, {
+						...config,
+						extensions: selectedExtensions,
+						model,
+						thinkingLevel,
+						instructions,
+					});
+				}
 
 				const reporterInput = { agentName: name, conversationId: child.id, message: nativeMessageFor(name, request.message),
 					taskText: request.message, requestId: `managed-agent:${operationId}`, reportId: operationId };
@@ -379,11 +389,11 @@ export class ManagedAgentService {
 
 			for (const [name, agent] of Object.entries(state.agents)) {
 				const active = await refreshWork(tx, agent);
-				summaries.push({ name, conversationId: agent.conversationId, active,
-					workOrder: agent.workReporterTaskIds?.[0] ?? agent.reporterTaskIds?.at(-1) ?? agent.conversationId,
-					...(agent.workStart == null ? {} : { workStart: agent.workStart }),
-					...(agent.workKey == null ? {} : { workKey: agent.workKey }),
-				});
+				const summary: ManagedAgentActivitySummary = { name, conversationId: agent.conversationId, active,
+					workOrder: agent.workReporterTaskIds?.[0] ?? agent.reporterTaskIds?.at(-1) ?? agent.conversationId };
+				if (agent.workStart != null) {summary.workStart = agent.workStart;}
+				if (agent.workKey != null) {summary.workKey = agent.workKey;}
+				summaries.push(summary);
 			}
 
 			return summaries;

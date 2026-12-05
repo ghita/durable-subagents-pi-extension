@@ -62,7 +62,15 @@ function defaultHerdrCommand(args: ReadonlyArray<string>): Promise<string> {
 	}).then(({ stdout }) => stdout);
 }
 
-function apiResult(output: string): Record<string, any> {
+interface HerdrPaneApiRecord { pane_id?: unknown; tab_id?: unknown; }
+interface HerdrLayoutRecord { panes?: unknown; }
+interface HerdrApiResult {
+	pane?: HerdrPaneApiRecord;
+	panes?: unknown;
+	layout?: HerdrLayoutRecord;
+}
+
+function apiResult(output: string): HerdrApiResult {
 	// SAFETY: Preserve the validated boundary type for this assertion.
 	const response = JSON.parse(output) as { result?: unknown };
 	const result = response?.result ?? response;
@@ -71,8 +79,8 @@ function apiResult(output: string): Record<string, any> {
 		throw new Error("Herdr returned an invalid API response.");
 	}
 
-	// SAFETY: Preserve the validated boundary type for this assertion.
-	return result as Record<string, any>;
+	// SAFETY: Parsed result is validated at each use by its Herdr API owner contract.
+	return result as HerdrApiResult;
 }
 
 function rendererSocketPath(paneId: string): string {
@@ -207,8 +215,8 @@ export class HerdrCliApi implements HerdrApi {
 				try {
 					const panes = apiResult(await this.#run(["pane", "list", "--workspace", workspace])).panes;
 
-					if (Array.isArray(panes) && panes.every((pane: any) => typeof pane?.pane_id === "string")
-						&& !panes.some((pane: any) => pane.pane_id === paneId)) {
+					if (Array.isArray(panes) && panes.every((pane) => typeof pane === "object" && pane !== null && "pane_id" in pane && typeof pane.pane_id === "string")
+						&& !panes.some((pane) => typeof pane === "object" && pane !== null && "pane_id" in pane && pane.pane_id === paneId)) {
 						throw new HerdrPaneMissingError(`Herdr pane ${paneId} no longer exists.`);
 					}
 				} catch (inventoryError) {
@@ -246,14 +254,22 @@ export class HerdrCliApi implements HerdrApi {
 			throw new Error("Herdr did not return pane layout geometry.");
 		}
 
-		return layout.panes.flatMap((pane: any) => {
-			const rect = pane?.rect;
+		return layout.panes.flatMap((pane) => {
+			if (pane === null || typeof pane !== "object") {return [] as Array<HerdrPaneGeometry>;}
+			const paneRecord = pane as { pane_id?: unknown; rect?: unknown };
+			const rect = paneRecord.rect;
 
-			if (typeof pane?.pane_id !== "string" || rect === null || typeof rect !== "object") {return [];}
+			if (typeof paneRecord.pane_id !== "string" || rect === null || typeof rect !== "object") {return [];}
 
-			if (![rect.x, rect.y, rect.width, rect.height].every((value) => typeof value === "number" && Number.isFinite(value))) {return [];}
+			const geometry = rect as { x?: unknown; y?: unknown; width?: unknown; height?: unknown };
+			if (![geometry.x, geometry.y, geometry.width, geometry.height].every((value) => typeof value === "number" && Number.isFinite(value))) {return [];}
 
-			return [{ paneId: pane.pane_id, rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } }];
+			return [{ paneId: paneRecord.pane_id, rect: {
+				x: geometry.x as number,
+				y: geometry.y as number,
+				width: geometry.width as number,
+				height: geometry.height as number,
+			} }];
 		});
 	}
 
@@ -368,10 +384,9 @@ export function herdrApiFromEnvironment(
 	const tabId = environment.HERDR_TAB_ID;
 	const paneId = environment.HERDR_PANE_ID;
 
-	return {
-		api: new HerdrCliApi(run, tabId),
-		...(tabId === undefined || paneId === undefined ? {} : { currentPane: { tabId, paneId } }),
-	};
+	const result: { api: HerdrApi; currentPane?: HerdrTarget } = { api: new HerdrCliApi(run, tabId) };
+	if (tabId !== undefined && paneId !== undefined) {result.currentPane = { tabId, paneId };}
+	return result;
 }
 
 type AgentIdentity = { model?: ModelRef; thinking: string };

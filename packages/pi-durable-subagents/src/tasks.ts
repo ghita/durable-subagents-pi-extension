@@ -3,7 +3,7 @@ import type { ConversationId, ContextView, EntryId, SettledSubmissionRecord, Tas
 import { ManagedAgentsDoc } from "./state.ts";
 import { withTelemetry } from "@earendil-works/chord/context";
 import type { AssistantMessage, JsonValue, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
-import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
+import type { SpanAttributes, TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { cappedContentAttributes, injectTelemetryContext, inTelemetrySpan, safeAddEvent } from "./telemetry.ts";
 
 export interface ReporterInput {
@@ -133,13 +133,19 @@ function captureConversationContent(
 			});
 
 			for (const nested of result.nestedCalls?.calls ?? []) {
-				safeAddEvent(span, "managed_agent.nested_tool_call", {
+				const attributes: SpanAttributes = {
 					"tool.name": nested.name,
 					"tool.call_id": nested.id,
 					"tool.status": nested.status,
-					...(nested.arguments === undefined ? {} : cappedContentAttributes("tool.arguments", JSON.stringify(redactArguments(nested.arguments)))),
-					...(nested.argumentsBytes === undefined ? {} : { "tool.arguments.truncated": true, "tool.arguments.original_size_bytes": nested.argumentsBytes }),
-				});
+				};
+				if (nested.arguments !== undefined) {
+					Object.assign(attributes, cappedContentAttributes("tool.arguments", JSON.stringify(redactArguments(nested.arguments))));
+				}
+				if (nested.argumentsBytes !== undefined) {
+					attributes["tool.arguments.truncated"] = true;
+					attributes["tool.arguments.original_size_bytes"] = nested.argumentsBytes;
+				}
+				safeAddEvent(span, "managed_agent.nested_tool_call", attributes);
 			}
 		}
 	}

@@ -133,7 +133,10 @@ function parseSpawnCommand(input: string): AgentsCommand {
 		}
 	}
 
-	return { action: "spawn", ...(name === undefined ? {} : { name }), ...(presetId === undefined ? {} : { presetId }), message: task };
+	const result: Extract<AgentsCommand, { action: "spawn" }> = { action: "spawn", message: task };
+	if (name !== undefined) {result.name = name;}
+	if (presetId !== undefined) {result.presetId = presetId;}
+	return result;
 }
 
 export function parseAgentsCommand(source: string): AgentsCommand {

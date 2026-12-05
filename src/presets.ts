@@ -79,7 +79,17 @@ function parseTools(value: unknown): ReadonlyArray<DurableToolName> {
 	return value as Array<DurableToolName>;
 }
 
-type ParsedDocument = { settings: Record<string, unknown>; body: string };
+interface PresetSettings {
+	name?: unknown;
+	description?: unknown;
+	model?: unknown;
+	effort?: unknown;
+	thinking?: unknown;
+	tools?: unknown;
+	codemode?: unknown;
+}
+
+type ParsedDocument = { settings: PresetSettings; body: string };
 
 function parseFrontmatter(markdown: string): ParsedDocument {
 	const lines = markdown.split(/\r?\n/);
@@ -104,7 +114,7 @@ function parseFrontmatter(markdown: string): ParsedDocument {
 	}
 
 	// SAFETY: Preserve the validated boundary type for this assertion.
-	return { settings: value as Record<string, unknown>, body: lines.slice(closingLine + 1).join("\n").trim() };
+	return { settings: value as PresetSettings, body: lines.slice(closingLine + 1).join("\n").trim() };
 }
 
 /** Parse one complete named agent Markdown definition. */
@@ -163,16 +173,12 @@ export function parseAgentPreset(markdown: string): AgentPreset {
 		thinking = rawEffort as ModelThinkingLevel;
 	}
 
-	return {
-		id: rawId,
-		description: settings.description,
-		instructions: body,
-		...(tools === undefined ? {} : { tools }),
-		...(model === undefined ? {} : { model }),
-		...(thinking === undefined ? {} : { thinking }),
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		...(settings.codemode === undefined ? {} : { codemode: settings.codemode as boolean }),
-	};
+	const preset: AgentPreset = { id: rawId, description: settings.description, instructions: body };
+	if (tools !== undefined) {preset.tools = tools;}
+	if (model !== undefined) {preset.model = model;}
+	if (thinking !== undefined) {preset.thinking = thinking;}
+	if (typeof settings.codemode === "boolean") {preset.codemode = settings.codemode;}
+	return preset;
 }
 
 function declaredPresetNames(document: ReturnType<typeof parseDocument>): Array<string> {
@@ -253,7 +259,7 @@ export async function loadPresetCatalog(agentDir: string): Promise<PresetCatalog
 			if (settings === null || typeof settings !== "object" || Array.isArray(settings)) {continue;} // No mapping means no `name` field.
 
 			// SAFETY: Preserve the validated boundary type for this assertion.
-			const rawName = (settings as Record<string, unknown>).name;
+			const rawName = (settings as PresetSettings).name;
 
 			if (rawName === undefined) {continue;}
 

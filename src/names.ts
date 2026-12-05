@@ -13,7 +13,7 @@ export function validateAgentName(name: string): string {
 }
 
 /** Resolve collisions against every registered agent, including idle agents. */
-export function uniqueAgentName(requested: string, registered: Readonly<Record<string, unknown>>): string {
+export function uniqueAgentName(requested: string, registered: Readonly<Record<string, object>>): string {
 	const base = validateAgentName(requested);
 
 	if (!Object.hasOwn(registered, base)) {return base;}

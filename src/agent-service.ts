@@ -155,13 +155,13 @@ export class AgentService {
 			extensions = [CodingTools, this.#codemodeExtension];
 		}
 
-		const config: AgentChange = {
-			extensions,
-			model,
-			thinkingLevel,
-			...(preset === undefined ? {} : { instructions: preset.instructions }),
-			...(tools === undefined ? {} : { tools, modelTools: tools }),
-		};
+		const config: AgentChange = preset === undefined
+			? tools === undefined
+				? { extensions, model, thinkingLevel }
+				: { extensions, model, thinkingLevel, tools, modelTools: tools }
+			: tools === undefined
+				? { extensions, model, thinkingLevel, instructions: preset.instructions }
+				: { extensions, model, thinkingLevel, instructions: preset.instructions, tools, modelTools: tools };
 
 		const spawned = await this.#runtime.spawn({ name: baseName, message, config });
 		await this.root.commit(async (tx) => {
@@ -257,10 +257,15 @@ export class AgentService {
 		for (const [name, agent] of Object.entries(runtimeState?.agents ?? {})) {
 			const metadata = piState.agents[name];
 
-			const change = {
-				...((metadata?.inheritModel ?? true) ? { model } : {}),
-				...((metadata?.inheritThinking ?? true) ? { thinkingLevel: thinking } : {}),
-			};
+			const inheritModel = metadata?.inheritModel ?? true;
+			const inheritThinking = metadata?.inheritThinking ?? true;
+			const change: AgentChange = inheritModel && inheritThinking
+				? { model, thinkingLevel: thinking }
+				: inheritModel
+					? { model }
+					: inheritThinking
+						? { thinkingLevel: thinking }
+						: {};
 
 			if (Object.keys(change).length === 0) {continue;}
 

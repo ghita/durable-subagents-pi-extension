@@ -286,7 +286,9 @@ export class ManagedAgentActivityFeed {
 		let cursor: Cursor | undefined;
 
 		do {
-			const page = await agent.conversation.entries({ order: "ascending", ...(start === undefined ? {} : { minEntryId: start }) }, 256, cursor, BACKGROUND_CONTEXT);
+			const entryOptions: { order: "ascending"; minEntryId?: EntryId } = { order: "ascending" };
+			if (start !== undefined) {entryOptions.minEntryId = start;}
+			const page = await agent.conversation.entries(entryOptions, 256, cursor, BACKGROUND_CONTEXT);
 			entries.push(...page.items);
 			cursor = page.next;
 		} while (cursor !== undefined);
