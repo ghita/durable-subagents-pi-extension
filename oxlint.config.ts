@@ -4,6 +4,16 @@ import { defineConfig } from "oxlint";
 export default defineConfig({
   extends: [cloudflare],
   env: cloudflare.env,
-  ignorePatterns: [...cloudflare.ignorePatterns, "**/dist/**", "coverage/**"],
-
+  ignorePatterns: [
+    ...cloudflare.ignorePatterns,
+    "**/dist/**",
+    "coverage/**",
+    "tools/oxlint/anti-slop/**",
+  ],
+  jsPlugins: [
+    { name: "anti-slop", specifier: "./tools/oxlint/anti-slop/index.ts" },
+  ],
+  rules: {
+    "anti-slop/no-module-mocking": "error",
+  },
 });
