@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { describePresetsForAgent, formatPresets } from "../src/format.ts";
 import { getPresetOrFallback, installPackagedPresets, loadPackagedPresets, loadPresetCatalog, parseAgentPreset } from "../src/presets.ts";
 
-const tempDirectories: string[] = [];
+const tempDirectories: Array<string> = [];
 
 async function temporaryDirectory(): Promise<string> {
 	const directory = await mkdtemp(join(tmpdir(), "durable-subagent-presets-"));
@@ -52,7 +52,7 @@ describe("agent presets", () => {
 	});
 
 	it("inherits the parent model when model is omitted", () => {
-		const preset = parseAgentPreset(validDefinition().replace("model: inherit\\n", ""));
+		const preset = parseAgentPreset(validDefinition().replace(String.raw`model: inherit\n`, ""));
 		expect(preset.model).toBeUndefined();
 	});
 
@@ -90,7 +90,7 @@ describe("agent presets", () => {
 			{ id: "review", thinking: "high", tools: ["read", "bash"], codemode: true },
 			{ id: "scout", thinking: "low", tools: ["read", "bash"], codemode: true },
 		]);
-		for (const { preset } of packaged) expect(preset.model).toBeUndefined();
+		for (const { preset } of packaged) {expect(preset.model).toBeUndefined();}
 	});
 
 	it("installs only missing packaged IDs, preserves user definitions, and is idempotent", async () => {
@@ -120,11 +120,11 @@ describe("agent presets", () => {
 		expect([...first.installed, ...second.installed].sort()).toEqual(["review", "scout"]);
 		expect([...first.skipped, ...second.skipped].sort()).toEqual(["review", "scout"]);
 
-		const ids: string[] = [];
+		const ids: Array<string> = [];
 		const visit = async (directory: string): Promise<void> => {
 			for (const child of await readdir(directory, { withFileTypes: true })) {
 				const path = join(directory, child.name);
-				if (child.isDirectory()) await visit(path);
+				if (child.isDirectory()) {await visit(path);}
 				else if (child.isFile() && child.name.endsWith(".md")) {
 					ids.push(parseAgentPreset(await readFile(path, "utf8")).id);
 				}

@@ -25,10 +25,10 @@ describe("/agents completions", () => {
 		const line = `/agents ${action} sc`;
 		const suggestions = await provider.getSuggestions([line], 0, line.length, { signal: new AbortController().signal });
 		expect(suggestions?.items).toEqual([{ value: `${action} scout`, label: "scout" }]);
-		const completed = provider.applyCompletion([line], 0, line.length, suggestions!.items[0]!, suggestions!.prefix);
+		const completed = provider.applyCompletion([line], 0, line.length, suggestions!.items[0], suggestions!.prefix);
 		expect(completed.lines).toEqual([`/agents ${action} scout`]);
-		expect(completed.cursorCol).toBe(completed.lines[0]!.length);
-		const args = completed.lines[0]!.slice("/agents ".length);
+		expect(completed.cursorCol).toBe(completed.lines[0].length);
+		const args = completed.lines[0].slice("/agents ".length);
 		expect(parseAgentsCommand(action === "send" ? `${args} Continue searching` : args)).toMatchObject({ action, name: "scout" });
 	});
 
@@ -42,7 +42,7 @@ describe("/agents completions", () => {
 		for (const prefix of ['status "file rev', 'status "file reviewer"', "status 'file rev"]) {
 			const result = getAgentCompletions(prefix, presets, agents);
 			expect(result).toEqual([{ value: 'status "file reviewer"', label: "file reviewer" }]);
-			expect(parseAgentsCommand(result![0]!.value)).toEqual({ action: "status", name: "file reviewer" });
+			expect(parseAgentsCommand(result![0].value)).toEqual({ action: "status", name: "file reviewer" });
 		}
 	});
 

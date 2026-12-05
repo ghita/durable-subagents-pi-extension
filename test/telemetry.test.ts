@@ -78,9 +78,9 @@ describe("opt-in OpenTelemetry", () => {
 		const telemetry = new InMemoryTelemetryContext();
 		let traceContext: Record<string, string> | undefined;
 		await telemetry.startSpan({ name: "durable_subagents.execution" }, async (span) => {
-			traceContext = telemetry.propagation!.inject(span);
+			traceContext = telemetry.propagation.inject(span);
 		});
-		const sent: unknown[] = [];
+		const sent: Array<unknown> = [];
 		const acknowledge = vi.fn(async () => undefined);
 
 		const result = await deliverPiReportWithTelemetry(
@@ -115,7 +115,7 @@ describe("opt-in OpenTelemetry", () => {
 			body: Buffer;
 		}> = [];
 		const server = createServer((request, response) => {
-			const chunks: Buffer[] = [];
+			const chunks: Array<Buffer> = [];
 			request.on("data", (chunk: Buffer) => { chunks.push(Buffer.from(chunk)); });
 			request.on("end", () => {
 				requests.push({
@@ -129,7 +129,7 @@ describe("opt-in OpenTelemetry", () => {
 		});
 		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 		const address = server.address();
-		if (address === null || typeof address === "string") throw new Error("Test OTLP server did not bind a TCP port.");
+		if (address === null || typeof address === "string") {throw new Error("Test OTLP server did not bind a TCP port.");}
 		const warn = vi.fn();
 		const telemetry = createOptInTelemetry({
 			DURABLE_SUBAGENTS_OTLP_ENDPOINT: `http://127.0.0.1:${address.port}`,
@@ -137,7 +137,7 @@ describe("opt-in OpenTelemetry", () => {
 			OTEL_EXPORTER_OTLP_HEADERS: "x-test-header=collector%20token",
 			OTEL_METRIC_EXPORT_INTERVAL: "60000",
 		}, warn);
-		if (telemetry === undefined) throw new Error("Expected opt-in telemetry adapter.");
+		if (telemetry === undefined) {throw new Error("Expected opt-in telemetry adapter.");}
 		openTelemetryAdapters.push(telemetry);
 
 		try {

@@ -1,16 +1,17 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { ConversationId, ConversationView, ConversationWatch, EntryId } from "@earendil-works/pi-durable";
-import { HerdrAgentMonitor, HerdrPaneMissingError, HerdrPaneCreationRejectedError, type HerdrApi } from "../src/herdr-monitor.ts";
-import { type ActivityEvent } from "../src/activity-feed.ts";
+import { HerdrAgentMonitor, HerdrPaneMissingError, HerdrPaneCreationRejectedError } from '../src/herdr-monitor.ts';
+import type { HerdrApi } from '../src/herdr-monitor.ts';
+import type { ActivityEvent } from '../src/activity-feed.ts';
 import type { HerdrTarget } from "../src/agent-service.ts";
 
 function user(id: number, text: string) { return { kind: "pi.user", id, model: [{ role: "user", content: text }] }; }
 function assistant(id: number, text: string) { return { kind: "pi.assistant", id, model: [{ role: "assistant", content: [{ type: "text", text }] }] }; }
-function view(entries: unknown[] = [], before?: number): ConversationView {
+function view(entries: Array<unknown> = [], before?: number): ConversationView {
 	return { conversation: {}, entries, before, docs: { "pi.agent": { model: { provider: "test", modelId: "model" }, thinkingLevel: "high" } } } as never;
 }
-function projectionFingerprint(workKey: string, workStart: number, lines: string[], ready = true): string {
+function projectionFingerprint(workKey: string, workStart: number, lines: Array<string>, ready = true): string {
 	return createHash("sha256").update(JSON.stringify([workKey, workStart, ready, lines])).digest("hex");
 }
 
@@ -23,11 +24,11 @@ function setup(limit = 3) {
 	const panes = new Map<string, HerdrTarget>();
 	const views = new Map<string, ConversationView>();
 	const history = new Map<string, ConversationView["entries"]>();
-	const feedSeen = new Map<string, { conversationId: ConversationId; active: boolean; workKey?: string; workStart?: EntryId; view: ConversationView; lines: string[] }>();
+	const feedSeen = new Map<string, { conversationId: ConversationId; active: boolean; workKey?: string; workStart?: EntryId; view: ConversationView; lines: Array<string> }>();
 	let eventSequence = 0;
 	let initialSnapshotSent = false;
 	let holdActivity = false;
-	const stops: ReturnType<typeof vi.fn>[] = [];
+	const stops: Array<ReturnType<typeof vi.fn>> = [];
 	const output = new Map<string, string>();
 	const state = { creationPending: false };
 	const service = {
@@ -45,14 +46,14 @@ function setup(limit = 3) {
 		setHerdrDisplayedWorkKey: vi.fn(async (name: string, workKey?: string) => { displayedWorkKeys.set(name, workKey); }),
 		setHerdrDisplayedProjection: vi.fn(async (name: string, projection?: string) => { displayedProjections.set(name, projection); }),
 		setHerdrTarget: vi.fn(async (name: string, target?: HerdrTarget, completePaneCreation = false) => {
-			if (completePaneCreation) state.creationPending = false;
+			if (completePaneCreation) {state.creationPending = false;}
 			const previous = targets.get(name);
 			if (target === undefined || previous?.paneId !== target.paneId || previous?.tabId !== target.tabId) {
 				outputVersions.set(name, undefined);
 				displayedWorkKeys.delete(name);
 				displayedProjections.delete(name);
 			}
-			if (target === undefined) targets.delete(name); else targets.set(name, target);
+			if (target === undefined) {targets.delete(name);} else {targets.set(name, target);}
 		}),
 	};
 	let paneId = 1;
@@ -64,7 +65,7 @@ function setup(limit = 3) {
 		}),
 		getPane: vi.fn(async (id) => {
 			const pane = panes.get(id);
-			if (pane === undefined) throw new HerdrPaneMissingError("missing");
+			if (pane === undefined) {throw new HerdrPaneMissingError("missing");}
 			return pane;
 		}),
 		movePane: vi.fn(async (id, tab) => {
@@ -97,20 +98,20 @@ function setup(limit = 3) {
 		}) } as never,
 		});
 		const rawRefresh = instance.refresh.bind(instance);
-		instance.refresh = async () => { if (!holdActivity) await syncActivity(instance); return rawRefresh(); };
+		instance.refresh = async () => { if (!holdActivity) {await syncActivity(instance);} return rawRefresh(); };
 		return instance;
 	};
 	async function syncActivity(targetMonitor: HerdrAgentMonitor): Promise<void> {
 		const summaries = [...records.values()];
 		const lineSet = (name: string, start?: number) => {
 			const record = records.get(name);
-			if (start === undefined && record?.workKey !== undefined) return [];
+			if (start === undefined && record?.workKey !== undefined) {return [];}
 			const allEntries = history.get(name) ?? views.get(name)?.entries ?? [];
 			const calls = new Map<string, { name: string; arguments: unknown }>();
 			for (const entry of allEntries) {
-				if (entry.kind !== "pi.assistant") continue;
+				if (entry.kind !== "pi.assistant") {continue;}
 				const content = entry.model?.[0]?.content;
-				if (Array.isArray(content)) for (const part of content) if (part.type === "toolCall") calls.set(part.id, part);
+				if (Array.isArray(content)) {for (const part of content) if (part.type === "toolCall") calls.set(part.id, part);}
 			}
 			const entries = allEntries.filter((entry) => start === undefined || entry.id >= start);
 			return entries.flatMap((entry) => {
@@ -126,7 +127,7 @@ function setup(limit = 3) {
 				}
 				if (entry.kind === "pi.tool-result") {
 					const result = entry.model?.[0];
-					if (result?.role !== "toolResult") return [];
+					if (result?.role !== "toolResult") {return [];}
 					const call = calls.get(result.toolCallId);
 					return [`[tool] ${call?.name ?? result.toolName} ${JSON.stringify(call?.arguments ?? {})} — ${result.isError ? "failed" : "finished"}`];
 				}
@@ -140,14 +141,14 @@ function setup(limit = 3) {
 				sequence: eventSequence, lines: lineSet(record.name, record.workStart), workKey: record.workKey,
 				workStart: record.workStart, projectionReady: record.workKey === undefined || record.workStart !== undefined,
 			})) };
-			for (const record of summaries) feedSeen.set(record.name, { ...record, view: views.get(record.name)!, lines: lineSet(record.name, record.workStart) });
+			for (const record of summaries) {feedSeen.set(record.name, { ...record, view: views.get(record.name)!, lines: lineSet(record.name, record.workStart) });}
 			await targetMonitor.applyActivity(event);
 			return;
 		}
 		for (const record of summaries) {
 			const viewNow = views.get(record.name)!;
 			const previous = feedSeen.get(record.name);
-			if (previous?.conversationId === record.conversationId && previous.active === record.active && previous.workKey === record.workKey && previous.workStart === record.workStart && previous.view === viewNow) continue;
+			if (previous?.conversationId === record.conversationId && previous.active === record.active && previous.workKey === record.workKey && previous.workStart === record.workStart && previous.view === viewNow) {continue;}
 			const lines = lineSet(record.name, record.workStart);
 			const sameWork = previous?.conversationId === record.conversationId && previous.active === record.active && previous.workKey === record.workKey && previous.workStart === record.workStart;
 			if (sameWork && previous !== undefined && lines.length >= previous.lines.length && previous.lines.every((line, index) => line === lines[index])) {
@@ -165,13 +166,13 @@ function setup(limit = 3) {
 		}
 	}
 	const monitor = makeMonitor();
-	function add(name: string, active = true, entries: unknown[] = [user(1, `${name} request`), assistant(2, `${name} result`)]) {
+	function add(name: string, active = true, entries: Array<unknown> = [user(1, `${name} request`), assistant(2, `${name} result`)]) {
 		records.set(name, { name, conversationId: name as unknown as ConversationId, active, workStart: 1 as EntryId, workKey: `${name}-1` });
 		views.set(name, view(entries)); history.set(name, entries as never);
 	}
-	async function update(name: string, entries: unknown[], before?: number) {
+	async function update(name: string, entries: Array<unknown>, before?: number) {
 		views.set(name, view(entries, before));
-		if (before === undefined) history.set(name, entries as never);
+		if (before === undefined) {history.set(name, entries as never);}
 		await monitor.refresh();
 	}
 	function shown() { return [...targets.keys()].sort(); }
@@ -182,7 +183,7 @@ function setup(limit = 3) {
 describe("bounded Herdr display slots", () => {
 	it("bounds concurrent allocation without excluding overflow agents from observation", async () => {
 		const f = setup();
-		for (let i = 0; i < 20; i++) f.add(`agent-${i}`);
+		for (let i = 0; i < 20; i++) {f.add(`agent-${i}`);}
 		await Promise.all([...f.records.values()].map((agent) => f.monitor.trackAgent(agent.name, agent.conversationId)));
 		expect(f.panes.size).toBe(3);
 		expect(f.api.createPane).toHaveBeenCalledTimes(3);
@@ -241,7 +242,7 @@ describe("bounded Herdr display slots", () => {
 	});
 
 	it("shrinks idle first, then newest active assignments; zero closes panes, growing preserves waiting priority", async () => {
-		const f = setup(); for (const name of ["a", "b", "c", "d"]) f.add(name);
+		const f = setup(); for (const name of ["a", "b", "c", "d"]) {f.add(name);}
 		await f.monitor.refresh(); f.records.get("a")!.active = false; await f.monitor.refresh();
 		// d replaces a; then shrink drops the newest assignment (d), keeping b.
 		await f.monitor.setPaneLimit(1);
@@ -320,8 +321,8 @@ describe("bounded Herdr display slots", () => {
 	it("replays beyond the watch window and includes all steered inputs in current work", async () => {
 		const f = setup(1); f.add("a"); f.add("b"); await f.monitor.refresh();
 		const entries = [user(1, "old completed task"), assistant(2, "old answer"), user(3, "current input")];
-		for (let id = 4; id < 650; id++) entries.push(assistant(id, `line ${id}`) as never);
-		entries.push(user(650, "steer this task"), assistant(651, "latest progress") as never);
+		for (let id = 4; id < 650; id++) {entries.push(assistant(id, `line ${id}`));}
+		entries.push(user(650, "steer this task"), assistant(651, "latest progress"));
 		f.records.get("b")!.workStart = 3 as EntryId;
 		f.history.set("b", entries as never);
 		await f.update("b", entries.slice(-50), 601);
@@ -466,7 +467,7 @@ describe("bounded Herdr display slots", () => {
 		expect(f.displayedWorkKeys.has("a")).toBe(false);
 		const invalidationIndex = vi.mocked(f.service.setHerdrOutputVersion).mock.calls.findIndex(([, version]) => version === 0);
 		expect(vi.mocked(f.service.setHerdrOutputVersion).mock.invocationCallOrder[invalidationIndex])
-			.toBeLessThan(vi.mocked(f.api.resetText).mock.invocationCallOrder[0]!);
+			.toBeLessThan(vi.mocked(f.api.resetText).mock.invocationCallOrder[0]);
 		expect(f.output.get(pane.paneId)).not.toContain("old task");
 		expect(f.output.get(pane.paneId)).not.toContain("old result");
 
@@ -486,7 +487,7 @@ describe("bounded Herdr display slots", () => {
 		const pane = { tabId: "w1:t1", paneId: "interrupted" };
 		f.targets.set("replacement", pane); f.panes.set(pane.paneId, pane);
 		f.output.set(pane.paneId, "previous occupant's screen and scrollback");
-		vi.mocked(f.service.herdrOutputVersion).mockResolvedValue(undefined as never);
+		vi.mocked(f.service.herdrOutputVersion).mockResolvedValue(undefined);
 		await f.monitor.attachPersistedAgents();
 		expect(f.api.resetText).toHaveBeenCalledWith("interrupted");
 		expect(f.output.get("interrupted")).toContain("Durable agent: replacement");
@@ -606,8 +607,8 @@ describe("bounded Herdr display slots", () => {
 	});
 
 	it("equalizes display rows after topology changes but does not keep overriding manual resizing", async () => {
-		const f = setup(3); for (const name of ["a", "b", "c"]) f.add(name);
-		const rows = (heights: number[]) => heights.map((height, index) => ({
+		const f = setup(3); for (const name of ["a", "b", "c"]) {f.add(name);}
+		const rows = (heights: Array<number>) => heights.map((height, index) => ({
 			paneId: `w1:p${index + 2}`, rect: { x: 100, y: heights.slice(0, index).reduce((a, b) => a + b, 0), width: 100, height },
 		}));
 		vi.mocked(f.api.paneLayout).mockResolvedValueOnce(rows([30, 15, 15])).mockResolvedValue(rows([20, 20, 20]));
@@ -629,7 +630,7 @@ describe("bounded Herdr display slots", () => {
 
 	it("validates limits without mutating state and leaves panes alive on shutdown for resume", async () => {
 		const f = setup(); f.add("a"); await f.monitor.refresh();
-		for (const value of [-1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) expect(() => f.monitor.setPaneLimit(value)).toThrow();
+		for (const value of [-1, 1.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {expect(() => f.monitor.setPaneLimit(value)).toThrow();}
 		expect(f.monitor.paneLimit).toBe(3);
 		await f.monitor.close(); await f.monitor.refresh();
 		expect(f.panes.size).toBe(1); expect(f.api.closePane).not.toHaveBeenCalled();

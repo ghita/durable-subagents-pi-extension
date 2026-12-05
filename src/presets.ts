@@ -12,7 +12,7 @@ export interface AgentPreset {
 	id: string;
 	description: string;
 	instructions: string;
-	tools?: readonly DurableToolName[];
+	tools?: ReadonlyArray<DurableToolName>;
 	model?: { provider: string; modelId: string };
 	thinking?: ModelThinkingLevel;
 	codemode?: boolean;
@@ -24,8 +24,8 @@ export interface PackagedAgentPreset {
 }
 
 export interface PresetInstallResult {
-	installed: string[];
-	skipped: string[];
+	installed: Array<string>;
+	skipped: Array<string>;
 }
 
 export interface PresetCatalog {
@@ -53,32 +53,32 @@ function parseModelReference(value: unknown): AgentPreset["model"] {
 	return { provider: value.slice(0, separator), modelId: value.slice(separator + 1) };
 }
 
-function parseTools(value: unknown): readonly DurableToolName[] {
+function parseTools(value: unknown): ReadonlyArray<DurableToolName> {
 	if (!Array.isArray(value) || !value.every((tool) => typeof tool === "string")) {
 		throw new Error('"tools" must be an array of durable-native tool names');
 	}
 	const seen = new Set<string>();
-	for (const tool of value as string[]) {
-		if (!(DURABLE_TOOL_NAMES as readonly string[]).includes(tool)) {
+	for (const tool of value) {
+		if (!(DURABLE_TOOL_NAMES as ReadonlyArray<string>).includes(tool)) {
 			throw new Error(`Unsupported durable tool "${tool}". Allowed tools: ${DURABLE_TOOL_NAMES.join(", ")}`);
 		}
-		if (seen.has(tool)) throw new Error(`Duplicate tool "${tool}" in preset`);
+		if (seen.has(tool)) {throw new Error(`Duplicate tool "${tool}" in preset`);}
 		seen.add(tool);
 	}
-	return value as DurableToolName[];
+	return value as Array<DurableToolName>;
 }
 
 type ParsedDocument = { settings: Record<string, unknown>; body: string };
 
 function parseFrontmatter(markdown: string): ParsedDocument {
 	const lines = markdown.split(/\r?\n/);
-	if (lines[0] !== "---") throw new Error("Agent definition must begin with YAML frontmatter (---)");
+	if (lines[0] !== "---") {throw new Error("Agent definition must begin with YAML frontmatter (---)");}
 	const closingLine = lines.findIndex((line, index) => index > 0 && line === "---");
-	if (closingLine < 0) throw new Error("Unclosed YAML frontmatter; expected a closing --- line");
+	if (closingLine < 0) {throw new Error("Unclosed YAML frontmatter; expected a closing --- line");}
 	const source = lines.slice(1, closingLine).join("\n");
 	const document = parseDocument(source, { uniqueKeys: true, version: "1.2", schema: "core" });
-	if (document.errors.length > 0) throw new Error(`Invalid YAML frontmatter: ${document.errors[0]?.message}`);
-	if (document.warnings.length > 0) throw new Error(`Invalid YAML frontmatter: ${document.warnings[0]?.message}`);
+	if (document.errors.length > 0) {throw new Error(`Invalid YAML frontmatter: ${document.errors[0]?.message}`);}
+	if (document.warnings.length > 0) {throw new Error(`Invalid YAML frontmatter: ${document.warnings[0]?.message}`);}
 	const value: unknown = document.toJS({ maxAliasCount: 0 });
 	if (value === null || typeof value !== "object" || Array.isArray(value)) {
 		throw new Error("YAML frontmatter must be a mapping");
@@ -90,7 +90,7 @@ function parseFrontmatter(markdown: string): ParsedDocument {
 export function parseAgentPreset(markdown: string): AgentPreset {
 	const { settings, body } = parseFrontmatter(markdown);
 	for (const key of Object.keys(settings)) {
-		if (!SETTINGS_KEYS.has(key)) throw new Error(`Unknown preset setting "${key}"`);
+		if (!SETTINGS_KEYS.has(key)) {throw new Error(`Unknown preset setting "${key}"`);}
 	}
 
 	const rawId = settings.name;
@@ -100,7 +100,7 @@ export function parseAgentPreset(markdown: string): AgentPreset {
 	if (typeof settings.description !== "string" || settings.description.trim() === "") {
 		throw new Error('"description" is required and must be a non-empty string');
 	}
-	if (body.length === 0) throw new Error("Preset instruction body must not be empty");
+	if (body.length === 0) {throw new Error("Preset instruction body must not be empty");}
 	if (Object.hasOwn(settings, "model") && typeof settings.model !== "string") {
 		throw new Error('"model" must be "inherit" or provider/model-id');
 	}
@@ -108,16 +108,16 @@ export function parseAgentPreset(markdown: string): AgentPreset {
 		throw new Error('Use either "effort" or the Pi-native "thinking" field, not both');
 	}
 	const rawEffort = settings.effort ?? settings.thinking;
-	if (typeof rawEffort !== "string") throw new Error('"effort" (or the Pi-native "thinking" alias) is required and must be "inherit" or a supported Pi thinking level');
+	if (typeof rawEffort !== "string") {throw new Error('"effort" (or the Pi-native "thinking" alias) is required and must be "inherit" or a supported Pi thinking level');}
 
-	let tools: readonly DurableToolName[] | undefined;
-	if (Object.hasOwn(settings, "tools")) tools = parseTools(settings.tools);
+	let tools: ReadonlyArray<DurableToolName> | undefined;
+	if (Object.hasOwn(settings, "tools")) {tools = parseTools(settings.tools);}
 	if (Object.hasOwn(settings, "codemode") && typeof settings.codemode !== "boolean") {
 		throw new Error('"codemode" must be a boolean');
 	}
 
 	let model: AgentPreset["model"];
-	if (settings.model !== undefined && settings.model !== "inherit") model = parseModelReference(settings.model);
+	if (settings.model !== undefined && settings.model !== "inherit") {model = parseModelReference(settings.model);}
 
 	let thinking: ModelThinkingLevel | undefined;
 	if (rawEffort !== "inherit") {
@@ -138,9 +138,9 @@ export function parseAgentPreset(markdown: string): AgentPreset {
 	};
 }
 
-function declaredPresetNames(document: ReturnType<typeof parseDocument>): string[] {
+function declaredPresetNames(document: ReturnType<typeof parseDocument>): Array<string> {
 	const contents = document.contents;
-	if (!isMap(contents)) return [];
+	if (!isMap(contents)) {return [];}
 	return contents.items.flatMap((pair) =>
 		isScalar(pair.key) && pair.key.value === "name" && isScalar(pair.value)
 			? [String(pair.value.value)]
@@ -148,15 +148,15 @@ function declaredPresetNames(document: ReturnType<typeof parseDocument>): string
 	);
 }
 
-async function markdownFiles(directory: string): Promise<string[]> {
-	const result: string[] = [];
+async function markdownFiles(directory: string): Promise<Array<string>> {
+	const result: Array<string> = [];
 	const visit = async (current: string): Promise<void> => {
 		const children = await readdir(current, { withFileTypes: true });
 		children.sort((a, b) => a.name.localeCompare(b.name));
 		for (const child of children) {
 			const path = join(current, child.name);
-			if (child.isDirectory()) await visit(path);
-			else if (child.isFile() && child.name.endsWith(".md")) result.push(path);
+			if (child.isDirectory()) {await visit(path);}
+			else if (child.isFile() && child.name.endsWith(".md")) {result.push(path);}
 		}
 	};
 	await visit(directory);
@@ -166,12 +166,12 @@ async function markdownFiles(directory: string): Promise<string[]> {
 /** Read user-global presets once per extension load; call again only after Pi reload. */
 export async function loadPresetCatalog(agentDir: string): Promise<PresetCatalog> {
 	const directory = join(agentDir, "agents");
-	let files: string[];
+	let files: Array<string>;
 	try {
 		files = await markdownFiles(directory);
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { entries: new Map(), valid: new Map() };
-		throw new Error(`Unable to read preset directory ${directory}: ${error instanceof Error ? error.message : String(error)}`);
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") {return { entries: new Map(), valid: new Map() };}
+		throw new Error(`Unable to read preset directory ${directory}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 	}
 
 	const entries = new Map<string, { preset?: AgentPreset; error?: string; file?: string }>();
@@ -179,24 +179,24 @@ export async function loadPresetCatalog(agentDir: string): Promise<PresetCatalog
 	for (const path of files) {
 		const file = relative(directory, path).split(sep).join("/");
 		let source: string;
-		let errorNames: string[] = [];
+		let errorNames: Array<string> = [];
 		try {
 			source = await readFile(path, "utf8");
 			const lines = source.split(/\r?\n/);
-			if (lines[0] !== "---") continue; // Supporting Markdown is intentionally ignored.
+			if (lines[0] !== "---") {continue;} // Supporting Markdown is intentionally ignored.
 			const end = lines.findIndex((line, index) => index > 0 && line === "---");
 			const yamlLines = end < 0 ? lines.slice(1) : lines.slice(1, end);
 			const document = parseDocument(yamlLines.join("\n"), { uniqueKeys: true, version: "1.2", schema: "core" });
 			// Preserve recoverable declared IDs even when YAML is malformed, so selecting
 			// any affected preset fails closed instead of treating it as absent.
 			errorNames = declaredPresetNames(document);
-			if (end < 0) throw new Error("Unclosed YAML frontmatter; expected a closing --- line");
-			if (document.errors.length > 0) throw new Error(`Invalid YAML frontmatter: ${document.errors[0]?.message}`);
-			if (document.warnings.length > 0) throw new Error(`Invalid YAML frontmatter: ${document.warnings[0]?.message}`);
+			if (end < 0) {throw new Error("Unclosed YAML frontmatter; expected a closing --- line");}
+			if (document.errors.length > 0) {throw new Error(`Invalid YAML frontmatter: ${document.errors[0]?.message}`);}
+			if (document.warnings.length > 0) {throw new Error(`Invalid YAML frontmatter: ${document.warnings[0]?.message}`);}
 			const settings: unknown = document.toJS({ maxAliasCount: 0 });
-			if (settings === null || typeof settings !== "object" || Array.isArray(settings)) continue; // No mapping means no `name` field.
+			if (settings === null || typeof settings !== "object" || Array.isArray(settings)) {continue;} // No mapping means no `name` field.
 			const rawName = (settings as Record<string, unknown>).name;
-			if (rawName === undefined) continue;
+			if (rawName === undefined) {continue;}
 			if (typeof rawName !== "string") {
 				const invalidNameKey = String(rawName);
 				const definitionsForName = definitions.get(invalidNameKey) ?? [];
@@ -204,7 +204,7 @@ export async function loadPresetCatalog(agentDir: string): Promise<PresetCatalog
 				definitions.set(invalidNameKey, definitionsForName);
 				continue;
 			}
-			if (!errorNames.includes(rawName)) errorNames.push(rawName);
+			if (!errorNames.includes(rawName)) {errorNames.push(rawName);}
 			const definitionsForName = definitions.get(rawName) ?? [];
 			definitionsForName.push({ file, source });
 			definitions.set(rawName, definitionsForName);
@@ -229,7 +229,7 @@ export async function loadPresetCatalog(agentDir: string): Promise<PresetCatalog
 			entries.set(id, { error: `Duplicate preset name "${id}" in: ${filesForName}`, file: filesForName });
 			continue;
 		}
-		const definition = definitionsForName[0]!;
+		const definition = definitionsForName[0];
 		if (definition.error !== undefined) {
 			entries.set(id, { error: definition.error, file: definition.file });
 			continue;
@@ -242,24 +242,24 @@ export async function loadPresetCatalog(agentDir: string): Promise<PresetCatalog
 		}
 	}
 	const valid = new Map<string, AgentPreset>();
-	for (const [id, entry] of entries) if (entry.preset !== undefined) valid.set(id, entry.preset);
+	for (const [id, entry] of entries) {if (entry.preset !== undefined) {valid.set(id, entry.preset);}}
 	return { entries, valid };
 }
 
 /** A missing preset is the generic all-tools case; an existing invalid one fails closed. */
 export function getPresetOrFallback(catalog: PresetCatalog, id: string | undefined): AgentPreset | undefined {
-	if (id === undefined) return undefined;
+	if (id === undefined) {return undefined;}
 	const entry = catalog.entries.get(id);
-	if (entry?.error !== undefined) throw new Error(`Preset "${id}" is invalid: ${entry.error}`);
+	if (entry?.error !== undefined) {throw new Error(`Preset "${id}" is invalid: ${entry.error}`);}
 	return entry?.preset;
 }
 
 /** Packaged defaults live outside src so Pi installs include editable Markdown definitions verbatim. */
 export const PACKAGED_PRESETS_DIRECTORY = fileURLToPath(new URL("../presets/", import.meta.url));
 
-export async function loadPackagedPresets(directory = PACKAGED_PRESETS_DIRECTORY): Promise<PackagedAgentPreset[]> {
+export async function loadPackagedPresets(directory = PACKAGED_PRESETS_DIRECTORY): Promise<Array<PackagedAgentPreset>> {
 	const files = await markdownFiles(directory);
-	const packaged: PackagedAgentPreset[] = [];
+	const packaged: Array<PackagedAgentPreset> = [];
 	for (const path of files) {
 		const source = await readFile(path, "utf8");
 		const preset = parseAgentPreset(source);
@@ -267,7 +267,7 @@ export async function loadPackagedPresets(directory = PACKAGED_PRESETS_DIRECTORY
 	}
 	const ids = new Set<string>();
 	for (const { preset } of packaged) {
-		if (ids.has(preset.id)) throw new Error(`Packaged presets contain duplicate ID "${preset.id}".`);
+		if (ids.has(preset.id)) {throw new Error(`Packaged presets contain duplicate ID "${preset.id}".`);}
 		ids.add(preset.id);
 	}
 	return packaged.sort((a, b) => a.preset.id.localeCompare(b.preset.id));
@@ -284,12 +284,12 @@ async function packagedPresetDirectory(agentsDirectory: string): Promise<string>
 			await mkdir(directory);
 			return directory;
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") {throw error;}
 			try {
 				const existing = await lstat(directory);
-				if (existing.isDirectory() && !existing.isSymbolicLink()) return directory;
+				if (existing.isDirectory() && !existing.isSymbolicLink()) {return directory;}
 			} catch (statError) {
-				if ((statError as NodeJS.ErrnoException).code !== "ENOENT") throw statError;
+				if ((statError as NodeJS.ErrnoException).code !== "ENOENT") {throw statError;}
 			}
 		}
 	}
@@ -316,18 +316,18 @@ async function publishPackagedPreset(
 				return "installed";
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
-					throw new Error(`Unable to install packaged preset "${preset.id}": ${error instanceof Error ? error.message : String(error)}`);
+					throw new Error(`Unable to install packaged preset "${preset.id}": ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 				}
 				// link() exposes only a fully written file, so a concurrent installer can safely
 				// rescan frontmatter here rather than mistaking its publication for a filename clash.
-				if ((await loadPresetCatalog(agentDir)).entries.has(preset.id)) return "already-installed";
+				if ((await loadPresetCatalog(agentDir)).entries.has(preset.id)) {return "already-installed";}
 			}
 		}
 	} finally {
 		if (staged) {
 			try { await unlink(temporaryFile); }
 			catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") {throw error;}
 			}
 		}
 	}
@@ -335,15 +335,15 @@ async function publishPackagedPreset(
 
 export async function installPackagedPresets(
 	agentDir: string,
-	packagedPresets: readonly PackagedAgentPreset[],
+	packagedPresets: ReadonlyArray<PackagedAgentPreset>,
 ): Promise<PresetInstallResult> {
 	const agentsDirectory = join(agentDir, "agents");
 	await mkdir(agentsDirectory, { recursive: true });
 	const catalog = await loadPresetCatalog(agentDir);
 	const knownIds = new Set(catalog.entries.keys());
 	const installDirectory = await packagedPresetDirectory(agentsDirectory);
-	const installed: string[] = [];
-	const skipped: string[] = [];
+	const installed: Array<string> = [];
+	const skipped: Array<string> = [];
 
 	for (const { preset, source } of packagedPresets) {
 		if (knownIds.has(preset.id)) {
@@ -351,8 +351,8 @@ export async function installPackagedPresets(
 			continue;
 		}
 		const published = await publishPackagedPreset(agentDir, installDirectory, preset, source);
-		if (published === "installed") installed.push(preset.id);
-		else skipped.push(preset.id);
+		if (published === "installed") {installed.push(preset.id);}
+		else {skipped.push(preset.id);}
 		knownIds.add(preset.id);
 	}
 	return { installed, skipped };

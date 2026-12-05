@@ -32,7 +32,7 @@ vi.mock("../src/herdr-monitor.ts", () => ({
 	},
 }));
 
-const directories: string[] = [];
+const directories: Array<string> = [];
 let priorHerdrEnv: string | undefined;
 let priorHerdrWorkspaceId: string | undefined;
 let priorAgentDirectory: string | undefined;
@@ -46,12 +46,12 @@ beforeEach(() => {
 });
 afterEach(async () => {
 	await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
-	if (priorHerdrEnv === undefined) delete process.env.HERDR_ENV;
-	else process.env.HERDR_ENV = priorHerdrEnv;
-	if (priorHerdrWorkspaceId === undefined) delete process.env.HERDR_WORKSPACE_ID;
-	else process.env.HERDR_WORKSPACE_ID = priorHerdrWorkspaceId;
-	if (priorAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR;
-	else process.env.PI_CODING_AGENT_DIR = priorAgentDirectory;
+	if (priorHerdrEnv === undefined) {delete process.env.HERDR_ENV;}
+	else {process.env.HERDR_ENV = priorHerdrEnv;}
+	if (priorHerdrWorkspaceId === undefined) {delete process.env.HERDR_WORKSPACE_ID;}
+	else {process.env.HERDR_WORKSPACE_ID = priorHerdrWorkspaceId;}
+	if (priorAgentDirectory === undefined) {delete process.env.PI_CODING_AGENT_DIR;}
+	else {process.env.PI_CODING_AGENT_DIR = priorAgentDirectory;}
 });
 
 describe("Pi extension integration", () => {
@@ -93,7 +93,7 @@ describe("Pi extension integration", () => {
 
 		const entries: Array<{ type: string; customType?: string; details?: unknown }> = [];
 		const messages: Array<{ message: unknown; options: unknown }> = [];
-		const notifications: string[] = [];
+		const notifications: Array<string> = [];
 		const commands = new Map<string, { handler(args: string, context: any): Promise<void>; getArgumentCompletions(prefix: string): Promise<any> | any }>();
 		const tools = new Map<string, any>();
 		const handlers = new Map<string, Array<(event: any, context: any) => Promise<void> | void>>();
@@ -171,7 +171,7 @@ describe("Pi extension integration", () => {
 			{ action: "spawn", name: "analyst", message: "Inspect the sample and summarize it." },
 			undefined,
 			undefined,
-			context as ExtensionToolContext,
+			context,
 		)) as AgentToolResult;
 		expect(existsSync(databasePath)).toBe(true);
 		expect(display.options.paneLimit).toBe(3);
@@ -184,7 +184,7 @@ describe("Pi extension integration", () => {
 		expect(notifications.filter((message) => message.includes("Managed-agent display failed"))).toHaveLength(1);
 		const initialRefreshes = display.refresh.mock.calls.length;
 		display.refresh.mockRejectedValueOnce(new Error("poll temporarily unavailable"));
-		await vi.waitFor(() => expect(display.refresh.mock.calls.length).toBeGreaterThan(initialRefreshes + 1), { timeout: 3_000 });
+		await vi.waitFor(() => expect(display.refresh.mock.calls.length).toBeGreaterThan(initialRefreshes + 1), { timeout: 3000 });
 		expect(notifications.filter((message) => message.includes("Managed-agent display failed"))).toHaveLength(1);
 		expect(toolResult.content?.[0]).toMatchObject({
 			type: "text",
@@ -196,15 +196,15 @@ describe("Pi extension integration", () => {
 			{ action: "status", name: "analyst" },
 			undefined,
 			undefined,
-			context as ExtensionToolContext,
+			context,
 		)) as AgentToolResult;
 		expect(statusResult.content?.[0]).toMatchObject({
 			type: "text",
 			text: expect.stringContaining("Status snapshot only—not the agent's report."),
 		});
 
-		const deadline = Date.now() + 5_000;
-		while (messages.length === 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+		const deadline = Date.now() + 5000;
+		while (messages.length === 0 && Date.now() < deadline) {await new Promise((resolve) => setTimeout(resolve, 10));}
 		expect(messages).toHaveLength(1);
 		expect(messages[0]?.options).toEqual({ triggerTurn: true, deliverAs: "steer" });
 		expect(messages[0]?.message).toMatchObject({
@@ -236,8 +236,8 @@ describe("Pi extension integration", () => {
 		await handlers.get("thinking_level_select")?.[0]?.({ type: "thinking_level_select", level: currentThinking }, context);
 		faux.appendResponses([fauxAssistantMessage("Follow-up on the updated model.")]);
 		await commands.get("agents")!.handler("send analyst Continue using the inherited settings.", commandContext);
-		const followUpDeadline = Date.now() + 5_000;
-		while (messages.length < 2 && Date.now() < followUpDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
+		const followUpDeadline = Date.now() + 5000;
+		while (messages.length < 2 && Date.now() < followUpDeadline) {await new Promise((resolve) => setTimeout(resolve, 10));}
 		expect(messages).toHaveLength(2);
 		expect(messages[1]?.message).toMatchObject({
 			content: expect.stringContaining("Follow-up on the updated model."),
@@ -252,8 +252,8 @@ describe("Pi extension integration", () => {
 		expect(notifications.at(-1)).toContain("analyst");
 		faux.appendResponses([fauxAssistantMessage("Recovered after reopening the existing sidecar.")]);
 		await commands.get("agents")!.handler("send analyst Continue after resuming.", commandContext);
-		const resumedDeadline = Date.now() + 5_000;
-		while (messages.length < 3 && Date.now() < resumedDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
+		const resumedDeadline = Date.now() + 5000;
+		while (messages.length < 3 && Date.now() < resumedDeadline) {await new Promise((resolve) => setTimeout(resolve, 10));}
 		expect(messages).toHaveLength(3);
 		expect(messages[2]?.message).toMatchObject({
 			content: expect.stringContaining("Recovered after reopening the existing sidecar."),
@@ -273,7 +273,7 @@ describe("Pi extension integration", () => {
 		}
 		expect(display.close).toHaveBeenCalledTimes(2);
 		const refreshCount = display.refresh.mock.calls.length;
-		await new Promise((resolve) => setTimeout(resolve, 1_100));
+		await new Promise((resolve) => setTimeout(resolve, 1100));
 		expect(display.refresh).toHaveBeenCalledTimes(refreshCount);
 	});
 });

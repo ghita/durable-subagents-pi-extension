@@ -1,27 +1,17 @@
-import { createRequire } from "node:module";
-import {
-	ROOT_CONTEXT,
-	SpanKind,
-	SpanStatusCode,
-	trace,
-	type Attributes,
-	type Context as OtelContext,
-	type Link,
-	type Span as OtelSpan,
-	type SpanContext as OtelSpanContext,
-	type SpanOptions as OtelSpanOptions,
-	type Tracer,
-} from "@opentelemetry/api";
+import { readFileSync } from "node:fs";
+import { ROOT_CONTEXT, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import type { Attributes, Context as OtelContext, Link, Span as OtelSpan, SpanContext as OtelSpanContext, SpanOptions as OtelSpanOptions, Tracer } from '@opentelemetry/api';
 import { TraceState } from "@opentelemetry/core";
 import { OTLPMetricExporter as GrpcMetricExporter } from "@opentelemetry/exporter-metrics-otlp-grpc";
 import { OTLPMetricExporter as HttpProtobufMetricExporter } from "@opentelemetry/exporter-metrics-otlp-proto";
 import { OTLPTraceExporter as GrpcTraceExporter } from "@opentelemetry/exporter-trace-otlp-grpc";
 import { OTLPTraceExporter as HttpProtobufTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
 import { Resource } from "@opentelemetry/resources";
-import { BasicTracerProvider, BatchSpanProcessor, type SpanExporter } from "@opentelemetry/sdk-trace-base";
-import { MeterProvider, PeriodicExportingMetricReader, type PushMetricExporter } from "@opentelemetry/sdk-metrics";
+import { BasicTracerProvider, BatchSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import type { SpanExporter } from '@opentelemetry/sdk-trace-base';
+import { MeterProvider, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
+import type { PushMetricExporter } from '@opentelemetry/sdk-metrics';
 import type {
-	AttributeValue,
 	SpanAttributes,
 	SpanLink,
 	SpanOptions,
@@ -37,7 +27,10 @@ import type {
 
 export const MAX_PAYLOAD_BYTES = 64 * 1024;
 const TELEMETRY_SCOPE = "pi.durable-subagents";
-const TELEMETRY_SCOPE_VERSION: string = createRequire(import.meta.url)("../package.json").version;
+const packageMetadata: unknown = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+const TELEMETRY_SCOPE_VERSION: string = packageMetadata !== null && typeof packageMetadata === "object" && "version" in packageMetadata && typeof packageMetadata.version === "string"
+	? packageMetadata.version
+	: "unknown";
 const TRACEPARENT = /^([\da-f]{2})-([\da-f]{32})-([\da-f]{16})-([\da-f]{2})$/;
 
 export interface OptInTelemetry {
@@ -50,7 +43,7 @@ export type TelemetryEnvironment = Record<string, string | undefined>;
 function warnOnceFactory(warn: (message: string) => void): (message: string) => void {
 	let warned = false;
 	return (message) => {
-		if (warned) return;
+		if (warned) {return;}
 		warned = true;
 		try {
 			warn(message);
@@ -60,23 +53,23 @@ function warnOnceFactory(warn: (message: string) => void): (message: string) => 
 	};
 }
 
-const warnInstrumentationFailure = warnOnceFactory((message) => console.warn(`[durable-subagents] ${message}`));
+const warnInstrumentationFailure = warnOnceFactory((message) => {});
 
 function parsePositiveInteger(value: string | undefined, fallback: number): number {
-	if (value === undefined || !/^\d+$/.test(value.trim())) return fallback;
+	if (value === undefined || !/^\d+$/.test(value.trim())) {return fallback;}
 	const parsed = Number(value);
 	return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-function parseHeaders(...values: (string | undefined)[]): Record<string, string> {
+function parseHeaders(...values: Array<string | undefined>): Record<string, string> {
 	const headers: Record<string, string> = {};
 	for (const value of values) {
-		if (value === undefined) continue;
+		if (value === undefined) {continue;}
 		for (const part of value.split(",")) {
 			const separator = part.indexOf("=");
-			if (separator <= 0) continue;
+			if (separator <= 0) {continue;}
 			const key = part.slice(0, separator).trim();
-			if (key === "") continue;
+			if (key === "") {continue;}
 			try {
 				headers[key] = decodeURIComponent(part.slice(separator + 1).trim());
 			} catch {
@@ -93,9 +86,9 @@ function resourceAttributes(environment: TelemetryEnvironment): Record<string, s
 	};
 	for (const entry of (environment.OTEL_RESOURCE_ATTRIBUTES ?? "").split(",")) {
 		const separator = entry.indexOf("=");
-		if (separator <= 0) continue;
+		if (separator <= 0) {continue;}
 		const key = entry.slice(0, separator).trim();
-		if (key === "") continue;
+		if (key === "") {continue;}
 		try {
 			attributes[key] = decodeURIComponent(entry.slice(separator + 1).trim());
 		} catch {
@@ -106,7 +99,7 @@ function resourceAttributes(environment: TelemetryEnvironment): Record<string, s
 }
 
 function httpEndpoint(base: string, signal: "traces" | "metrics", specific: string | undefined): string {
-	if (specific?.trim()) return specific.trim();
+	if (specific?.trim()) {return specific.trim();}
 	return `${base.trim().replace(/\/+$/, "")}/v1/${signal}`;
 }
 
@@ -135,18 +128,18 @@ function exporterOptions(
 
 function attributeMap(attributes: SpanAttributes | undefined): Attributes {
 	const safe: Attributes = {};
-	if (attributes === undefined) return safe;
+	if (attributes === undefined) {return safe;}
 	for (const [key, value] of Object.entries(attributes)) {
-		if (value === undefined) continue;
+		if (value === undefined) {continue;}
 		if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
 			safe[key] = value;
 		} else if (Array.isArray(value) && value.every((item) =>
 			typeof item === "string" || typeof item === "number" || typeof item === "boolean",
 		)) {
 			const items = [...value];
-			safe[key] = typeof items[0] === "string"
-				? items as string[]
-				: typeof items[0] === "number" ? items as number[] : items as boolean[];
+			if (items.every((item) => typeof item === "string")) {safe[key] = items;}
+			else if (items.every((item) => typeof item === "number")) {safe[key] = items;}
+			else if (items.every((item) => typeof item === "boolean")) {safe[key] = items;}
 		}
 	}
 	return safe;
@@ -157,10 +150,19 @@ interface InternalTelemetryContext extends TelemetryContext {
 	spanContext(): OtelSpanContext | undefined;
 }
 
-function toOtelLinks(links: readonly SpanLink[] | undefined): Link[] | undefined {
-	if (links === undefined || links.length === 0) return undefined;
+function isInternalTelemetryContext(value: TelemetryContext): value is InternalTelemetryContext {
+	return typeof value === "object" && "otelContext" in value && "spanContext" in value;
+}
+
+function internalTelemetryContext(value: TelemetryContext): InternalTelemetryContext {
+	if (!isInternalTelemetryContext(value)) {throw new Error("Telemetry context is not internally instrumented.");}
+	return value;
+}
+
+function toOtelLinks(links: ReadonlyArray<SpanLink> | undefined): Array<Link> | undefined {
+	if (links === undefined || links.length === 0) {return undefined;}
 	return links.flatMap((link) => {
-		const spanContext = (link.context as InternalTelemetryContext).spanContext();
+		const spanContext = internalTelemetryContext(link.context).spanContext();
 		return spanContext === undefined ? [] : [{ context: spanContext, attributes: attributeMap(link.attributes) }];
 	});
 }
@@ -216,8 +218,8 @@ class OtelTelemetrySpan extends OtelTelemetryContext implements TelemetrySpan {
 	}
 
 	addLink(link: SpanLink): void {
-		const spanContext = (link.context as InternalTelemetryContext).spanContext();
-		if (spanContext !== undefined) this.#span.addLink({ context: spanContext, attributes: attributeMap(link.attributes) });
+		const spanContext = internalTelemetryContext(link.context).spanContext();
+		if (spanContext !== undefined) {this.#span.addLink({ context: spanContext, attributes: attributeMap(link.attributes) });}
 	}
 
 	addEvent(name: string, attributes?: SpanAttributes): void {
@@ -236,25 +238,25 @@ class OtelTelemetrySpan extends OtelTelemetryContext implements TelemetrySpan {
 function createPropagation(tracer: Tracer, metrics: TelemetryMetrics): TelemetryPropagation {
 	const propagation: TelemetryPropagation = {
 		inject(context) {
-			const spanContext = (context as InternalTelemetryContext).spanContext();
-			if (spanContext === undefined || /^0+$/.test(spanContext.traceId) || /^0+$/.test(spanContext.spanId)) return undefined;
+			const spanContext = internalTelemetryContext(context).spanContext();
+			if (spanContext === undefined || /^0+$/.test(spanContext.traceId) || /^0+$/.test(spanContext.spanId)) {return undefined;}
 			const carrier: Record<string, string> = {
 				traceparent: `00-${spanContext.traceId}-${spanContext.spanId}-${spanContext.traceFlags.toString(16).padStart(2, "0")}`,
 			};
 			const traceState = spanContext.traceState?.serialize();
-			if (traceState) carrier.tracestate = traceState;
+			if (traceState) {carrier.tracestate = traceState;}
 			return carrier;
 		},
 		extract(carrier) {
-			if (carrier === undefined) return new OtelTelemetryContext(ROOT_CONTEXT, tracer, metrics, propagation);
+			if (carrier === undefined) {return new OtelTelemetryContext(ROOT_CONTEXT, tracer, metrics, propagation);}
 			const match = TRACEPARENT.exec(carrier.traceparent ?? "");
-			if (match === null || /^0+$/.test(match[2]!) || /^0+$/.test(match[3]!)) {
+			if (match === null || /^0+$/.test(match[2]) || /^0+$/.test(match[3])) {
 				return new OtelTelemetryContext(ROOT_CONTEXT, tracer, metrics, propagation);
 			}
 			const spanContext: OtelSpanContext = {
-				traceId: match[2]!,
-				spanId: match[3]!,
-				traceFlags: Number.parseInt(match[4]!, 16),
+				traceId: match[2],
+				spanId: match[3],
+				traceFlags: Number.parseInt(match[4], 16),
 				isRemote: true,
 				...(carrier.tracestate === undefined ? {} : { traceState: new TraceState(carrier.tracestate) }),
 			};
@@ -274,7 +276,7 @@ function createTelemetryMetrics(meter: ReturnType<MeterProvider["getMeter"]>): T
 			instrument = meter.createCounter(name, options);
 			counters.set(name, instrument);
 		}
-		return { add: (value, attributes) => instrument!.add(value, attributeMap(attributes)) };
+		return { add: (value, attributes) => instrument.add(value, attributeMap(attributes)) };
 	};
 	const upDownCounter = (name: string, options?: { description?: string; unit?: string }): TelemetryUpDownCounter => {
 		let instrument = upDownCounters.get(name);
@@ -282,11 +284,11 @@ function createTelemetryMetrics(meter: ReturnType<MeterProvider["getMeter"]>): T
 			instrument = meter.createUpDownCounter(name, options);
 			upDownCounters.set(name, instrument);
 		}
-		return { add: (value, attributes) => instrument!.add(value, attributeMap(attributes)) };
+		return { add: (value, attributes) => instrument.add(value, attributeMap(attributes)) };
 	};
 	const histogram = (
 		name: string,
-		options?: { description?: string; unit?: string; boundaries?: readonly number[] },
+		options?: { description?: string; unit?: string; boundaries?: ReadonlyArray<number> },
 	): TelemetryHistogram => {
 		let instrument = histograms.get(name);
 		if (instrument === undefined) {
@@ -297,7 +299,7 @@ function createTelemetryMetrics(meter: ReturnType<MeterProvider["getMeter"]>): T
 			});
 			histograms.set(name, instrument);
 		}
-		return { record: (value, attributes) => instrument!.record(value, attributeMap(attributes)) };
+		return { record: (value, attributes) => instrument.record(value, attributeMap(attributes)) };
 	};
 	return { counter, upDownCounter, histogram };
 }
@@ -307,7 +309,7 @@ function observeSpanExporter(exporter: SpanExporter, onError: () => void): SpanE
 		export(spans, callback) {
 			try {
 				exporter.export(spans, (result) => {
-					if (result.code !== 0) onError();
+					if (result.code !== 0) {onError();}
 					callback(result);
 				});
 			} catch {
@@ -326,7 +328,7 @@ function observeMetricExporter<T extends PushMetricExporter>(exporter: T, onErro
 				return (metrics: Parameters<T["export"]>[0], callback: Parameters<T["export"]>[1]) => {
 					try {
 						target.export(metrics, (result) => {
-							if (result.code !== 0) onError();
+							if (result.code !== 0) {onError();}
 							callback(result);
 						});
 					} catch {
@@ -335,8 +337,17 @@ function observeMetricExporter<T extends PushMetricExporter>(exporter: T, onErro
 					}
 				};
 			}
-			const value = Reflect.get(target, property, target) as unknown;
-			return typeof value === "function" ? value.bind(target) : value;
+			let owner: object | null = target;
+			while (owner !== null) {
+				const descriptor = Object.getOwnPropertyDescriptor(owner, property);
+				if (descriptor !== undefined) {
+					if (descriptor.get !== undefined) {return descriptor.get.call(target);}
+					const value: unknown = descriptor.value;
+					return typeof value === "function" ? value.bind(target) : value;
+				}
+				owner = Object.getPrototypeOf(owner);
+			}
+			return undefined;
 		},
 	});
 }
@@ -344,10 +355,10 @@ function observeMetricExporter<T extends PushMetricExporter>(exporter: T, onErro
 /** Returns no adapter unless the extension-specific endpoint explicitly opts in. */
 export function createOptInTelemetry(
 	environment: TelemetryEnvironment = process.env,
-	warn: (message: string) => void = (message) => console.warn(`[durable-subagents] ${message}`),
+	warn: (message: string) => void = (message) => {},
 ): OptInTelemetry | undefined {
 	const endpoint = environment.DURABLE_SUBAGENTS_OTLP_ENDPOINT?.trim();
-	if (!endpoint) return undefined;
+	if (!endpoint) {return undefined;}
 
 	const reportWarning = warnOnceFactory(warn);
 	const protocol = (environment.OTEL_EXPORTER_OTLP_PROTOCOL ?? "http/protobuf").trim().toLowerCase();
@@ -395,7 +406,7 @@ export function createOptInTelemetry(
 		return {
 			context,
 			async close() {
-				if (closed) return;
+				if (closed) {return;}
 				closed = true;
 				try {
 					await Promise.all([traceProvider.shutdown(), meterProvider.shutdown()]);
@@ -424,9 +435,9 @@ export interface CappedContent {
 
 export function capContent(value: string, maxBytes = MAX_PAYLOAD_BYTES): CappedContent {
 	const bytes = Buffer.from(value, "utf8");
-	if (bytes.byteLength <= maxBytes) return { value, truncated: false, originalSizeBytes: bytes.byteLength };
+	if (bytes.byteLength <= maxBytes) {return { value, truncated: false, originalSizeBytes: bytes.byteLength };}
 	let end = maxBytes;
-	while (end > 0 && (bytes[end]! & 0b1100_0000) === 0b1000_0000) end--;
+	while (end > 0 && (bytes[end] & 0b1100_0000) === 0b1000_0000) {end--;}
 	return {
 		value: bytes.subarray(0, end).toString("utf8"),
 		truncated: true,
@@ -450,10 +461,10 @@ export async function inTelemetrySpan<T>(
 	work: (span: TelemetrySpan | undefined) => T | Promise<T>,
 	warn: (message: string) => void = warnInstrumentationFailure,
 ): Promise<T> {
-	if (context === undefined) return work(undefined);
+	if (context === undefined) {return work(undefined);}
 	let callbackStarted = false;
-	let workResult: T | undefined;
-	let resultReady = false;
+	const noResult = Symbol("no-result");
+	let workResult: T | typeof noResult = noResult;
 	let workFailed = false;
 	let workFailure: unknown;
 	try {
@@ -461,7 +472,6 @@ export async function inTelemetrySpan<T>(
 			callbackStarted = true;
 			try {
 				workResult = await work(span);
-				resultReady = true;
 				return workResult;
 			} catch (error) {
 				workFailed = true;
@@ -469,9 +479,9 @@ export async function inTelemetrySpan<T>(
 				throw error;
 			}
 		});
-	} catch (error) {
-		if (workFailed) throw workFailure;
-		if (callbackStarted && resultReady) return workResult as T;
+	} catch {
+		if (workFailed) {throw workFailure;}
+		if (callbackStarted && workResult !== noResult) {return workResult;}
 		try {
 			warn("OpenTelemetry instrumentation failed; managed-agent work continues.");
 		} catch {
@@ -487,7 +497,7 @@ export function safeAddEvent(
 	attributes?: SpanAttributes,
 	warn: (message: string) => void = warnInstrumentationFailure,
 ): void {
-	if (span === undefined) return;
+	if (span === undefined) {return;}
 	try {
 		span.addEvent(name, attributes);
 	} catch {
@@ -504,7 +514,7 @@ export function extractTelemetryContext(
 	context: TelemetryContext | undefined,
 	carrier: Record<string, string> | undefined,
 ): TelemetryContext | undefined {
-	if (context?.propagation === undefined) return undefined;
+	if (context?.propagation === undefined) {return undefined;}
 	try {
 		return context.propagation.extract(carrier);
 	} catch {
@@ -513,7 +523,7 @@ export function extractTelemetryContext(
 }
 
 export function injectTelemetryContext(span: TelemetrySpan | undefined): Record<string, string> | undefined {
-	if (span?.propagation === undefined) return undefined;
+	if (span?.propagation === undefined) {return undefined;}
 	try {
 		return span.propagation.inject(span);
 	} catch {

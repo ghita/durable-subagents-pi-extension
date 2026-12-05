@@ -20,7 +20,7 @@ export interface PiReportMessage {
 }
 
 export interface PiReportTransport {
-	getEntries(): readonly ReportEntryLike[];
+	getEntries(): ReadonlyArray<ReportEntryLike>;
 	sendMessage(
 		message: PiReportMessage,
 		options: { triggerTurn: true; deliverAs: "steer" },
@@ -36,10 +36,10 @@ export interface ManagedReport {
 	traceContext?: Record<string, string> | null;
 }
 
-export function hasPiReportEntry(entries: readonly ReportEntryLike[], reportId: string): boolean {
+export function hasPiReportEntry(entries: ReadonlyArray<ReportEntryLike>, reportId: string): boolean {
 	return entries.some((entry) => {
-		if (entry.type !== "custom_message" || entry.customType !== SUBAGENT_REPORT_TYPE) return false;
-		if (entry.details === null || typeof entry.details !== "object") return false;
+		if (entry.type !== "custom_message" || entry.customType !== SUBAGENT_REPORT_TYPE) {return false;}
+		if (entry.details === null || typeof entry.details !== "object") {return false;}
 		return (entry.details as { reportId?: unknown }).reportId === reportId;
 	});
 }
@@ -74,7 +74,7 @@ export async function deliverPiReport(
 			},
 			{ triggerTurn: true, deliverAs: "steer" },
 		);
-		if (!(await transport.waitForRecorded(report.id))) return { deliveredNow: true, acknowledged: false };
+		if (!(await transport.waitForRecorded(report.id))) {return { deliveredNow: true, acknowledged: false };}
 	}
 
 	await acknowledge(report.id);

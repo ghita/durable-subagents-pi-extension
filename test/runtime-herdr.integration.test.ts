@@ -13,13 +13,14 @@ import { expect, it, vi } from "vitest";
 import { AgentService } from "../src/agent-service.ts";
 import { ManagedAgentActivityFeed } from "../src/activity-feed.ts";
 import { SubagentsDoc } from "../src/agent-state.ts";
-import { HerdrAgentMonitor, type HerdrApi } from "../src/herdr-monitor.ts";
+import { HerdrAgentMonitor } from '../src/herdr-monitor.ts';
+import type { HerdrApi } from '../src/herdr-monitor.ts';
 import { SubagentTasksExtension } from "../src/tasks.ts";
 
 it("real Durable work yields its display while its completed report is still pending; unchanged refreshes do not write the root", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "durable-herdr-integration-"));
 	const faux = fauxProvider({ tokensPerSecond: 100, tokenSize: { min: 1, max: 1 }, models: [{ id: "parent" }] });
-	faux.setResponses([fauxAssistantMessage("Done."), fauxAssistantMessage("Still working. ".repeat(1_000))]);
+	faux.setResponses([fauxAssistantMessage("Done."), fauxAssistantMessage("Still working. ".repeat(1000))]);
 	const models = createModels();
 	models.setProvider(faux.provider);
 	const registry = createRegistry();
@@ -52,13 +53,13 @@ it("real Durable work yields its display while its completed report is still pen
 		initial.unsubscribe();
 		let releaseSlow!: () => void;
 		const slowGate = new Promise<void>((resolve) => { releaseSlow = resolve; });
-		const fastEvents: string[] = [];
+		const fastEvents: Array<string> = [];
 		let seeActive!: () => void;
 		const activeSeen = new Promise<void>((resolve) => { seeActive = resolve; });
 		feed.subscribe(async (event) => { await slowGate; });
 		feed.subscribe((event) => {
 			fastEvents.push(event.type);
-			if (event.type === "state" && event.active) seeActive();
+			if (event.type === "state" && event.active) {seeActive();}
 		});
 		feed.subscribe(() => { throw new Error("observer failure"); });
 		const target = { tabId: "w1:t1", paneId: "w1:p2" };
@@ -107,7 +108,7 @@ it("real Durable work yields its display while its completed report is still pen
 		const advance = vi.fn();
 		const observation = await harness.observeDoc(SubagentsDoc, root.id, { advance, end: () => undefined }, BACKGROUND_CONTEXT);
 		detach = () => observation?.detach();
-		for (let index = 0; index < 5; index++) await monitor.refresh();
+		for (let index = 0; index < 5; index++) {await monitor.refresh();}
 		expect(advance).not.toHaveBeenCalled();
 		expect(onError).not.toHaveBeenCalled();
 		await monitor.setPaneLimit(0);

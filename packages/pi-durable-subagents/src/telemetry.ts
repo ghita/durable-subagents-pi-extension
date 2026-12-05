@@ -9,7 +9,7 @@ export const MAX_PAYLOAD_BYTES = 64 * 1024;
 const warnOnce = (() => {
 	let warned = false;
 	return (message: string) => {
-		if (warned) return;
+		if (warned) {return;}
 		warned = true;
 		try { console.warn(`[pi-durable-subagents] ${message}`); } catch { /* optional diagnostics */ }
 	};
@@ -17,9 +17,9 @@ const warnOnce = (() => {
 
 export function capContent(value: string, maxBytes = MAX_PAYLOAD_BYTES): { value: string; truncated: boolean; originalSizeBytes: number } {
 	const bytes = Buffer.from(value, "utf8");
-	if (bytes.byteLength <= maxBytes) return { value, truncated: false, originalSizeBytes: bytes.byteLength };
+	if (bytes.byteLength <= maxBytes) {return { value, truncated: false, originalSizeBytes: bytes.byteLength };}
 	let end = maxBytes;
-	while (end > 0 && (bytes[end]! & 0b1100_0000) === 0b1000_0000) end--;
+	while (end > 0 && (bytes[end] & 0b1100_0000) === 0b1000_0000) {end--;}
 	return { value: bytes.subarray(0, end).toString("utf8"), truncated: true, originalSizeBytes: bytes.byteLength };
 }
 
@@ -35,7 +35,7 @@ export async function inTelemetrySpan<T>(
 	options: SpanOptions,
 	work: (span: TelemetrySpan | undefined) => T | Promise<T>,
 ): Promise<T> {
-	if (context === undefined) return work(undefined);
+	if (context === undefined) {return work(undefined);}
 	let callbackStarted = false;
 	let result: T | undefined;
 	let resultReady = false;
@@ -47,25 +47,25 @@ export async function inTelemetrySpan<T>(
 			try { result = await work(span); resultReady = true; return result; }
 			catch (error) { workFailed = true; workFailure = error; throw error; }
 		});
-	} catch (error) {
-		if (workFailed) throw workFailure;
-		if (callbackStarted && resultReady) return result as T;
+	} catch {
+		if (workFailed) {throw workFailure;}
+		if (callbackStarted && resultReady) {return result as T;}
 		warnOnce("Telemetry instrumentation failed; managed-agent work continues.");
 		return work(undefined);
 	}
 }
 
 export function safeAddEvent(span: TelemetrySpan | undefined, name: string, attributes?: SpanAttributes): void {
-	if (span === undefined) return;
+	if (span === undefined) {return;}
 	try { span.addEvent(name, attributes); } catch { warnOnce("Telemetry instrumentation failed; managed-agent work continues."); }
 }
 
 export function extractTelemetryContext(context: TelemetryContext | undefined, carrier: Record<string, string> | undefined): TelemetryContext | undefined {
-	if (context?.propagation === undefined) return undefined;
+	if (context?.propagation === undefined) {return undefined;}
 	try { return context.propagation.extract(carrier); } catch { return context; }
 }
 
 export function injectTelemetryContext(span: TelemetrySpan | undefined): Record<string, string> | undefined {
-	if (span?.propagation === undefined) return undefined;
+	if (span?.propagation === undefined) {return undefined;}
 	try { return span.propagation.inject(span); } catch { return undefined; }
 }

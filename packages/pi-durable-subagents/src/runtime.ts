@@ -1,9 +1,6 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import {
-	createRegistry, Harness,
-	type AgentChange, type Conversation, type Extension, type HarnessOptions, type HarnessSettings,
-	type ModelRef, type Storage,
-} from "@earendil-works/pi-durable";
+import { createRegistry, Harness } from '@earendil-works/pi-durable';
+import type { AgentChange, Conversation, Extension, HarnessOptions, HarnessSettings, ModelRef, Storage } from '@earendil-works/pi-durable';
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
@@ -21,7 +18,7 @@ export interface OpenManagedAgentRuntimeOptions {
 	/** Optional host-owned telemetry context. The host remains responsible for exporter lifecycle. */
 	telemetry?: HarnessOptions["telemetry"];
 	/** Additional host-owned extension definitions, registered but not selected by default. */
-	extensions?: readonly Extension[];
+	extensions?: ReadonlyArray<Extension>;
 	/** Optional Durable root agent configuration, including a Durable-native model reference. */
 	rootAgent?: AgentChange;
 	/** Harness policy other than extension defaults, which are runtime-owned. */
@@ -35,7 +32,7 @@ export interface ManagedAgentRuntime {
 	harness: Awaited<ReturnType<typeof Harness.open>>;
 	root: Conversation;
 	/** Runtime-owned extensions are exposed for native Durable agent selection. */
-	extensions: { codingTools: typeof CodingTools; codeMode: Extension; additional: readonly Extension[] };
+	extensions: { codingTools: typeof CodingTools; codeMode: Extension; additional: ReadonlyArray<Extension> };
 	close(): Promise<void>;
 }
 
@@ -50,7 +47,7 @@ function transferStorage(storage: Storage): Storage {
 	};
 	return new Proxy(storage, {
 		get(target, property) {
-			if (property === "close") return closeOnce;
+			if (property === "close") {return closeOnce;}
 			const value = Reflect.get(target, property, target) as unknown;
 			return typeof value === "function" ? value.bind(target) : value;
 		},
@@ -58,7 +55,7 @@ function transferStorage(storage: Storage): Storage {
 }
 async function rejectLegacyDocument(storage: Storage, rootId: Conversation["id"]): Promise<void> {
 	const record = await storage.findDocument({ kind: LEGACY_DOCUMENT_KIND, scope: { kind: "conversation", conversationId: rootId } }, "current", BACKGROUND_CONTEXT);
-	if (record === undefined) return;
+	if (record === undefined) {return;}
 	const stored = await storage.document(record.id, "current", BACKGROUND_CONTEXT);
 	if (stored?.version === 1) {
 		throw new Error(
@@ -90,7 +87,7 @@ export async function openManagedAgentRuntime(options: OpenManagedAgentRuntimeOp
 		registry.install(SubagentTasksExtension);
 		const seen = new Set([CodingTools.name, codeMode.name, SubagentTasksExtension.name]);
 		for (const extension of options.extensions ?? []) {
-			if (seen.has(extension.name)) throw new Error(`Additional Durable extension name "${extension.name}" is reserved or duplicated.`);
+			if (seen.has(extension.name)) {throw new Error(`Additional Durable extension name "${extension.name}" is reserved or duplicated.`);}
 			seen.add(extension.name);
 			registry.install(extension);
 		}
@@ -116,7 +113,7 @@ export async function openManagedAgentRuntime(options: OpenManagedAgentRuntimeOp
 			service, harness, root,
 			extensions: { codingTools: CodingTools, codeMode, additional: options.extensions ?? [] },
 			async close() {
-				if (closed) return;
+				if (closed) {return;}
 				closed = true;
 				try { await harness!.close(BACKGROUND_CONTEXT); }
 				finally { await sandbox!.close(); }
@@ -125,8 +122,8 @@ export async function openManagedAgentRuntime(options: OpenManagedAgentRuntimeOp
 	} catch (error) {
 		// The original initialization error is more useful than cleanup errors, but every owned resource is attempted.
 		try {
-			if (harness !== undefined) await harness.close(BACKGROUND_CONTEXT);
-			else await storage.close(BACKGROUND_CONTEXT);
+			if (harness !== undefined) {await harness.close(BACKGROUND_CONTEXT);}
+			else {await storage.close(BACKGROUND_CONTEXT);}
 		} catch { /* preserve the initialization failure */ }
 		try { await sandbox?.close(); } catch { /* preserve the initialization failure */ }
 		throw error;

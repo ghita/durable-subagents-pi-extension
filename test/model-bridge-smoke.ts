@@ -38,7 +38,7 @@ try {
 		child.once("close", (code) => (code === 0 ? resolveOutput(captured) : reject(new Error(`pi exited ${code}: ${captured}`))));
 	});
 	const result = JSON.parse(await readFile(resultPath, "utf8")) as SmokeResult;
-	if (result.error !== undefined) throw new Error(result.error);
+	if (result.error !== undefined) {throw new Error(result.error);}
 	if (result.provider === undefined || !result.text?.toLowerCase().includes("durable bridge ok")) {
 		throw new Error(`Unexpected bridge result: ${JSON.stringify(result)}\nPi output: ${output}`);
 	}

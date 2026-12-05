@@ -1,10 +1,7 @@
-import { defineDoc, type JsonObject } from "@earendil-works/pi-durable";
-import {
-	ManagedAgentsDoc,
-	type ManagedAgentRecord,
-	type ManagedAgentsState,
-	type ManagedReportRecord,
-} from "pi-durable-subagents";
+import { defineDoc } from '@earendil-works/pi-durable';
+import type { JsonObject } from '@earendil-works/pi-durable';
+import { ManagedAgentsDoc } from 'pi-durable-subagents';
+import type { ManagedAgentRecord, ManagedAgentsState, ManagedReportRecord } from 'pi-durable-subagents';
 
 /** Compatibility aliases for the runtime-owned v2 document. */
 export const SubagentsDoc = ManagedAgentsDoc;

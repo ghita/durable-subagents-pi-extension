@@ -2,14 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { createPiModelBridge } from "../src/model-bridge.ts";
-import {
-	deliverPiReport,
-	hasPiReportEntry,
-	SUBAGENT_REPORT_TYPE,
-	type ManagedReport,
-	type PiReportMessage,
-	type ReportEntryLike,
-} from "../src/report-delivery.ts";
+import { deliverPiReport, hasPiReportEntry, SUBAGENT_REPORT_TYPE } from '../src/report-delivery.ts';
+import type { ManagedReport, PiReportMessage, ReportEntryLike } from '../src/report-delivery.ts';
 
 const model = {
 	id: "test-model",
@@ -21,7 +15,7 @@ const model = {
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	reasoning: false,
 	contextWindow: 16_000,
-	maxTokens: 1_000,
+	maxTokens: 1000,
 } as Model<"openai-responses">;
 
 const answer = {
@@ -88,8 +82,8 @@ describe("Phase A Pi report delivery spike", () => {
 	};
 
 	function makeTransport() {
-		const entries: ReportEntryLike[] = [];
-		const sent: PiReportMessage[] = [];
+		const entries: Array<ReportEntryLike> = [];
+		const sent: Array<PiReportMessage> = [];
 		const transport = {
 			getEntries: () => [...entries],
 			sendMessage: vi.fn((message: PiReportMessage) => {
@@ -141,7 +135,7 @@ describe("Phase A Pi report delivery spike", () => {
 	});
 
 	it("does not count a queued steering report until Pi records it in the transcript", async () => {
-		const entries: ReportEntryLike[] = [];
+		const entries: Array<ReportEntryLike> = [];
 		const sendMessage = vi.fn();
 		let release!: (recorded: boolean) => void;
 		const transport = {

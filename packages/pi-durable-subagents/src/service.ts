@@ -1,14 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT, withTelemetry } from "@earendil-works/chord/context";
-import {
-	AgentDoc, AssistantEntry, configure, LiveDoc, ToolResultEntry, UsageDoc,
-	type AgentChange, type Conversation, type ConversationId, type Cursor, type EntryId,
-	type Harness, type ModelRef, type TaskId, type Tx, type UsageState,
-	type HarnessOptions,
-} from "@earendil-works/pi-durable";
+import { AssistantEntry, configure, LiveDoc, ToolResultEntry, UsageDoc } from '@earendil-works/pi-durable';
+import type { AgentChange, Conversation, ConversationId, Cursor, EntryId, Harness, TaskId, Tx, UsageState, HarnessOptions } from '@earendil-works/pi-durable';
 import type { Models, AssistantMessage, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
-import { ManagedAgentsDoc, type ManagedAgentRecord, type ManagedAgentsState, type ManagedReportRecord } from "./state.ts";
+import { ManagedAgentsDoc } from './state.ts';
+import type { ManagedAgentRecord, ManagedAgentsState, ManagedReportRecord } from './state.ts';
 import { AgentAnchor, AgentReporter } from "./tasks.ts";
 import { uniqueAgentName, validateAgentName } from "./names.ts";
 import { cappedContentAttributes, inTelemetrySpan } from "./telemetry.ts";
@@ -72,10 +69,10 @@ function addUsage(totals: UsageTotals, usage: { input?: number; output?: number;
 }
 export function aggregateUsage(state: UsageState | undefined): UsageTotals {
 	const totals = emptyUsage();
-	if (state !== undefined) for (const usage of Object.values(state.models)) addUsage(totals, usage);
+	if (state !== undefined) {for (const usage of Object.values(state.models)) {addUsage(totals, usage);}}
 	return totals;
 }
-export function orderStatsRows(rows: readonly StatsRow[]): StatsRow[] {
+export function orderStatsRows(rows: ReadonlyArray<StatsRow>): Array<StatsRow> {
 	return [...rows].sort((a, b) => b.usage.cost - a.usage.cost || a.name.localeCompare(b.name));
 }
 function ensureStateShape(state: ManagedAgentsState): ManagedAgentsState { state.agents ??= {}; state.reports ??= {}; return state; }
@@ -105,14 +102,14 @@ async function refreshWork(tx: Tx, agent: ManagedAgentRecord): Promise<boolean> 
 		const identity = relevant[0]?.taskId ?? live.run?.first ?? live.run?.taskId;
 		agent.workKey = identity === undefined ? null : `legacy:${identity}`;
 		const entries = relevant.flatMap(({ submission }) => submission?.entry === undefined ? [] : [submission.entry]);
-		if (live.run?.first !== undefined) entries.push(live.run.first);
+		if (live.run?.first !== undefined) {entries.push(live.run.first);}
 		agent.workStart = entries.sort((a, b) => a - b)[0] ?? null;
 	} else {
 		const entries = requests.flatMap(({ submission }) => submission?.entry === undefined ? [] : [submission.entry]);
-		if (agent.workStart != null) entries.push(agent.workStart);
-		if (live.run?.first !== undefined) entries.push(live.run.first);
+		if (agent.workStart != null) {entries.push(agent.workStart);}
+		if (live.run?.first !== undefined) {entries.push(live.run.first);}
 		const workStart = entries.sort((a, b) => a - b)[0] ?? null;
-		if (agent.workStart !== workStart) agent.workStart = workStart;
+		if (agent.workStart !== workStart) {agent.workStart = workStart;}
 	}
 	return active;
 }
@@ -144,12 +141,12 @@ export class ManagedAgentService {
 	}
 
 	async spawn(request: SpawnAgentRequest): Promise<SpawnResult> {
-		if (request.message.trim() === "") throw new Error("spawn needs a non-empty task message.");
+		if (request.message.trim() === "") {throw new Error("spawn needs a non-empty task message.");}
 		const requestedName = validateAgentName(request.name);
 		const config = request.config ?? {};
 		const rootAgent = await this.root.agent(BACKGROUND_CONTEXT);
 		const model = config.model === undefined ? rootAgent.model : config.model ?? undefined;
-		if (model === undefined) throw new Error("Managed-agent spawn requires a Durable-native model reference; set config.model or configure a model on the root conversation.");
+		if (model === undefined) {throw new Error("Managed-agent spawn requires a Durable-native model reference; set config.model or configure a model on the root conversation.");}
 		const thinkingLevel = config.thinkingLevel === undefined ? rootAgent.thinkingLevel : config.thinkingLevel ?? rootAgent.thinkingLevel;
 		const selectedExtensions = config.extensions === undefined ? [CodingTools] : config.extensions;
 		const operationId = randomUUID();
@@ -189,7 +186,7 @@ export class ManagedAgentService {
 
 	async send(name: string, message: string): Promise<MessageResult> {
 		const agentName = validateAgentName(name);
-		if (message.trim() === "") throw new Error("Send needs a non-empty message.");
+		if (message.trim() === "") {throw new Error("Send needs a non-empty message.");}
 		const operationId = randomUUID();
 		return inTelemetrySpan(this.#telemetry, {
 			name: "durable_subagents.request",
@@ -200,7 +197,7 @@ export class ManagedAgentService {
 			return this.root.commit(async (tx) => {
 				const state = ensureStateShape(await tx.doc(ManagedAgentsDoc, this.root.id));
 				const agent = Object.hasOwn(state.agents, agentName) ? state.agents[agentName] : undefined;
-				if (agent === undefined) throw new Error(`No managed agent named "${agentName}".`);
+				if (agent === undefined) {throw new Error(`No managed agent named "${agentName}".`);}
 				if (!(await refreshWork(tx, agent))) { agent.workKey = operationId; agent.workStart = null; agent.workReporterTaskIds = []; }
 				agent.incomingCount = (agent.incomingCount ?? 0) + 1; agent.latestTask = message; agent.fresh = false;
 				agent.reporterTaskIds ??= [];
@@ -214,9 +211,9 @@ export class ManagedAgentService {
 		});
 	}
 
-	async list(): Promise<AgentSummary[]> {
+	async list(): Promise<Array<AgentSummary>> {
 		const state = await this.#state();
-		const summaries: AgentSummary[] = [];
+		const summaries: Array<AgentSummary> = [];
 		for (const [name, agent] of Object.entries(state.agents)) {
 			const live = await this.harness.snapshot(LiveDoc, agent.conversationId, BACKGROUND_CONTEXT);
 			const usage = await this.harness.snapshot(UsageDoc, agent.conversationId, BACKGROUND_CONTEXT);
@@ -229,11 +226,11 @@ export class ManagedAgentService {
 	async status(name: string): Promise<AgentSummary> {
 		const agentName = validateAgentName(name);
 		const found = (await this.list()).find((agent) => agent.name === agentName);
-		if (found === undefined) throw new Error(`No managed agent named "${agentName}".`);
+		if (found === undefined) {throw new Error(`No managed agent named "${agentName}".`);}
 		return found;
 	}
 
-	async footerSummaries(includeIdle = false): Promise<AgentFooterSummary[]> {
+	async footerSummaries(includeIdle = false): Promise<Array<AgentFooterSummary>> {
 		const state = await this.#state();
 		const records = (await Promise.all(Object.entries(state.agents).map(async ([name, record]) => {
 			const active = (await this.harness.snapshot(LiveDoc, record.conversationId, BACKGROUND_CONTEXT))?.run !== undefined;
@@ -245,7 +242,7 @@ export class ManagedAgentService {
 				this.harness.snapshot(UsageDoc, record.conversationId, BACKGROUND_CONTEXT),
 				this.harness.conversation(record.conversationId, BACKGROUND_CONTEXT),
 			]);
-			if (conversation === undefined) return undefined;
+			if (conversation === undefined) {return undefined;}
 			const [agent, history] = await Promise.all([conversation.agent(BACKGROUND_CONTEXT), this.#historyCounts(conversation, record.conversationId)]);
 			const model = agent.model === undefined ? undefined : this.#catalog().getModel(agent.model.provider, agent.model.modelId);
 			return {
@@ -262,14 +259,14 @@ export class ManagedAgentService {
 
 	#catalog(): Models {
 		const models = this.#models;
-		if (models === undefined) throw new Error("The runtime was opened without a model catalog.");
+		if (models === undefined) {throw new Error("The runtime was opened without a model catalog.");}
 		return typeof models === "function" ? models() : models;
 	}
 
 	async #hasPendingReporter(record: ManagedAgentRecord): Promise<boolean> {
 		for (const taskId of record.reporterTaskIds ?? []) {
 			const task = await this.harness.getTask(taskId, BACKGROUND_CONTEXT);
-			if (task !== undefined && task.state.status !== "terminal") return true;
+			if (task !== undefined && task.state.status !== "terminal") {return true;}
 		}
 		return false;
 	}
@@ -282,15 +279,15 @@ export class ManagedAgentService {
 		do {
 			const page = await conversation.entries(query, HISTORY_PAGE_SIZE, cursor, BACKGROUND_CONTEXT);
 			for (const entry of page.items) {
-				if (firstPage && entry.id === lastEntryId) continue;
+				if (firstPage && entry.id === lastEntryId) {continue;}
 				if (AssistantEntry.is(entry)) {
 					counts.turns++;
 					const message = entry.model?.[0];
-					if (isAssistantMessage(message)) counts.contextTokens = message.usage.input + message.usage.cacheRead + message.usage.cacheWrite;
+					if (isAssistantMessage(message)) {counts.contextTokens = message.usage.input + message.usage.cacheRead + message.usage.cacheWrite;}
 				} else if (ToolResultEntry.is(entry)) {
 					const message = entry.model?.[0];
 					const didNotExecute = entry.data.diagnostics.some((diagnostic) => diagnostic.code !== undefined && NON_EXECUTED_TOOL_DIAGNOSTICS.has(diagnostic.code));
-					if (message?.role === "toolResult" && !didNotExecute) counts.toolUses += 1 + (message.nestedCalls?.calls.length ?? 0);
+					if (message?.role === "toolResult" && !didNotExecute) {counts.toolUses += 1 + (message.nestedCalls?.calls.length ?? 0);}
 				}
 				counts.lastEntryId = entry.id;
 			}
@@ -300,10 +297,10 @@ export class ManagedAgentService {
 	}
 
 	/** Generic activity state, independent of any integration observer. */
-	async activityAgents(): Promise<ManagedAgentActivitySummary[]> {
+	async activityAgents(): Promise<Array<ManagedAgentActivitySummary>> {
 		return this.root.commit(async (tx) => {
 			const state = ensureStateShape(await tx.doc(ManagedAgentsDoc, this.root.id));
-			const summaries: ManagedAgentActivitySummary[] = [];
+			const summaries: Array<ManagedAgentActivitySummary> = [];
 			for (const [name, agent] of Object.entries(state.agents)) {
 				const active = await refreshWork(tx, agent);
 				summaries.push({ name, conversationId: agent.conversationId, active,
@@ -319,16 +316,16 @@ export class ManagedAgentService {
 	async stop(name: string): Promise<void> {
 		const agentName = validateAgentName(name); const state = await this.#state();
 		const agent = Object.hasOwn(state.agents, agentName) ? state.agents[agentName] : undefined;
-		if (agent === undefined) throw new Error(`No managed agent named "${agentName}".`);
+		if (agent === undefined) {throw new Error(`No managed agent named "${agentName}".`);}
 		for (const taskId of agent.reporterTaskIds ?? []) {
 			const task = await this.harness.getTask(taskId, BACKGROUND_CONTEXT);
-			if (task !== undefined && task.state.status !== "terminal") await this.harness.abortTask(taskId, BACKGROUND_CONTEXT);
+			if (task !== undefined && task.state.status !== "terminal") {await this.harness.abortTask(taskId, BACKGROUND_CONTEXT);}
 		}
 		const child = await this.harness.conversation(agent.conversationId, BACKGROUND_CONTEXT); await child?.abort(BACKGROUND_CONTEXT);
 	}
 
-	async stopAll(): Promise<string[]> {
-		const state = await this.#state(); const active: string[] = [];
+	async stopAll(): Promise<Array<string>> {
+		const state = await this.#state(); const active: Array<string> = [];
 		for (const [name, agent] of Object.entries(state.agents)) {
 			const live = await this.harness.snapshot(LiveDoc, agent.conversationId, BACKGROUND_CONTEXT);
 			let hasPendingRequest = false;
@@ -336,9 +333,9 @@ export class ManagedAgentService {
 				const task = await this.harness.getTask(taskId, BACKGROUND_CONTEXT);
 				if (task !== undefined && task.state.status !== "terminal") { hasPendingRequest = true; break; }
 			}
-			if (live?.run !== undefined || hasPendingRequest) active.push(name);
+			if (live?.run !== undefined || hasPendingRequest) {active.push(name);}
 		}
-		for (const name of active) await this.stop(name);
+		for (const name of active) {await this.stop(name);}
 		return active;
 	}
 
@@ -346,18 +343,18 @@ export class ManagedAgentService {
 		await this.root.commit(async (tx) => {
 			const state = ensureStateShape(await tx.doc(ManagedAgentsDoc, this.root.id));
 			const report = Object.hasOwn(state.reports, reportId) ? state.reports[reportId] : undefined;
-			if (report === undefined || report.delivered === true) return;
+			if (report === undefined || report.delivered === true) {return;}
 			report.delivered = true;
 			const agent = Object.hasOwn(state.agents, report.agentName) ? state.agents[report.agentName] : undefined;
-			if (agent !== undefined) agent.outgoingCount = (agent.outgoingCount ?? 0) + 1;
+			if (agent !== undefined) {agent.outgoingCount = (agent.outgoingCount ?? 0) + 1;}
 		}, BACKGROUND_CONTEXT);
 	}
 
-	async pendingReports(): Promise<ManagedReportRecord[]> {
+	async pendingReports(): Promise<Array<ManagedReportRecord>> {
 		const state = await this.#state(); return Object.values(state.reports).filter((report) => report.delivered !== true);
 	}
 
-	async stats(): Promise<{ total: UsageTotals; rows: StatsRow[] }> {
+	async stats(): Promise<{ total: UsageTotals; rows: Array<StatsRow> }> {
 		const agents = await this.list(); const rows = orderStatsRows(agents.map(({ name, usage }) => ({ name, usage })));
 		const total = emptyUsage();
 		for (const row of rows) {

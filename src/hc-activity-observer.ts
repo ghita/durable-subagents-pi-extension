@@ -6,7 +6,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { ActivityEventState, type ActivityEvent, type AgentActivity, type ManagedAgentActivityFeed } from "./activity-feed.ts";
+import { ActivityEventState } from './activity-feed.ts';
+import type { ActivityEvent, AgentActivity, ManagedAgentActivityFeed } from './activity-feed.ts';
 
 const execFileAsync = promisify(execFile);
 const rendererPath = fileURLToPath(new URL("./herdr-pane-renderer.cjs", import.meta.url));
@@ -14,7 +15,7 @@ const OWNER_LABEL = "durable-subagents-observer";
 const AGENT_LABEL = "durable-subagents-agent";
 const IDLE_SINCE_LABEL = "durable-subagents-idle-since";
 const IDLE_RETENTION_LIMIT = 3;
-const HEALTH_INTERVAL_MS = 1_000;
+const HEALTH_INTERVAL_MS = 1000;
 const HEALTH_FAILURE_LIMIT = 2;
 type Terminal = { name?: string; id?: string; address?: string; terminal_id?: string; labels?: Record<string, string> };
 type Renderer = { name: string; path: string; conversationId: ConversationId; agent: AgentActivity; idleSince?: number; failedPings: number };
@@ -29,7 +30,7 @@ function socketPath(parent: string, agent: string): string {
 }
 /** HC names are capped at 32 characters and permit only lowercase letters, digits, hyphens, and underscores. */
 function terminalName(parent: string, agent: string): string {
-	const slug = agent.normalize("NFKD").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|[-_]+$/g, "") || "agent";
+	const slug = agent.normalize("NFKD").toLowerCase().replaceAll(/[^a-z0-9_-]+/g, "-").replaceAll(/^[-_]+|[-_]+$/g, "") || "agent";
 	const suffix = hash(`${parent}\0${agent}`).slice(0, 10);
 	return `dsa-${slug.slice(0, 17)}-${suffix}`;
 }
@@ -37,18 +38,18 @@ function terminalName(parent: string, agent: string): string {
 function legacyTerminalName(parent: string, agent: string): string { return `dsa-${hash(`${parent}\0${agent}`)}`; }
 
 /** Run one HC command with bounded time/output; callers isolate optional-display failures. */
-async function hc(args: string[]): Promise<string> {
-	const { stdout } = await execFileAsync("hc", args, { encoding: "utf8", timeout: 5_000, maxBuffer: 1024 * 1024, windowsHide: true });
+async function hc(args: Array<string>): Promise<string> {
+	const { stdout } = await execFileAsync("hc", args, { encoding: "utf8", timeout: 5000, maxBuffer: 1024 * 1024, windowsHide: true });
 	return stdout;
 }
 /** Normalize the JSON shapes returned by HC terminal inventory commands. */
-function parseTerminals(output: string): Terminal[] {
+function parseTerminals(output: string): Array<Terminal> {
 	const parsed = JSON.parse(output) as unknown;
-	if (Array.isArray(parsed)) return parsed as Terminal[];
+	if (Array.isArray(parsed)) {return parsed as Array<Terminal>;}
 	if (parsed && typeof parsed === "object") {
 		const object = parsed as { terminals?: unknown; result?: unknown };
-		if (Array.isArray(object.terminals)) return object.terminals as Terminal[];
-		if (object.result && typeof object.result === "object" && Array.isArray((object.result as { terminals?: unknown }).terminals)) return (object.result as { terminals: Terminal[] }).terminals;
+		if (Array.isArray(object.terminals)) {return object.terminals as Array<Terminal>;}
+		if (object.result && typeof object.result === "object" && Array.isArray((object.result as { terminals?: unknown }).terminals)) {return (object.result as { terminals: Array<Terminal> }).terminals;}
 	}
 	return [];
 }
@@ -59,23 +60,23 @@ function request(path: string, type: "ping" | "reset" | "append", text?: string)
 		const socket = connect(path);
 		let settled = false;
 		let response = "";
-		const timer = setTimeout(() => finish(new Error("Renderer IPC timeout")), 2_000);
+		const timer = setTimeout(() => finish(new Error("Renderer IPC timeout")), 2000);
 		const finish = (error?: Error) => {
-			if (settled) return;
+			if (settled) {return;}
 			settled = true;
 			clearTimeout(timer);
 			socket.destroy();
-			if (error) reject(error); else resolve();
+			if (error) {reject(error);} else {resolve();}
 		};
 		socket.setEncoding("utf8");
 		socket.once("connect", () => socket.write(`${JSON.stringify({ id: randomUUID(), type, ...(text === undefined ? {} : { text }) })}\n`));
 		socket.on("data", (chunk: string) => {
 			response += chunk;
 			const newline = response.indexOf("\n");
-			if (newline < 0) return;
+			if (newline < 0) {return;}
 			try {
 				const value = JSON.parse(response.slice(0, newline)) as { ok?: unknown; error?: unknown };
-				if (value.ok !== true) throw new Error(typeof value.error === "string" ? value.error : "Renderer rejected update");
+				if (value.ok !== true) {throw new Error(typeof value.error === "string" ? value.error : "Renderer rejected update");}
 				finish();
 			} catch (error) { finish(error instanceof Error ? error : new Error("Invalid renderer response")); }
 		});
@@ -86,7 +87,7 @@ function request(path: string, type: "ping" | "reset" | "append", text?: string)
 function terminalAddress(terminal: Terminal): string | undefined { return terminal.id ?? terminal.address ?? terminal.terminal_id ?? terminal.name; }
 function readIdleSince(terminal: Terminal): number | undefined {
 	const value = terminal.labels?.[IDLE_SINCE_LABEL];
-	if (value === undefined || !/^\d+$/.test(value)) return undefined;
+	if (value === undefined || !/^\d+$/.test(value)) {return undefined;}
 	const parsed = Number(value);
 	return Number.isSafeInteger(parsed) ? parsed : undefined;
 }
@@ -114,7 +115,7 @@ export class HcActivityObserver {
 	/** Attach only in an HC parent terminal, then replay the feed snapshot. */
 	static async attach(feed: ManagedAgentActivityFeed, environment: NodeJS.ProcessEnv = process.env): Promise<HcActivityObserver | undefined> {
 		const parent = environment.HC_TERMINAL_ID;
-		if (!parent) return undefined;
+		if (!parent) {return undefined;}
 		const observer = new HcActivityObserver(feed, parent);
 		try {
 			await observer.#listOwned();
@@ -131,19 +132,19 @@ export class HcActivityObserver {
 	}
 
 	/** Enrich compact HC `ls` rows with full terminal names and labels. */
-	async #listTerminals(args: string[], requireEnrichment = false): Promise<Terminal[]> {
+	async #listTerminals(args: Array<string>, requireEnrichment = false): Promise<Array<Terminal>> {
 		const listed = parseTerminals(await hc(args));
 		return Promise.all(listed.map(async (terminal) => {
 			const address = terminal.address ?? terminal.id ?? terminal.terminal_id;
-			if (address === undefined) return terminal;
+			if (address === undefined) {return terminal;}
 			try { return JSON.parse(await hc(["get", address, "--json"])) as Terminal; }
 			catch (error) {
-				if (requireEnrichment) throw error;
+				if (requireEnrichment) {throw error;}
 				return terminal;
 			}
 		}));
 	}
-	async #listOwned(): Promise<Terminal[]> {
+	async #listOwned(): Promise<Array<Terminal>> {
 		return this.#listTerminals(["ls", "--json", "--label", `${OWNER_LABEL}=${this.#owner}`]);
 	}
 
@@ -160,14 +161,14 @@ export class HcActivityObserver {
 
 	/** Apply ordered feed changes; idle renderers are retained but are not display-eligible. */
 	async #handle(event: ActivityEvent): Promise<void> {
-		if (this.#closed || !this.#activityState.apply(event)) return;
+		if (this.#closed || !this.#activityState.apply(event)) {return;}
 		if (event.type === "snapshot") {
 			const snapshotAt = Date.now();
 			const current = new Map(event.agents.map((agent) => [agent.name, agent]));
 			this.#activeAgents.clear();
-			for (const agent of event.agents) if (agent.active) this.#activeAgents.set(agent.name, structuredClone(agent));
-			for (const name of [...this.#renderers.keys()]) if (!current.has(name)) await this.#closeRenderer(name);
-			for (const agent of event.agents) if (agent.active) await this.#show(agent);
+			for (const agent of event.agents) {if (agent.active) {this.#activeAgents.set(agent.name, structuredClone(agent));}}
+			for (const name of [...this.#renderers.keys()]) {if (!current.has(name)) {await this.#closeRenderer(name);}}
+			for (const agent of event.agents) {if (agent.active) {await this.#show(agent);}}
 			await this.#reconcileIdle(event.agents, snapshotAt);
 			return;
 		}
@@ -197,10 +198,10 @@ export class HcActivityObserver {
 		if (event.type === "activity") {
 			const renderer = this.#renderers.get(event.name);
 			const activeAgent = this.#activeAgents.get(event.name);
-			if (activeAgent !== undefined && activeAgent.conversationId === event.conversationId && (renderer === undefined || renderer.conversationId !== event.conversationId || activeAgent !== renderer.agent)) activeAgent.lines.push(event.line);
+			if (activeAgent !== undefined && activeAgent.conversationId === event.conversationId && (renderer === undefined || renderer.conversationId !== event.conversationId || activeAgent !== renderer.agent)) {activeAgent.lines.push(event.line);}
 			if (renderer !== undefined && renderer.conversationId === event.conversationId) {
 				renderer.agent.lines.push(event.line);
-				if (renderer.agent.active) await request(renderer.path, "append", `\n\n${event.line}`);
+				if (renderer.agent.active) {await request(renderer.path, "append", `\n\n${event.line}`);}
 			}
 		}
 	}
@@ -211,7 +212,7 @@ export class HcActivityObserver {
 		const name = terminalName(this.#parent, agent.name);
 		const path = socketPath(this.#parent, agent.name);
 		if (renderer === undefined || renderer.conversationId !== agent.conversationId) {
-			if (renderer !== undefined) await this.#closeRenderer(agent.name);
+			if (renderer !== undefined) {await this.#closeRenderer(agent.name);}
 			const owned = await this.#listOwned();
 			const ownedForAgent = (terminal: Terminal) => terminal.labels?.[OWNER_LABEL] === this.#owner && terminal.labels?.[AGENT_LABEL] === agentHash(agent.name);
 			const existing = owned.find((terminal) => terminal.name === name && ownedForAgent(terminal));
@@ -236,53 +237,53 @@ export class HcActivityObserver {
 					return this.#show(agent);
 				}
 				retainedRenderer.idleSince = undefined;
-				if (existing.labels?.[IDLE_SINCE_LABEL] !== undefined) await this.#setTerminalLabel(existing, `${IDLE_SINCE_LABEL}=`);
+				if (existing.labels?.[IDLE_SINCE_LABEL] !== undefined) {await this.#setTerminalLabel(existing, `${IDLE_SINCE_LABEL}=`);}
 			}
 		}
 		const activeRenderer = renderer;
 		try {
 			await request(activeRenderer.path, "ping");
 		} catch {
-			const until = Date.now() + 5_000;
+			const until = Date.now() + 5000;
 			let ready = false;
 			while (Date.now() < until) {
 				try { await request(activeRenderer.path, "ping"); ready = true; break; }
 				catch { await new Promise((resolve) => setTimeout(resolve, 50)); }
 			}
-			if (!ready) throw new Error(`HC renderer ${name} did not become ready.`);
+			if (!ready) {throw new Error(`HC renderer ${name} did not become ready.`);}
 		}
 		activeRenderer.agent = agent;
 		activeRenderer.agent.active = true;
 		activeRenderer.failedPings = 0;
 		await request(activeRenderer.path, "reset");
-		if (agent.lines.length) await request(activeRenderer.path, "append", agent.lines.join("\n\n"));
+		if (agent.lines.length) {await request(activeRenderer.path, "append", agent.lines.join("\n\n"));}
 	}
 
 	/** Restore only existing renderers for feed members; missing idle renderers are never created. */
-	async #reconcileIdle(agents: AgentActivity[], snapshotAt: number): Promise<void> {
+	async #reconcileIdle(agents: Array<AgentActivity>, snapshotAt: number): Promise<void> {
 		const byHash = new Map(agents.map((agent) => [agentHash(agent.name), agent]));
 		const owned = await this.#listOwned();
 		const candidates: Array<{ agent: AgentActivity; terminal: Terminal; since: number }> = [];
 		for (const terminal of owned) {
-			if (terminal.labels?.[OWNER_LABEL] !== this.#owner) continue;
+			if (terminal.labels?.[OWNER_LABEL] !== this.#owner) {continue;}
 			const agent = byHash.get(terminal.labels[AGENT_LABEL] ?? "");
 			if (agent === undefined) {
-				if (terminal.name !== undefined) await this.#killOwned(terminal);
+				if (terminal.name !== undefined) {await this.#killOwned(terminal);}
 				continue;
 			}
-			if (agent.active || (terminal.name !== terminalName(this.#parent, agent.name) && terminal.name !== legacyTerminalName(this.#parent, agent.name))) continue;
+			if (agent.active || (terminal.name !== terminalName(this.#parent, agent.name) && terminal.name !== legacyTerminalName(this.#parent, agent.name))) {continue;}
 			let since = readIdleSince(terminal);
 			if (since === undefined) {
 				since = snapshotAt;
 				try { await this.#setTerminalLabel(terminal, `${IDLE_SINCE_LABEL}=${since}`); } catch { /* Startup time remains a safe in-memory fallback. */ }
 			}
-			const renderer: Renderer = { name: terminal.name!, path: socketPath(this.#parent, agent.name), conversationId: agent.conversationId, agent, idleSince: since, failedPings: 0 };
+			const renderer: Renderer = { name: terminal.name, path: socketPath(this.#parent, agent.name), conversationId: agent.conversationId, agent, idleSince: since, failedPings: 0 };
 			this.#renderers.set(agent.name, renderer);
 			candidates.push({ agent, terminal, since });
 		}
 		for (const name of [...this.#renderers.keys()]) {
 			const renderer = this.#renderers.get(name)!;
-			if (!renderer.agent.active && !candidates.some((candidate) => candidate.agent.name === name)) this.#renderers.delete(name);
+			if (!renderer.agent.active && !candidates.some((candidate) => candidate.agent.name === name)) {this.#renderers.delete(name);}
 		}
 		candidates.sort((left, right) => left.since - right.since || left.agent.name.localeCompare(right.agent.name));
 		while (candidates.length > IDLE_RETENTION_LIMIT) {
@@ -304,27 +305,27 @@ export class HcActivityObserver {
 	async #persistIdleSince(renderer: Renderer, since: number): Promise<void> {
 		const terminal = (await this.#listOwned()).find((item) => item.name === renderer.name && item.labels?.[OWNER_LABEL] === this.#owner);
 		if (terminal === undefined) {
-			if (this.#renderers.get(renderer.agent.name) === renderer) this.#renderers.delete(renderer.agent.name);
+			if (this.#renderers.get(renderer.agent.name) === renderer) {this.#renderers.delete(renderer.agent.name);}
 			return;
 		}
 		await this.#setTerminalLabel(terminal, `${IDLE_SINCE_LABEL}=${since}`);
 	}
 	async #setTerminalLabel(terminal: Terminal, label: string): Promise<void> {
 		const address = terminalAddress(terminal);
-		if (address === undefined || terminal.labels?.[OWNER_LABEL] !== this.#owner) return;
+		if (address === undefined || terminal.labels?.[OWNER_LABEL] !== this.#owner) {return;}
 		await hc(["label", address, label]);
 	}
 
 	/** Ping active renderers each second; idle failures only discard cache, never restart an idle display. */
 	async #checkHealth(): Promise<void> {
-		if (this.#closed || this.#healthInFlight) return;
+		if (this.#closed || this.#healthInFlight) {return;}
 		this.#healthInFlight = true;
 		try { await this.#enqueueHealth(); }
 		finally { this.#healthInFlight = false; }
 	}
 	async #healthCheck(): Promise<void> {
 		for (const [agentName, agent] of this.#activeAgents) {
-			if (this.#closed) return;
+			if (this.#closed) {return;}
 			const renderer = this.#renderers.get(agentName);
 			if (renderer === undefined) {
 				try { await this.#show(agent); } catch { /* Retry on the next health tick; agent work is independent. */ }
@@ -341,9 +342,9 @@ export class HcActivityObserver {
 			}
 		}
 		for (const [agentName, renderer] of [...this.#renderers]) {
-			if (this.#closed || renderer.agent.active || this.#renderers.get(agentName) !== renderer) continue;
+			if (this.#closed || renderer.agent.active || this.#renderers.get(agentName) !== renderer) {continue;}
 			try { await request(renderer.path, "ping"); }
-			catch { if (this.#renderers.get(agentName) === renderer) this.#renderers.delete(agentName); }
+			catch { if (this.#renderers.get(agentName) === renderer) {this.#renderers.delete(agentName);} }
 		}
 	}
 
@@ -351,9 +352,9 @@ export class HcActivityObserver {
 	async #recoverActive(agentName: string, renderer: Renderer): Promise<void> {
 		const inventory = await this.#listTerminals(["ls", "--json"], true);
 		const sameName = inventory.find((terminal) => terminal.name === renderer.name);
-		if (sameName !== undefined && (sameName.labels?.[OWNER_LABEL] !== this.#owner || sameName.labels?.[AGENT_LABEL] !== agentHash(agentName))) return;
-		if (sameName !== undefined) await this.#killOwned(sameName);
-		if (this.#renderers.get(agentName) !== renderer) return;
+		if (sameName !== undefined && (sameName.labels?.[OWNER_LABEL] !== this.#owner || sameName.labels?.[AGENT_LABEL] !== agentHash(agentName))) {return;}
+		if (sameName !== undefined) {await this.#killOwned(sameName);}
+		if (this.#renderers.get(agentName) !== renderer) {return;}
 		this.#renderers.delete(agentName);
 		await this.#show(renderer.agent);
 	}
@@ -361,31 +362,31 @@ export class HcActivityObserver {
 	/** Close only an exact owned renderer; retain cache if HC cannot confirm cleanup. */
 	async #closeRenderer(agentName: string): Promise<void> {
 		const renderer = this.#renderers.get(agentName);
-		if (renderer === undefined) return;
+		if (renderer === undefined) {return;}
 		for (let attempt = 0; attempt < 3; attempt++) {
 			try {
 				const terminal = (await this.#listOwned()).find((item) => item.name === renderer.name && item.labels?.[OWNER_LABEL] === this.#owner);
-				if (terminal !== undefined) await this.#killOwned(terminal);
-				if (this.#renderers.get(agentName) === renderer) this.#renderers.delete(agentName);
+				if (terminal !== undefined) {await this.#killOwned(terminal);}
+				if (this.#renderers.get(agentName) === renderer) {this.#renderers.delete(agentName);}
 				return;
 			} catch {
-				if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));
+				if (attempt < 2) {await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));}
 			}
 		}
 	}
 	async #killOwned(terminal: Terminal): Promise<void> {
-		if (terminal.labels?.[OWNER_LABEL] !== this.#owner) return;
+		if (terminal.labels?.[OWNER_LABEL] !== this.#owner) {return;}
 		const id = terminalAddress(terminal);
-		if (id === undefined) return;
+		if (id === undefined) {return;}
 		await hc(["kill", id]);
 		try { await hc(["rm", id]); } catch { /* Finished terminals may already be removed. */ }
 	}
 
 	/** Detach and drain; active child terminals intentionally remain children of the HC parent. */
 	async close(): Promise<void> {
-		if (this.#closed) return;
+		if (this.#closed) {return;}
 		this.#closed = true;
-		if (this.#healthTimer !== undefined) clearInterval(this.#healthTimer);
+		if (this.#healthTimer !== undefined) {clearInterval(this.#healthTimer);}
 		this.#unsubscribe?.();
 		await this.#tail;
 	}

@@ -1,15 +1,5 @@
-import {
-	AssistantEntry,
-	ToolResultEntry,
-	UserEntry,
-	defineExtension,
-	defineTask,
-	type ConversationId,
-	type ContextView,
-	type EntryId,
-	type SettledSubmissionRecord,
-	type TaskId,
-} from "@earendil-works/pi-durable";
+import { AssistantEntry, ToolResultEntry, UserEntry, defineExtension, defineTask } from '@earendil-works/pi-durable';
+import type { ConversationId, ContextView, EntryId, SettledSubmissionRecord, TaskId } from '@earendil-works/pi-durable';
 import { ManagedAgentsDoc } from "./state.ts";
 import { withTelemetry } from "@earendil-works/chord/context";
 import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
@@ -34,7 +24,7 @@ function assistantText(message: AssistantMessage | undefined): string {
 const PRIVATE_ARGUMENT_KEY = /authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|credential|headers?/i;
 
 function redactArguments(value: unknown): unknown {
-	if (Array.isArray(value)) return value.map(redactArguments);
+	if (Array.isArray(value)) {return value.map(redactArguments);}
 	if (value !== null && typeof value === "object") {
 		return Object.fromEntries(Object.entries(value).map(([key, item]) => [
 			key,
@@ -45,8 +35,8 @@ function redactArguments(value: unknown): unknown {
 }
 
 function textContent(value: { content?: unknown } | undefined): string {
-	if (typeof value?.content === "string") return value.content;
-	if (!Array.isArray(value?.content)) return "";
+	if (typeof value?.content === "string") {return value.content;}
+	if (!Array.isArray(value?.content)) {return "";}
 	return value.content.flatMap((part) =>
 		part !== null && typeof part === "object" && (part as { type?: unknown }).type === "text"
 			&& typeof (part as { text?: unknown }).text === "string"
@@ -61,7 +51,7 @@ function entriesForSubmission(view: ContextView, inputEntryId: EntryId, answerEn
 	const answer = answerEntryId === undefined
 		? entries.length - 1
 		: entries.findIndex((entry) => entry.id === answerEntryId);
-	if (start < 0 || answer < start) return [];
+	if (start < 0 || answer < start) {return [];}
 
 	// A run may answer several steered submissions together. Assign each transcript segment to the
 	// input that starts it: a later user entry closes this segment, and the final answer belongs to
@@ -77,16 +67,16 @@ function captureConversationContent(
 	inputEntryId: EntryId,
 	answerEntryId?: EntryId,
 ): void {
-	if (span === undefined) return;
+	if (span === undefined) {return;}
 	const calls = new Map<string, ToolCall>();
 	for (const entry of entriesForSubmission(view, inputEntryId, answerEntryId)) {
 		if (AssistantEntry.is(entry)) {
 			const message = entry.model?.[0] as AssistantMessage | undefined;
-			if (message?.role !== "assistant") continue;
+			if (message?.role !== "assistant") {continue;}
 			const response = message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
-			if (response.trim() !== "") safeAddEvent(span, "managed_agent.assistant_response", cappedContentAttributes("content", response));
+			if (response.trim() !== "") {safeAddEvent(span, "managed_agent.assistant_response", cappedContentAttributes("content", response));}
 			for (const part of message.content) {
-				if (part.type !== "toolCall") continue;
+				if (part.type !== "toolCall") {continue;}
 				calls.set(part.id, part);
 				const argumentsText = JSON.stringify(redactArguments(part.arguments));
 				safeAddEvent(span, "managed_agent.tool_call", {
@@ -100,12 +90,12 @@ function captureConversationContent(
 		if (UserEntry.is(entry)) {
 			const message = entry.model?.[0] as UserMessage | undefined;
 			const text = textContent(message);
-			if (text.trim() !== "") safeAddEvent(span, "managed_agent.user_message", cappedContentAttributes("content", text));
+			if (text.trim() !== "") {safeAddEvent(span, "managed_agent.user_message", cappedContentAttributes("content", text));}
 			continue;
 		}
 		if (ToolResultEntry.is(entry)) {
 			const result = entry.model?.[0] as ToolResultMessage | undefined;
-			if (result?.role !== "toolResult") continue;
+			if (result?.role !== "toolResult") {continue;}
 			const call = calls.get(result.toolCallId);
 			const output = textContent(result);
 			safeAddEvent(span, "managed_agent.tool_result", {
@@ -133,7 +123,7 @@ async function captureSubmissionContentBestEffort(
 	answerEntryId: EntryId | undefined,
 	readView: () => Promise<ContextView>,
 ): Promise<void> {
-	if (span === undefined || inputEntryId === undefined) return;
+	if (span === undefined || inputEntryId === undefined) {return;}
 	try {
 		captureConversationContent(span, await readView(), inputEntryId, answerEntryId);
 	} catch {
@@ -179,7 +169,7 @@ export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 				async (span) => {
 					const executionContext = span === undefined ? context : withTelemetry(span, context);
 					const child = await runtime.conversation(conversationId, executionContext);
-					if (child === undefined) throw new Error(`Managed agent "${agentName}" has no durable conversation.`);
+					if (child === undefined) {throw new Error(`Managed agent "${agentName}" has no durable conversation.`);}
 
 					const submission = await child.submit(
 						{ type: "input", content: message, whenBusy: "steer", requestId },
@@ -229,7 +219,7 @@ export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 							"managed_agent.execution.reason": settled.reason,
 						});
 						// Stop removes the current request without creating an outgoing report.
-						if (settled.reason !== "aborted") reportText = `The request ended without an answer (${settled.reason}).`;
+						if (settled.reason !== "aborted") {reportText = `The request ended without an answer (${settled.reason}).`;}
 					} else if (settled.type === "input") {
 						// Read the child's context at the settled answer so later turns or compaction cannot change the lookup.
 						const answerContext = await runtime.context(conversationId, executionContext, { at: settled.answer });

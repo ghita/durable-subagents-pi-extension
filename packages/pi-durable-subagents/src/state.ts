@@ -1,4 +1,5 @@
-import { defineDoc, type ConversationId, type EntryId, type JsonObject, type TaskId } from "@earendil-works/pi-durable";
+import { defineDoc } from '@earendil-works/pi-durable';
+import type { ConversationId, EntryId, JsonObject, TaskId } from '@earendil-works/pi-durable';
 
 /** Persisted state owned exclusively by the managed-agent runtime. */
 export interface ManagedAgentRecord extends JsonObject {
@@ -7,12 +8,12 @@ export interface ManagedAgentRecord extends JsonObject {
 	outgoingCount: number;
 	latestTask: string;
 	fresh: boolean;
-	reporterTaskIds: TaskId[];
+	reporterTaskIds: Array<TaskId>;
 	/** Stable identity and inclusive replay boundary for the current work period. */
 	workKey: string | null;
 	workStart: EntryId | null;
 	/** All submissions in this period, including settled steers; absent on legacy records. */
-	workReporterTaskIds: TaskId[] | null;
+	workReporterTaskIds: Array<TaskId> | null;
 }
 
 export interface ManagedReportRecord extends JsonObject {

@@ -20,7 +20,7 @@ if (process.platform !== "win32") {
 	try {
 		fs.unlinkSync(socketPath);
 	} catch (error) {
-		if (error.code !== "ENOENT") throw error;
+		if (error.code !== "ENOENT") {throw error;}
 	}
 }
 
@@ -54,7 +54,7 @@ function handleMessage(socket, line) {
 	if (message.type !== "reset" && (message.type !== "append" || typeof message.text !== "string")) {
 		return socket.end(JSON.stringify({ id: message.id, ok: false, error: "invalid output message" }) + "\n");
 	}
-	const text = message.type === "reset" ? "\x1b[3J\x1b[2J\x1b[H" : message.text;
+	const text = message.type === "reset" ? "\u001b[3J\u001b[2J\u001b[H" : message.text;
 	process.stdout.write(text, (error) => {
 		socket.end(JSON.stringify({ id: message.id, ok: error === null || error === undefined, ...(error ? { error: error.message } : {}) }) + "\n");
 	});
@@ -76,7 +76,7 @@ server.listen(socketPath, () => {
 });
 
 function cleanup() {
-	if (server.listening) server.close();
+	if (server.listening) {server.close();}
 	if (process.platform !== "win32") {
 		try {
 			fs.unlinkSync(socketPath);

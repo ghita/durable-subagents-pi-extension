@@ -1,20 +1,15 @@
 import { Type } from "typebox";
-import {
-	getAgentDir,
-	type ExtensionAPI,
-	type ExtensionContext,
-	type ExtensionToolContext,
-} from "@earendil-works/pi-coding-agent";
-import type { Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { getAgentDir } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from '@earendil-works/pi-coding-agent';
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { AgentService } from "./agent-service.ts";
 import { AgentFooterController } from "./footer.ts";
 import { getAgentCompletions } from "./autocomplete.ts";
 import { parseAgentsCommand } from "./command-parser.ts";
 import { describePresetsForAgent, formatAgentList, formatAgentSummary, formatHelp, formatPresets, formatStats } from "./format.ts";
 import { modelReference } from "./model-bridge.ts";
 import { installPackagedPresets, loadPackagedPresets, loadPresetCatalog } from "./presets.ts";
-import { openManagedSessionRuntime, type ManagedSessionRuntime, requireSessionFile } from "./runtime.ts";
+import { openManagedSessionRuntime, requireSessionFile } from './runtime.ts';
+import type { ManagedSessionRuntime } from './runtime.ts';
 import { durableDatabaseExists } from "./storage-path.ts";
 const SubagentParameters = Type.Object({
 	action: Type.Union([
@@ -47,7 +42,7 @@ function stopFooter(): void {
 
 function ensureFooter(context: ExtensionContext, runtime: ManagedSessionRuntime): void {
 	if (context.mode !== "tui") {
-		if (activeFooter?.runtime === runtime) stopFooter();
+		if (activeFooter?.runtime === runtime) {stopFooter();}
 		return;
 	}
 	if (activeFooter?.runtime === runtime) {
@@ -70,13 +65,13 @@ async function getRuntime(pi: ExtensionAPI, context: ExtensionContext): Promise<
 	const sessionFile = requireSessionFile(context.sessionManager.getSessionFile());
 	const epoch = runtimeEpoch;
 	return serializeRuntime(async () => {
-		if (epoch !== runtimeEpoch) throw new Error("Managed-agent session changed while opening its runtime.");
+		if (epoch !== runtimeEpoch) {throw new Error("Managed-agent session changed while opening its runtime.");}
 		if (activeRuntime?.sessionFile !== sessionFile) {
 			const previous = activeRuntime;
 			activeRuntime = undefined;
 			stopFooter();
 			await previous?.close();
-			if (epoch !== runtimeEpoch) throw new Error("Managed-agent session changed while opening its runtime.");
+			if (epoch !== runtimeEpoch) {throw new Error("Managed-agent session changed while opening its runtime.");}
 			const runtime = await openManagedSessionRuntime(pi, context, paneLimit);
 			if (epoch !== runtimeEpoch) {
 				await runtime.close();
@@ -91,7 +86,7 @@ async function getRuntime(pi: ExtensionAPI, context: ExtensionContext): Promise<
 			try { await runtime.herdrMonitor.setPaneLimit(paneLimit); }
 			catch (error) { runtime.reportDisplayError(error); }
 		}
-		if (epoch !== runtimeEpoch) throw new Error("Managed-agent session changed while opening its runtime.");
+		if (epoch !== runtimeEpoch) {throw new Error("Managed-agent session changed while opening its runtime.");}
 		ensureFooter(context, runtime);
 		return runtime;
 	});
@@ -123,7 +118,7 @@ async function runToolAction(
 	args: { action: string; name?: string; presetId?: string; message?: string },
 ): Promise<{ text: string; details?: unknown }> {
 	const { service } = runtime;
-	if (args.action === "list") return { text: `${formatAgentList(await service.list())}\n\n${STATUS_SNAPSHOT_GUIDANCE}` };
+	if (args.action === "list") {return { text: `${formatAgentList(await service.list())}\n\n${STATUS_SNAPSHOT_GUIDANCE}` };}
 	if (args.action === "status") {
 		const snapshot = args.name === undefined
 			? formatAgentList(await service.list())
@@ -139,12 +134,12 @@ async function runToolAction(
 		return { text: stopped.length === 0 ? "No active managed agents." : `Stopped: ${stopped.join(", ")}.` };
 	}
 	if (args.action === "stop") {
-		if (args.name === undefined) throw new Error("stop needs a managed agent name.");
+		if (args.name === undefined) {throw new Error("stop needs a managed agent name.");}
 		await service.stop(args.name);
 		return { text: `Stopped ${args.name}; its durable conversation and history are retained.` };
 	}
 	if (args.action === "spawn") {
-		if (args.message === undefined || args.message.trim() === "") throw new Error("spawn needs a task message.");
+		if (args.message === undefined || args.message.trim() === "") {throw new Error("spawn needs a task message.");}
 		const result = await service.spawn(args.name, args.presetId, args.message);
 		await observeAgent(runtime, result.name, result.conversationId);
 		return {
@@ -174,8 +169,8 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 	const presetIds = [...presetCatalog.valid.keys()].sort((a, b) => a.localeCompare(b));
 	const presetGuidance = describePresetsForAgent(presetCatalog);
 
-	async function agentNames(): Promise<string[]> {
-		if (activeRuntime === undefined) return [];
+	async function agentNames(): Promise<Array<string>> {
+		if (activeRuntime === undefined) {return [];}
 		try {
 			return (await activeRuntime.service.list()).map((agent) => agent.name);
 		} catch {
@@ -188,8 +183,8 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 		getArgumentCompletions: async (prefix) => {
 			if (/^herdr\s+panes\s/.test(prefix)) {
 				const match = prefix.match(/^(herdr\s+panes\s+)(\d*)$/);
-				if (match === null) return null;
-				return ["0", "1", "2", "3", "4", "5"].filter((value) => value.startsWith(match[2]!))
+				if (match === null) {return null;}
+				return ["0", "1", "2", "3", "4", "5"].filter((value) => value.startsWith(match[2]))
 					.map((value) => ({ value: match[1] + value, label: value }));
 			}
 			const names = await agentNames();
@@ -197,16 +192,16 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 			if (!/\s/.test(prefix) && "herdr".startsWith(prefix.toLowerCase())) {
 				return [...(items ?? []), { value: "herdr", label: "herdr" }];
 			}
-			if (/^herdr\s+$/.test(prefix)) return [{ value: `${prefix}panes`, label: "panes" }];
-			if (/^herdr\s+panes$/.test(prefix)) return [{ value: "herdr panes", label: "panes" }];
+			if (/^herdr\s+$/.test(prefix)) {return [{ value: `${prefix}panes`, label: "panes" }];}
+			if (/^herdr\s+panes$/.test(prefix)) {return [{ value: "herdr panes", label: "panes" }];}
 			return items;
 		},
 		handler: async (args, context) => {
 			await notifyCommand(context, async () => {
 				const command = parseAgentsCommand(args);
-				if (command.action === "help") return `${formatHelp(presetCatalog)}
-/agents herdr panes [K] - show or set the current tab's agent-display budget (default 3; 0 disables displays).`;
-				if (command.action === "presets") return formatPresets(presetCatalog, packagedPresets);
+				if (command.action === "help") {return `${formatHelp(presetCatalog)}
+/agents herdr panes [K] - show or set the current tab's agent-display budget (default 3; 0 disables displays).`;}
+				if (command.action === "presets") {return formatPresets(presetCatalog, packagedPresets);}
 				if (command.action === "install") {
 					const result = await installPackagedPresets(agentDir, packagedPresets);
 					const installed = result.installed.length === 0
@@ -234,14 +229,14 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 				if (command.action === "footer") {
 					footerAlwaysOn = command.alwaysOn;
 					activeFooter?.controller.setAlwaysOn(footerAlwaysOn);
-					if (context.mode === "tui") await getRuntime(pi, context);
+					if (context.mode === "tui") {await getRuntime(pi, context);}
 					return footerAlwaysOn
 						? "Agent footer is always on, including when no agents are running."
 						: "Agent footer now appears only during activity (and for the three-second hide delay).";
 				}
 				const runtime = await getRuntime(pi, context);
-				if (command.action === "list") return formatAgentList(await runtime.service.list());
-				if (command.action === "status") return formatAgentSummary(await runtime.service.status(command.name));
+				if (command.action === "list") {return formatAgentList(await runtime.service.list());}
+				if (command.action === "status") {return formatAgentSummary(await runtime.service.status(command.name));}
 				if (command.action === "stats") {
 					const stats = await runtime.service.stats();
 					return formatStats(stats.total, stats.rows);
@@ -299,9 +294,9 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 	});
 
 	pi.on("session_start", async (event, context) => {
-		if (event.reason === "reload" || event.reason === "startup") paneLimit = 3;
+		if (event.reason === "reload" || event.reason === "startup") {paneLimit = 3;}
 		const sessionFile = context.sessionManager.getSessionFile();
-		if (sessionFile === undefined) return;
+		if (sessionFile === undefined) {return;}
 		try {
 			// Opening Durable creates the SQLite file. Resume automatically only when
 			// this transcript already has managed-agent state; first use stays lazy.
@@ -310,7 +305,7 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 				// when the new session has no sidecar to open.
 				const targetSessionFile = requireSessionFile(sessionFile);
 				await serializeRuntime(async () => {
-					if (activeRuntime?.sessionFile === targetSessionFile) return;
+					if (activeRuntime?.sessionFile === targetSessionFile) {return;}
 					const previous = activeRuntime;
 					activeRuntime = undefined;
 					stopFooter();
@@ -343,9 +338,9 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 
 	pi.on("model_select", async (event, context) => {
 		const runtime = activeRuntime;
-		if (runtime === undefined) return;
-		const ref = modelReference(event.model as Model<any>);
-		const thinking = (pi.getThinkingLevel() ?? context.thinkingLevel ?? "off") as ModelThinkingLevel;
+		if (runtime === undefined) {return;}
+		const ref = modelReference(event.model);
+		const thinking = (pi.getThinkingLevel() ?? context.thinkingLevel ?? "off");
 		propagation = propagation
 			.then(() => runtime.service.updateInherited(ref, thinking))
 			.catch(async (error) => {
@@ -356,10 +351,10 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 
 	pi.on("thinking_level_select", async (event, context) => {
 		const runtime = activeRuntime;
-		const model = context.model as Model<any> | undefined;
-		if (runtime === undefined || model === undefined) return;
+		const model = context.model;
+		if (runtime === undefined || model === undefined) {return;}
 		const ref = modelReference(model);
-		const thinking = event.level as ModelThinkingLevel;
+		const thinking = event.level;
 		propagation = propagation
 			.then(() => runtime.service.updateInherited(ref, thinking))
 			.catch(async (error) => {

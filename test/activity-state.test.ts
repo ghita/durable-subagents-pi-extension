@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ActivityEventState, type AgentActivity } from "../src/activity-feed.ts";
+import { ActivityEventState } from '../src/activity-feed.ts';
+import type { AgentActivity } from '../src/activity-feed.ts';
 
 const id = "conversation-1" as unknown as AgentActivity["conversationId"];
 

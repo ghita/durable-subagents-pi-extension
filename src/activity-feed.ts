@@ -1,4 +1,5 @@
-import { UserEntry, AssistantEntry, ToolResultEntry, type ConversationId, type ConversationView, type EntryId, type Cursor, type Harness, type Conversation, type ConversationWatch } from "@earendil-works/pi-durable";
+import { UserEntry, AssistantEntry, ToolResultEntry } from '@earendil-works/pi-durable';
+import type { ConversationId, ConversationView, EntryId, Cursor, Harness, Conversation, ConversationWatch } from '@earendil-works/pi-durable';
 import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AgentService } from "./agent-service.ts";
@@ -8,7 +9,7 @@ export interface AgentActivity {
 	conversationId: ConversationId;
 	active: boolean;
 	sequence: number;
-	lines: string[];
+	lines: Array<string>;
 	/** Work period represented by `lines`; absent on legacy/synthetic events. */
 	workKey?: string;
 	/** Durable inclusive entry boundary for the projected work period. */
@@ -18,9 +19,9 @@ export interface AgentActivity {
 }
 
 export type ActivityEvent =
-	| { type: "snapshot"; sequence: number; agents: AgentActivity[] }
+	| { type: "snapshot"; sequence: number; agents: Array<AgentActivity> }
 	| { type: "activity"; sequence: number; name: string; conversationId: ConversationId; line: string }
-	| { type: "state"; sequence: number; name: string; conversationId: ConversationId; active: boolean; lines: string[]; workKey?: string; workStart?: EntryId; projectionReady?: boolean }
+	| { type: "state"; sequence: number; name: string; conversationId: ConversationId; active: boolean; lines: Array<string>; workKey?: string; workStart?: EntryId; projectionReady?: boolean }
 	| { type: "removed"; sequence: number; name: string; conversationId: ConversationId };
 
 export type ActivityObserver = (event: ActivityEvent) => void | Promise<void>;
@@ -44,10 +45,10 @@ export class ActivityEventState {
 			: undefined;
 	}
 
-	values(): ActivityState[] { return [...this.#agents.values()].map((agent) => structuredClone(agent)); }
+	values(): Array<ActivityState> { return [...this.#agents.values()].map((agent) => structuredClone(agent)); }
 
 	apply(event: ActivityEvent): boolean {
-		if (event.sequence <= this.#sequence) return false;
+		if (event.sequence <= this.#sequence) {return false;}
 		this.#sequence = event.sequence;
 		if (event.type === "snapshot") {
 			this.#agents.clear();
@@ -61,15 +62,15 @@ export class ActivityEventState {
 		}
 		const knownId = this.#conversationIds.get(event.name);
 		if (event.type === "removed") {
-			if (knownId !== undefined && knownId !== event.conversationId) return false;
+			if (knownId !== undefined && knownId !== event.conversationId) {return false;}
 			this.#agents.delete(event.name);
 			this.#conversationIds.set(event.name, event.conversationId);
 			this.#removedConversationIds.set(event.name, event.conversationId);
 			return true;
 		}
 		if (event.type === "activity") {
-			if (knownId !== undefined && knownId !== event.conversationId) return false;
-			if (this.#removedConversationIds.get(event.name) === event.conversationId) return false;
+			if (knownId !== undefined && knownId !== event.conversationId) {return false;}
+			if (this.#removedConversationIds.get(event.name) === event.conversationId) {return false;}
 			const current = this.#agents.get(event.name);
 			const next = current ?? { name: event.name, conversationId: event.conversationId, active: true, sequence: event.sequence, lines: [], projectionReady: true, resetSequence: event.sequence };
 			next.sequence = event.sequence;
@@ -78,9 +79,9 @@ export class ActivityEventState {
 			this.#agents.set(event.name, next);
 			return true;
 		}
-		if (this.#removedConversationIds.get(event.name) === event.conversationId) return false;
+		if (this.#removedConversationIds.get(event.name) === event.conversationId) {return false;}
 		if (knownId !== undefined && knownId !== event.conversationId
-			&& this.#removedConversationIds.get(event.name) !== knownId) return false;
+			&& this.#removedConversationIds.get(event.name) !== knownId) {return false;}
 		this.#removedConversationIds.delete(event.name);
 		this.#conversationIds.set(event.name, event.conversationId);
 		this.#agents.set(event.name, {
@@ -93,35 +94,35 @@ export class ActivityEventState {
 }
 
 function safeText(value: string): string {
-	return value.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "");
+	return value.replaceAll(/\r\n?/g, "\n").replaceAll(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "");
 }
 
-function projectEntries(entries: ConversationView["entries"], calls = new Map<string, ToolCall>()): string[] {
+function projectEntries(entries: ConversationView["entries"], calls = new Map<string, ToolCall>()): Array<string> {
 	for (const entry of entries) {
-		if (!AssistantEntry.is(entry)) continue;
+		if (!AssistantEntry.is(entry)) {continue;}
 		const message = entry.model?.[0] as AssistantMessage | undefined;
-		for (const part of message?.content ?? []) if (part.type === "toolCall") calls.set(part.id, part);
+		for (const part of message?.content ?? []) {if (part.type === "toolCall") {calls.set(part.id, part);}}
 	}
-	const lines: string[] = [];
+	const lines: Array<string> = [];
 	for (const entry of entries) {
 		if (UserEntry.is(entry)) {
 			const message = entry.model?.[0] as UserMessage | undefined;
-			if (message?.role !== "user") continue;
+			if (message?.role !== "user") {continue;}
 			const text = typeof message.content === "string" ? message.content : message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
-			if (text.trim()) lines.push(`[user input]\n${safeText(text)}`);
+			if (text.trim()) {lines.push(`[user input]\n${safeText(text)}`);}
 		} else if (AssistantEntry.is(entry)) {
 			const message = entry.model?.[0] as AssistantMessage | undefined;
 			const text = message?.role === "assistant" ? safeText(message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("")) : "";
-			if (text.trim()) lines.push(`[assistant]\n${text}`);
+			if (text.trim()) {lines.push(`[assistant]\n${text}`);}
 		} else if (ToolResultEntry.is(entry)) {
 			const result = entry.model?.[0] as ToolResultMessage | undefined;
-			if (result?.role !== "toolResult") continue;
+			if (result?.role !== "toolResult") {continue;}
 			const call = calls.get(result.toolCallId);
 			let args = "{}";
 			try { args = JSON.stringify(call?.arguments ?? {}) ?? "{}"; } catch { /* use empty args */ }
-			args = safeText(args).replace(/\s+/g, " ");
-			if (args.length > 500) args = `${args.slice(0, 499)}…`;
-			const toolName = safeText(call?.name ?? result.toolName).replace(/\s+/g, " ");
+			args = safeText(args).replaceAll(/\s+/g, " ");
+			if (args.length > 500) {args = `${args.slice(0, 499)}…`;}
+			const toolName = safeText(call?.name ?? result.toolName).replaceAll(/\s+/g, " ");
 			lines.push(`[tool] ${toolName} ${args} — ${result.isError ? "failed" : "finished"}`);
 			calls.delete(result.toolCallId);
 		}
@@ -129,7 +130,7 @@ function projectEntries(entries: ConversationView["entries"], calls = new Map<st
 	return lines;
 }
 
-type TrackedAgent = { name: string; id: ConversationId; conversation: Conversation; watch: ConversationWatch; view: ConversationView; active: boolean; hydrated: boolean; awaitingWorkStart: boolean; lastEntry?: EntryId; workKey?: string; workStart?: EntryId; projectionReady: boolean; lines: string[]; toolCalls: Map<string, ToolCall> };
+type TrackedAgent = { name: string; id: ConversationId; conversation: Conversation; watch: ConversationWatch; view: ConversationView; active: boolean; hydrated: boolean; awaitingWorkStart: boolean; lastEntry?: EntryId; workKey?: string; workStart?: EntryId; projectionReady: boolean; lines: Array<string>; toolCalls: Map<string, ToolCall> };
 type Subscriber = { callback: ActivityObserver; tail: Promise<void>; closed: boolean; queued: number };
 
 /** Ordered, replayable-in-the-small activity stream. Each observer begins with a complete snapshot. */
@@ -147,7 +148,7 @@ export class ManagedAgentActivityFeed {
 	async start(): Promise<void> { await this.refresh(); }
 
 	subscribe(callback: ActivityObserver): { snapshot: ActivityEvent; unsubscribe(): void } {
-		if (this.#closed) throw new Error("Activity feed is closed.");
+		if (this.#closed) {throw new Error("Activity feed is closed.");}
 		const subscriber: Subscriber = { callback, tail: Promise.resolve(), closed: false, queued: 0 };
 		this.#subscribers.add(subscriber);
 		const snapshot: ActivityEvent = { type: "snapshot", sequence: this.#sequence,
@@ -167,7 +168,7 @@ export class ManagedAgentActivityFeed {
 	}
 
 	#emit(event: { type: "activity"; name: string; conversationId: ConversationId; line: string }
-		| { type: "state"; name: string; conversationId: ConversationId; active: boolean; lines: string[]; workKey?: string; workStart?: EntryId; projectionReady?: boolean }
+		| { type: "state"; name: string; conversationId: ConversationId; active: boolean; lines: Array<string>; workKey?: string; workStart?: EntryId; projectionReady?: boolean }
 		| { type: "removed"; name: string; conversationId: ConversationId }): void {
 		const ordered = { ...event, sequence: ++this.#sequence } as ActivityEvent;
 		for (const subscriber of this.#subscribers) {
@@ -177,7 +178,7 @@ export class ManagedAgentActivityFeed {
 			if (subscriber.queued === 0) {
 				try {
 					const result = subscriber.callback(structuredClone(ordered));
-					if (result === undefined) continue;
+					if (result === undefined) {continue;}
 					subscriber.queued++;
 					subscriber.tail = Promise.resolve(result).catch(() => {
 						// A failed observer is detached; its failure must never affect agent work.
@@ -200,7 +201,7 @@ export class ManagedAgentActivityFeed {
 			}
 			subscriber.queued++;
 			subscriber.tail = subscriber.tail.then(async () => {
-				if (!subscriber.closed) await subscriber.callback(structuredClone(ordered));
+				if (!subscriber.closed) {await subscriber.callback(structuredClone(ordered));}
 			}).catch(() => {
 				subscriber.closed = true;
 				this.#subscribers.delete(subscriber);
@@ -210,12 +211,12 @@ export class ManagedAgentActivityFeed {
 
 	async #attach(name: string, id: ConversationId): Promise<TrackedAgent> {
 		const conversation = await this.#harness.conversation(id, BACKGROUND_CONTEXT);
-		if (conversation === undefined) throw new Error(`Managed agent "${name}" has no conversation.`);
+		if (conversation === undefined) {throw new Error(`Managed agent "${name}" has no conversation.`);}
 		const watch = await conversation.watch(BACKGROUND_CONTEXT);
 		const agent: TrackedAgent = { name, id, conversation, watch, view: watch.value, active: false, hydrated: false, awaitingWorkStart: false, projectionReady: true, lines: [], toolCalls: new Map() };
 		this.#agents.set(name, agent);
 		watch.start(async (call) => {
-			if (call.kind !== "value" || this.#closed) return;
+			if (call.kind !== "value" || this.#closed) {return;}
 			const next = this.#tail.then(async () => this.#update(agent, call.value));
 			this.#tail = next.catch(() => undefined);
 			await this.#tail;
@@ -224,7 +225,7 @@ export class ManagedAgentActivityFeed {
 	}
 
 	async #readEntries(agent: TrackedAgent, start?: EntryId): Promise<ConversationView["entries"]> {
-		const entries: ConversationView["entries"][number][] = [];
+		const entries: Array<ConversationView["entries"][number]> = [];
 		let cursor: Cursor | undefined;
 		do {
 			const page = await agent.conversation.entries({ order: "ascending", ...(start === undefined ? {} : { minEntryId: start }) }, 256, cursor, BACKGROUND_CONTEXT);
@@ -248,15 +249,15 @@ export class ManagedAgentActivityFeed {
 			}
 		}
 		const last = fresh.at(-1)?.id ?? view.entries.at(-1)?.id ?? view.before;
-		if (last !== undefined) agent.lastEntry = last;
+		if (last !== undefined) {agent.lastEntry = last;}
 	}
 
 	async #refresh(): Promise<void> {
-		if (this.#closed) return;
+		if (this.#closed) {return;}
 		const summaries = await this.#service.activityAgents();
 		const names = new Set(summaries.map((item) => item.name));
 		for (const [name, agent] of this.#agents) {
-			if (names.has(name)) continue;
+			if (names.has(name)) {continue;}
 			await agent.watch.stop();
 			this.#agents.delete(name);
 			this.#emit({ type: "removed", name, conversationId: agent.id });
@@ -278,7 +279,7 @@ export class ManagedAgentActivityFeed {
 				const waitingForBoundary = summary.workKey !== undefined && summary.workStart === undefined;
 				if (!waitingForBoundary) {
 					const relevant = summary.workStart === undefined ? all : all.filter((entry) => entry.id >= summary.workStart!);
-					for (const line of projectEntries(relevant, agent.toolCalls)) agent.lines.push(line);
+					for (const line of projectEntries(relevant, agent.toolCalls)) {agent.lines.push(line);}
 				}
 				agent.lastEntry = all.at(-1)?.id;
 				agent.workKey = summary.workKey;
@@ -297,7 +298,7 @@ export class ManagedAgentActivityFeed {
 				agent.projectionReady = !agent.awaitingWorkStart;
 				if (summary.workStart !== undefined) {
 					const all = await this.#readEntries(agent, summary.workStart);
-					for (const line of projectEntries(all, agent.toolCalls)) agent.lines.push(line);
+					for (const line of projectEntries(all, agent.toolCalls)) {agent.lines.push(line);}
 					agent.lastEntry = all.at(-1)?.id ?? agent.lastEntry;
 				}
 			} else if (workBoundaryArrived || workBoundaryChanged) {
@@ -308,7 +309,7 @@ export class ManagedAgentActivityFeed {
 					agent.projectionReady = !agent.awaitingWorkStart;
 				} else {
 					const all = await this.#readEntries(agent, summary.workStart);
-					for (const line of projectEntries(all, agent.toolCalls)) agent.lines.push(line);
+					for (const line of projectEntries(all, agent.toolCalls)) {agent.lines.push(line);}
 					agent.lastEntry = all.at(-1)?.id ?? agent.lastEntry;
 					agent.awaitingWorkStart = false;
 					agent.projectionReady = true;
@@ -324,7 +325,7 @@ export class ManagedAgentActivityFeed {
 	}
 
 	async close(): Promise<void> {
-		if (this.#closed) return;
+		if (this.#closed) {return;}
 		this.#closed = true;
 		this.#subscribers.clear();
 		await this.#tail;

@@ -96,9 +96,9 @@ describe("agent footer formatting", () => {
 			await vi.advanceTimersByTimeAsync(0);
 			expect(setFooter).toHaveBeenCalledWith(expect.any(Function));
 
-			await vi.advanceTimersByTimeAsync(1_000);
+			await vi.advanceTimersByTimeAsync(1000);
 			expect(setFooter).not.toHaveBeenLastCalledWith(undefined);
-			await vi.advanceTimersByTimeAsync(2_999);
+			await vi.advanceTimersByTimeAsync(2999);
 			expect(setFooter).not.toHaveBeenLastCalledWith(undefined);
 			await vi.advanceTimersByTimeAsync(1);
 			expect(setFooter).toHaveBeenLastCalledWith(undefined);
@@ -133,12 +133,12 @@ describe("agent footer formatting", () => {
 			await vi.advanceTimersByTimeAsync(0);
 			expect(setFooter).toHaveBeenCalledWith(expect.any(Function));
 
-			await vi.advanceTimersByTimeAsync(5_000);
+			await vi.advanceTimersByTimeAsync(5000);
 			expect(setFooter).not.toHaveBeenLastCalledWith(undefined);
 
 			controller.setAlwaysOn(false);
 			await vi.advanceTimersByTimeAsync(0);
-			await vi.advanceTimersByTimeAsync(2_999);
+			await vi.advanceTimersByTimeAsync(2999);
 			expect(setFooter).not.toHaveBeenLastCalledWith(undefined);
 			await vi.advanceTimersByTimeAsync(1);
 			expect(setFooter).toHaveBeenLastCalledWith(undefined);
@@ -151,11 +151,11 @@ describe("agent footer formatting", () => {
 	it("keeps the most recent agent summary visible after it becomes idle in always-on mode", async () => {
 		vi.useFakeTimers();
 		let controller: AgentFooterController | undefined;
-		let factory: ((...args: any[]) => any) | undefined;
+		let factory: ((...args: Array<any>) => any) | undefined;
 		let component: any;
 		try {
 			const setFooter = vi.fn((value: unknown) => {
-				if (typeof value === "function") factory = value as (...args: any[]) => any;
+				if (typeof value === "function") {factory = value as (...args: any[]) => any;}
 			});
 			const context = {
 				mode: "tui",
@@ -193,10 +193,10 @@ describe("agent footer formatting", () => {
 			component = factory!(tui, theme, footerData);
 			expect(component.render(160).join("\n")).toContain("scout [fresh] · running");
 
-			await vi.advanceTimersByTimeAsync(1_000);
+			await vi.advanceTimersByTimeAsync(1000);
 			expect(component.render(160).join("\n")).toContain("scout [fresh] · idle");
 			expect(component.render(160).join("\n")).toContain("task: Inspect the sample and report the important details.");
-			await vi.advanceTimersByTimeAsync(5_000);
+			await vi.advanceTimersByTimeAsync(5000);
 			expect(setFooter).not.toHaveBeenLastCalledWith(undefined);
 		} finally {
 			controller?.dispose();
@@ -206,9 +206,9 @@ describe("agent footer formatting", () => {
 	});
 
 	it("installs a structured footer for active agents and restores the default on disposal", async () => {
-		let factory: ((...args: any[]) => any) | undefined;
+		let factory: ((...args: Array<any>) => any) | undefined;
 		const setFooter = vi.fn((value: unknown) => {
-			if (typeof value === "function") factory = value as (...args: any[]) => any;
+			if (typeof value === "function") {factory = value as (...args: any[]) => any;}
 		});
 		const context = {
 			mode: "tui",

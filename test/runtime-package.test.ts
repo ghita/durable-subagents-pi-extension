@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { createRegistry, defineDoc, Harness, MemoryStorage, UserEntry, type Extension, type JsonObject, type Storage } from "@earendil-works/pi-durable";
+import { createRegistry, defineDoc, Harness, MemoryStorage, UserEntry } from '@earendil-works/pi-durable';
+import type { Extension, JsonObject, Storage } from '@earendil-works/pi-durable';
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -12,11 +13,11 @@ import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ManagedAgentsDoc, openManagedAgentRuntime } from "pi-durable-subagents";
 
-type JsonValue = null | string | number | boolean | JsonValue[] | { [key: string]: JsonValue };
-const directories: string[] = [];
+type JsonValue = null | string | number | boolean | Array<JsonValue> | { [key: string]: JsonValue };
+const directories: Array<string> = [];
 afterEach(async () => { await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))); });
 
-function modelSetup(responses: string[] = []) {
+function modelSetup(responses: Array<string> = []) {
 	const faux = fauxProvider({ tokensPerSecond: 100_000, tokenSize: { min: 1, max: 1 }, models: [{ id: "runtime-model" }] });
 	faux.setResponses(responses.map((response) => fauxAssistantMessage(response)));
 	const models = createModels(); models.setProvider(faux.provider);
@@ -26,7 +27,7 @@ function modelSetup(responses: string[] = []) {
 async function directory(): Promise<string> {
 	const result = await mkdtemp(join(tmpdir(), "pi-durable-subagents-package-")); directories.push(result); return result;
 }
-function openOptions(storage: Storage, modelSetupResult: ReturnType<typeof modelSetup>, extra: Extension[] = []) {
+function openOptions(storage: Storage, modelSetupResult: ReturnType<typeof modelSetup>, extra: Array<Extension> = []) {
 	return {
 		storage,
 		models: modelSetupResult.models,
@@ -86,7 +87,7 @@ describe("independent Durable managed-agent runtime package", () => {
 		await firstRuntime.harness.waitForTask(spawned.reporterTaskId, BACKGROUND_CONTEXT);
 		const pendingBeforeRestart = await firstRuntime.service.pendingReports();
 		expect(pendingBeforeRestart).toHaveLength(1);
-		const stableId = pendingBeforeRestart[0]!.id;
+		const stableId = pendingBeforeRestart[0].id;
 		await firstRuntime.close();
 
 		const resumed = await openManagedAgentRuntime(openOptions(await openNodeSqliteStorage(path), setup));
@@ -103,7 +104,7 @@ describe("independent Durable managed-agent runtime package", () => {
 	it("closes transferred storage once when validation fails before Harness construction", async () => {
 		const storage = new MemoryStorage();
 		const closeStorage = vi.spyOn(storage, "close");
-		await expect(openManagedAgentRuntime(openOptions(storage, modelSetup(), [{ name: "coding-tools" } as Extension])))
+		await expect(openManagedAgentRuntime(openOptions(storage, modelSetup(), [{ name: "coding-tools" }])))
 			.rejects.toThrow(/reserved or duplicated/);
 		expect(closeStorage).toHaveBeenCalledTimes(1);
 	});
@@ -114,7 +115,7 @@ describe("independent Durable managed-agent runtime package", () => {
 		const failOpenTasks = vi.fn(async () => { throw new Error("injected scheduler-open failure"); });
 		const failingStorage = new Proxy(storage, {
 			get(target, property) {
-				if (property === "scanTasks") return failOpenTasks;
+				if (property === "scanTasks") {return failOpenTasks;}
 				const value = Reflect.get(target, property, target) as unknown;
 				return typeof value === "function" ? value.bind(target) : value;
 			},

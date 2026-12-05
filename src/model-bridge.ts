@@ -30,7 +30,6 @@ import type {
 	ModelsRefreshResult,
 	ModelsSimpleStreamOptions,
 	ModelType,
-	ModelTypeMap,
 	Provider,
 } from "@earendil-works/pi-ai";
 
@@ -66,7 +65,7 @@ export function createPiModelBridge(registry: ModelRegistry): Models {
 		refresh: (options?: ModelsRefreshOptions): Promise<ModelsRefreshResult> => registry.refresh(options),
 		checkAuth: async (providerId: string): Promise<AuthCheck | undefined> => {
 			const status = registry.getProviderAuthStatus(providerId);
-			if (!status.configured) return undefined;
+			if (!status.configured) {return undefined;}
 			const provider = registry.getProvider(providerId);
 			return {
 				type: provider?.auth.oauth === undefined ? "api_key" : "oauth",

@@ -1,14 +1,15 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { createServer, type Server } from "node:net";
+import { spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { createServer } from 'node:net';
+import type { Server } from 'node:net';
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { HerdrAgentMonitor, HerdrCliApi, HerdrPaneMissingError, HerdrPaneCreationRejectedError, herdrApiFromEnvironment, herdrHeaderText, herdrMetadataForAgent } from "../src/herdr-monitor.ts";
 import type { HerdrApi, HerdrMetadata } from "../src/herdr-monitor.ts";
-import type { ConversationView, ConversationWatch } from "@earendil-works/pi-durable";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { ConversationView } from "@earendil-works/pi-durable";
 import type { HerdrTarget } from "../src/agent-service.ts";
 
-function view(docs: Record<string, unknown> = {}, entries: unknown[] = []): ConversationView {
+function view(docs: Record<string, unknown> = {}, entries: Array<unknown> = []): ConversationView {
 	return { conversation: {} as never, entries, docs } as unknown as ConversationView;
 }
 
@@ -16,20 +17,20 @@ function entry(kind: string, id: number, message: unknown): unknown {
 	return { kind, id, model: [message] };
 }
 
-async function startFakeRenderer(socketPath: string, appended: string[], legacy = false): Promise<Server> {
+async function startFakeRenderer(socketPath: string, appended: Array<string>, legacy = false): Promise<Server> {
 	const server = createServer((socket) => {
 		let buffered = "";
 		socket.setEncoding("utf8");
 		socket.on("data", (chunk: string) => {
 			buffered += chunk;
 			const newline = buffered.indexOf("\n");
-			if (newline === -1) return;
+			if (newline === -1) {return;}
 			const request = JSON.parse(buffered.slice(0, newline)) as { type: string; id: string; text?: string };
 			if (legacy && request.type === "reset") {
 				socket.end(`${JSON.stringify({ id: request.id, ok: false, error: "invalid append message" })}\n`);
 				return;
 			}
-			if (request.type === "append" && request.text !== undefined) appended.push(request.text);
+			if (request.type === "append" && request.text !== undefined) {appended.push(request.text);}
 			socket.end(`${JSON.stringify({ id: request.id, ok: true })}\n`);
 		});
 	});
@@ -41,11 +42,11 @@ async function startFakeRenderer(socketPath: string, appended: string[], legacy 
 }
 
 async function closeServer(server: Server | undefined): Promise<void> {
-	if (server?.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+	if (server?.listening) {await new Promise<void>((resolve) => server.close(() => resolve()));}
 }
 
 async function closeChild(child: ChildProcessWithoutNullStreams | undefined): Promise<void> {
-	if (child === undefined || child.exitCode !== null) return;
+	if (child === undefined || child.exitCode !== null) {return;}
 	const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
 	child.kill();
 	await exited;
@@ -56,20 +57,20 @@ async function waitForChildOutput(
 	getOutput: () => string,
 	minimumLength: number,
 ): Promise<void> {
-	if (getOutput().length >= minimumLength) return;
+	if (getOutput().length >= minimumLength) {return;}
 	await new Promise<void>((resolve, reject) => {
 		const finish = (error?: Error) => {
 			clearTimeout(timeout);
 			child.stdout.removeListener("data", onData);
 			child.removeListener("exit", onExit);
-			if (error === undefined) resolve();
-			else reject(error);
+			if (error === undefined) {resolve();}
+			else {reject(error);}
 		};
 		const onData = () => {
-			if (getOutput().length >= minimumLength) finish();
+			if (getOutput().length >= minimumLength) {finish();}
 		};
 		const onExit = () => finish(new Error("Herdr pane renderer exited before all output was received."));
-		const timeout = setTimeout(() => finish(new Error("Timed out waiting for Herdr pane output.")), 1_000);
+		const timeout = setTimeout(() => finish(new Error("Timed out waiting for Herdr pane output.")), 1000);
 		child.stdout.on("data", onData);
 		child.once("exit", onExit);
 		onData();
@@ -78,15 +79,15 @@ async function waitForChildOutput(
 
 describe("Herdr CLI API adapter", () => {
 	it("splits the current tab and reports pane metadata through the supported CLI API", async () => {
-		const calls: string[][] = [];
-		const appended: string[] = [];
+		const calls: Array<string>[] = [];
+		const appended: Array<string> = [];
 		let renderer: Server | undefined;
-		const run = vi.fn(async (args: readonly string[]) => {
+		const run = vi.fn(async (args: ReadonlyArray<string>) => {
 			calls.push([...args]);
 			if (args[0] === "pane" && args[1] === "run") {
-				const encodedValues = [...(args[3] ?? "").matchAll(/Buffer\.from\('([^']+)','base64'\)/g)].map((match) => match[1]!);
+				const encodedValues = [...(args[3] ?? "").matchAll(/Buffer\.from\('([^']+)','base64'\)/g)].map((match) => match[1]);
 				const socketPath = encodedValues[1] === undefined ? undefined : Buffer.from(encodedValues[1], "base64").toString("utf8");
-				if (socketPath !== undefined) renderer = await startFakeRenderer(socketPath, appended);
+				if (socketPath !== undefined) {renderer = await startFakeRenderer(socketPath, appended);}
 			}
 			if (args[0] === "pane" && args[1] === "split") {
 				return JSON.stringify({
@@ -126,7 +127,7 @@ describe("Herdr CLI API adapter", () => {
 		const bootstrap = calls.find((args) => args[0] === "pane" && args[1] === "run")!;
 		expect(bootstrap.slice(0, 3)).toEqual(["pane", "run", "w1:p2"]);
 		expect(bootstrap[3]).not.toContain(progress);
-		expect(bootstrap[3]).not.toContain("\\x1b[3J\\x1b[2J\\x1b[H");
+		expect(bootstrap[3]).not.toContain(String.raw`\x1b[3J\x1b[2J\x1b[H`);
 		expect(appended).toEqual([`${progress}\n`]);
 		expect(calls[6]).toEqual(["pane", "split", "w1:p3", "--direction", "down", "--no-focus", "--cwd", "C:/project"]);
 		expect(calls[8]).toEqual(["pane", "layout", "--pane", "w1:p1"]);
@@ -135,16 +136,16 @@ describe("Herdr CLI API adapter", () => {
 	});
 
 	it("uses one persistent pane process to transport long append-only output off the command line", async () => {
-		const payload = "Long assistant response. ".repeat(2_000);
-		const expectedRendered = `${payload}\nsecond update\n\x1b[3J\x1b[2J\x1b[Hnew occupant\n`;
+		const payload = "Long assistant response. ".repeat(2000);
+		const expectedRendered = `${payload}\nsecond update\n\u001b[3J\u001b[2J\u001b[Hnew occupant\n`;
 		let command = "";
 		let renderer: ChildProcessWithoutNullStreams | undefined;
 		let rendered = "";
 		const rendererScript = fileURLToPath(new URL("../src/herdr-pane-renderer.cjs", import.meta.url));
-		const run = vi.fn(async (args: readonly string[]) => {
+		const run = vi.fn(async (args: ReadonlyArray<string>) => {
 			if (args[0] === "pane" && args[1] === "run") {
 				command = args[3] ?? "";
-				const encodedValues = [...command.matchAll(/Buffer\.from\('([^']+)','base64'\)/g)].map((match) => match[1]!);
+				const encodedValues = [...command.matchAll(/Buffer\.from\('([^']+)','base64'\)/g)].map((match) => match[1]);
 				const socketPath = encodedValues[1] === undefined ? undefined : Buffer.from(encodedValues[1], "base64").toString("utf8");
 				if (socketPath !== undefined) {
 					renderer = spawn(process.execPath, [rendererScript, socketPath], { stdio: ["pipe", "pipe", "pipe"] });
@@ -163,7 +164,7 @@ describe("Herdr CLI API adapter", () => {
 		expect(paneRuns).toHaveLength(1);
 		expect(command.length).toBeLessThan(500);
 		expect(command).not.toContain(payload);
-		if (renderer === undefined) throw new Error("Herdr pane renderer was not started.");
+		if (renderer === undefined) {throw new Error("Herdr pane renderer was not started.");}
 		await waitForChildOutput(renderer, () => rendered, expectedRendered.length);
 		expect(rendered).toBe(expectedRendered);
 		await closeChild(renderer);
@@ -171,7 +172,7 @@ describe("Herdr CLI API adapter", () => {
 
 	it("distinguishes failure to start the CLI from a split with an unknown outcome", async () => {
 		const missing = Object.assign(new Error("not found"), { code: "ENOENT" });
-		const run = vi.fn(async (_args: readonly string[]): Promise<string> => { throw missing; });
+		const run = vi.fn(async (_args: ReadonlyArray<string>): Promise<string> => { throw missing; });
 		const api = new HerdrCliApi(run);
 		await expect(api.createPane("C:/project", "agent")).rejects.toBeInstanceOf(HerdrPaneCreationRejectedError);
 		const timeout = Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
@@ -193,7 +194,7 @@ describe("Herdr CLI API adapter", () => {
 		process.env.HERDR_WORKSPACE_ID = "w1";
 		try {
 			const failure = new Error("server unavailable");
-			const run = vi.fn(async (_args: readonly string[]): Promise<string> => { throw failure; });
+			const run = vi.fn(async (_args: ReadonlyArray<string>): Promise<string> => { throw failure; });
 			const api = new HerdrCliApi(run);
 			await expect(api.getPane("w1:p2")).rejects.toBe(failure);
 			run.mockRejectedValueOnce(failure).mockResolvedValueOnce(JSON.stringify({ result: { panes: [] } }));
@@ -201,16 +202,16 @@ describe("Herdr CLI API adapter", () => {
 			run.mockRejectedValueOnce(failure).mockResolvedValueOnce(JSON.stringify({ result: { panes: [{ pane_id: "w1:p2" }] } }));
 			await expect(api.getPane("w1:p2")).rejects.toBe(failure);
 		} finally {
-			if (previous === undefined) delete process.env.HERDR_WORKSPACE_ID; else process.env.HERDR_WORKSPACE_ID = previous;
+			if (previous === undefined) {delete process.env.HERDR_WORKSPACE_ID;} else {process.env.HERDR_WORKSPACE_ID = previous;}
 		}
 	});
 
 	it("clears through append when an already-running legacy renderer does not understand reset", async () => {
-		const appended: string[] = [];
+		const appended: Array<string> = [];
 		let renderer: Server | undefined;
-		const run = vi.fn(async (args: readonly string[]) => {
+		const run = vi.fn(async (args: ReadonlyArray<string>) => {
 			if (args[1] === "run") {
-				const encoded = [...args[3]!.matchAll(/Buffer\.from\('([^']+)','base64'\)/g)][1]![1]!;
+				const encoded = [...args[3].matchAll(/Buffer\.from\('([^']+)','base64'\)/g)][1][1];
 				renderer = await startFakeRenderer(Buffer.from(encoded, "base64").toString("utf8"), appended, true);
 			}
 			return "{}";
@@ -220,7 +221,7 @@ describe("Herdr CLI API adapter", () => {
 			await api.appendText("legacy-pane", "old occupant");
 			await api.resetText("legacy-pane");
 			await api.appendText("legacy-pane", "new occupant");
-			expect(appended).toEqual(["old occupant\n", "\x1b[3J\x1b[2J\x1b[H", "new occupant\n"]);
+			expect(appended).toEqual(["old occupant\n", "\u001b[3J\u001b[2J\u001b[H", "new occupant\n"]);
 			expect(run.mock.calls.filter(([args]) => args[1] === "run")).toHaveLength(1);
 		} finally { await closeServer(renderer); }
 	});

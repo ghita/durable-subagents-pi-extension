@@ -4,7 +4,7 @@ import { basename, dirname, extname, resolve } from "node:path";
 export const PERSISTENT_SESSION_REQUIRED = "Persistent Pi session required: durable subagents cannot run in an ephemeral session.";
 
 export function requireSessionFile(sessionFile: string | undefined): string {
-	if (sessionFile === undefined || sessionFile.trim() === "") throw new Error(PERSISTENT_SESSION_REQUIRED);
+	if (sessionFile === undefined || sessionFile.trim() === "") {throw new Error(PERSISTENT_SESSION_REQUIRED);}
 	return resolve(sessionFile);
 }
 
@@ -27,7 +27,7 @@ async function pathExists(path: string): Promise<boolean> {
 		await access(path);
 		return true;
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return false;
+		if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {return false;}
 		throw error;
 	}
 }
@@ -35,16 +35,16 @@ async function pathExists(path: string): Promise<boolean> {
 /** Prefer the grouped path, but keep using an existing legacy database in place. */
 export async function resolveDurableDatabasePath(sessionFile: string | undefined): Promise<string> {
 	const groupedPath = durableDatabasePath(sessionFile);
-	if (await pathExists(groupedPath)) return groupedPath;
+	if (await pathExists(groupedPath)) {return groupedPath;}
 	const legacyPath = legacyDurableDatabasePath(sessionFile);
-	if (await pathExists(legacyPath)) return legacyPath;
+	if (await pathExists(legacyPath)) {return legacyPath;}
 	return groupedPath;
 }
 
 /** Check either supported location without creating a database or its directory. */
 export async function durableDatabaseExists(sessionFile: string | undefined): Promise<boolean> {
 	const groupedPath = durableDatabasePath(sessionFile);
-	if (await pathExists(groupedPath)) return true;
+	if (await pathExists(groupedPath)) {return true;}
 	return pathExists(legacyDurableDatabasePath(sessionFile));
 }
 

@@ -5,33 +5,24 @@ import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import {
-	AgentDoc,
-	AssistantEntry,
-	createRegistry,
-	defineTask,
-	LiveDoc,
-	UserEntry,
-	Harness,
-	type ModelRef,
-	UsageDoc,
-	type Extension,
-} from "@earendil-works/pi-durable";
+import { AgentDoc, AssistantEntry, createRegistry, defineTask, LiveDoc, UserEntry, Harness, UsageDoc } from '@earendil-works/pi-durable';
+import type { ModelRef, Extension } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import { InMemoryTelemetryContext, type TelemetryContext } from "@earendil-works/pi-telemetry";
+import { InMemoryTelemetryContext } from '@earendil-works/pi-telemetry';
+import type { TelemetryContext } from '@earendil-works/pi-telemetry';
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentService } from "../src/agent-service.ts";
 import type { AgentPreset, PresetCatalog } from "../src/presets.ts";
 import { PiManagedAgentsDoc, SubagentsDoc } from "../src/agent-state.ts";
 import { SubagentTasksExtension } from "../src/tasks.ts";
 
-const directories: string[] = [];
-const openHarnesses: Harness[] = [];
-const codemodeSandboxes: CodemodeSandbox[] = [];
+const directories: Array<string> = [];
+const openHarnesses: Array<Harness> = [];
+const codemodeSandboxes: Array<CodemodeSandbox> = [];
 
 afterEach(async () => {
 	await Promise.all(openHarnesses.splice(0).map((harness) => harness.close(BACKGROUND_CONTEXT)));
@@ -40,7 +31,7 @@ afterEach(async () => {
 });
 
 async function setup(
-	responses: string[],
+	responses: Array<string>,
 	tokensPerSecond = 100_000,
 	presets: PresetCatalog = { entries: new Map(), valid: new Map() },
 	telemetry?: TelemetryContext,
@@ -58,7 +49,7 @@ async function setup(
 	models.setProvider(faux.provider);
 	const durableRegistry = createRegistry();
 	durableRegistry.install(CodingTools);
-	if (codemodeExtension !== undefined) durableRegistry.install(codemodeExtension);
+	if (codemodeExtension !== undefined) {durableRegistry.install(codemodeExtension);}
 	durableRegistry.install(SubagentTasksExtension);
 	const cwd = process.cwd();
 	const harness = await Harness.open(await openNodeSqliteStorage(join(directory, "session.sqlite")), {
@@ -141,9 +132,9 @@ describe("AgentService durable lifecycle", () => {
 		await service.setHerdrPaneCreationPending(true);
 		await service.setHerdrOutputVersion("pane-owner", 17);
 		const target = { tabId: "tab", paneId: "first-pane" };
-		const observed: unknown[] = [];
+		const observed: Array<unknown> = [];
 		const observation = await harness.observeDoc(PiManagedAgentsDoc, root.id, {
-			advance: (call) => { if (call.kind === "value") observed.push(call.value); },
+			advance: (call) => { if (call.kind === "value") {observed.push(call.value);} },
 			end: () => undefined,
 		}, BACKGROUND_CONTEXT);
 		try {
@@ -204,7 +195,7 @@ describe("AgentService durable lifecycle", () => {
 		const advance = vi.fn();
 		const observation = await harness.observeDoc(SubagentsDoc, root.id, { advance, end: () => undefined }, BACKGROUND_CONTEXT);
 		try {
-			for (let index = 0; index < 3; index++) await service.herdrDisplayAgents();
+			for (let index = 0; index < 3; index++) {await service.herdrDisplayAgents();}
 			expect(advance).not.toHaveBeenCalled();
 		} finally {
 			observation?.detach();
@@ -219,7 +210,7 @@ describe("AgentService durable lifecycle", () => {
 			fauxAssistantMessage("Done with the shared work."),
 		]);
 		const first = await service.spawn("display-worker", undefined, "Begin work.");
-		const accepted = (await service.herdrDisplayAgents())[0]!;
+		const accepted = (await service.herdrDisplayAgents())[0];
 		expect(accepted).toMatchObject({ name: "display-worker", conversationId: first.conversationId, active: true });
 		expect(accepted.workKey).toEqual(expect.any(String));
 		expect(await service.herdrAgents()).toEqual([]);
@@ -228,9 +219,9 @@ describe("AgentService durable lifecycle", () => {
 			const live = await harness.snapshot(LiveDoc, child.id, BACKGROUND_CONTEXT);
 			expect(live?.tools?.length).toBe(1);
 		});
-		const running = (await service.herdrDisplayAgents())[0]!;
+		const running = (await service.herdrDisplayAgents())[0];
 		const inputs = (await child.entries({ order: "ascending" }, 100, undefined, BACKGROUND_CONTEXT)).items.filter(UserEntry.is);
-		expect(running.workStart).toBe(inputs[0]!.id);
+		expect(running.workStart).toBe(inputs[0].id);
 		expect(running.workKey).toBe(accepted.workKey);
 		expect(running.workOrder).toBe(first.reporterTaskId);
 
@@ -246,7 +237,7 @@ describe("AgentService durable lifecycle", () => {
 		faux.setResponses([fauxAssistantMessage("x".repeat(500))]);
 		const next = await service.send("display-worker", "A new work period.");
 		await vi.waitFor(async () => {
-			const summary = (await service.herdrDisplayAgents())[0]!;
+			const summary = (await service.herdrDisplayAgents())[0];
 			expect(summary.workKey).not.toBe(running.workKey);
 			expect(summary.workStart).toBeGreaterThan(running.workStart!);
 		});
@@ -264,10 +255,10 @@ describe("AgentService durable lifecycle", () => {
 		await vi.waitFor(async () => expect((await service.status("legacy-display")).active).toBe(true));
 		const live = await harness.snapshot(LiveDoc, spawned.conversationId, BACKGROUND_CONTEXT);
 		await root.commit(async (tx) => {
-			const agent = (await tx.doc(SubagentsDoc, root.id)).agents["legacy-display"]!;
-			for (const field of ["workKey", "workStart", "workReporterTaskIds"]) delete agent[field];
+			const agent = (await tx.doc(SubagentsDoc, root.id)).agents["legacy-display"];
+			for (const field of ["workKey", "workStart", "workReporterTaskIds"]) {delete agent[field];}
 		}, BACKGROUND_CONTEXT);
-		const migrated = (await service.herdrDisplayAgents())[0]!;
+		const migrated = (await service.herdrDisplayAgents())[0];
 		expect(migrated).toMatchObject({ active: true, workStart: live!.run!.first });
 		expect(migrated.workKey).toMatch(/^legacy:/);
 		expect(migrated.workOrder).toBe(spawned.reporterTaskId);
@@ -296,8 +287,8 @@ describe("AgentService durable lifecycle", () => {
 		await root.commit(async (tx) => {
 			const state = await tx.doc(SubagentsDoc, root.id);
 			const taskId = await tx.createTask(WaitingReporter, original.input, { ownership: { kind: "conversation" }, background: true });
-			state.agents["report-only"]!.workReporterTaskIds!.push(taskId);
-			state.agents["report-only"]!.reporterTaskIds.push(taskId);
+			state.agents["report-only"].workReporterTaskIds!.push(taskId);
+			state.agents["report-only"].reporterTaskIds.push(taskId);
 		}, BACKGROUND_CONTEXT);
 		expect((await service.herdrDisplayAgents())[0]?.active).toBe(false);
 		expect(await service.pendingReports()).toHaveLength(1);
@@ -315,7 +306,7 @@ describe("AgentService durable lifecycle", () => {
 			const taskId = await tx.createTask(WaitingReporter, { requestId: "not-submitted-yet" }, {
 				ownership: { kind: "conversation" }, background: true,
 			});
-			state.agents["report-only"]!.workReporterTaskIds!.push(taskId);
+			state.agents["report-only"].workReporterTaskIds!.push(taskId);
 			return taskId;
 		}, BACKGROUND_CONTEXT);
 		expect((await service.herdrDisplayAgents())[0]?.active).toBe(true);
@@ -429,9 +420,9 @@ describe("AgentService durable lifecycle", () => {
 
 		const first = await service.spawn("steering-worker", undefined, "Start the first request.");
 		const child = await harness.conversation(first.conversationId, BACKGROUND_CONTEXT);
-		if (child === undefined) throw new Error("Expected the managed child conversation.");
+		if (child === undefined) {throw new Error("Expected the managed child conversation.");}
 
-		const deadline = Date.now() + 5_000;
+		const deadline = Date.now() + 5000;
 		let toolCallVisible = false;
 		while (Date.now() < deadline) {
 			const view = await child.context(BACKGROUND_CONTEXT);
@@ -442,7 +433,7 @@ describe("AgentService durable lifecycle", () => {
 					&& message.content.some((part) => part.type === "toolCall" && part.name === "bash"),
 				),
 			);
-			if (toolCallVisible) break;
+			if (toolCallVisible) {break;}
 			await new Promise((resolve) => setTimeout(resolve, 10));
 		}
 		expect(toolCallVisible).toBe(true);
@@ -502,8 +493,8 @@ describe("AgentService durable lifecycle", () => {
 		await harness.waitForTask(sent.reporterTaskId, BACKGROUND_CONTEXT);
 		const reports = await service.pendingReports();
 		expect(reports).toHaveLength(2);
-		for (const report of reports) await service.markReportDelivered(report.id);
-		for (const report of reports) await service.markReportDelivered(report.id);
+		for (const report of reports) {await service.markReportDelivered(report.id);}
+		for (const report of reports) {await service.markReportDelivered(report.id);}
 
 		const reused = await service.status("researcher");
 		expect(reused.conversationId).toBe(spawned.conversationId);
@@ -531,12 +522,12 @@ describe("AgentService durable lifecycle", () => {
 		const spawned = await service.spawn("footer-worker", undefined, "Read the footer test file.");
 		await harness.waitForTask(spawned.reporterTaskId, BACKGROUND_CONTEXT);
 		const sent = await service.send("footer-worker", "Check one more detail.");
-		const deadline = Date.now() + 5_000;
+		const deadline = Date.now() + 5000;
 		let summary;
 		while (Date.now() < deadline) {
 			const summaries = await service.footerSummaries();
 			summary = summaries.find(({ name }) => name === "footer-worker");
-			if (faux.state.callCount >= 3 && summary?.turns === 2 && summary.toolUses === 1) break;
+			if (faux.state.callCount >= 3 && summary?.turns === 2 && summary.toolUses === 1) {break;}
 			await new Promise((resolve) => setTimeout(resolve, 10));
 		}
 
@@ -747,12 +738,12 @@ describe("AgentService durable lifecycle", () => {
 			const child = await harness.conversation(conversationId, BACKGROUND_CONTEXT);
 			await child!.commit(async (tx) => {
 				const state = await tx.doc(UsageDoc, conversationId);
-				state.models["faux/faux-parent"] = usage(input, cost) as never;
+				state.models["faux/faux-parent"] = usage(input, cost);
 			}, BACKGROUND_CONTEXT);
 		}
 		await root.commit(async (tx) => {
 			const state = await tx.doc(UsageDoc, root.id);
-			state.models["faux/faux-parent"] = usage(999, 99) as never;
+			state.models["faux/faux-parent"] = usage(999, 99);
 		}, BACKGROUND_CONTEXT);
 
 		const stats = await service.stats();
@@ -833,10 +824,10 @@ describe("AgentService durable lifecycle", () => {
 		await service.stop("pinned-agent");
 		await harness.waitForTask(pinned.reporterTaskId, BACKGROUND_CONTEXT);
 		for (const report of await service.pendingReports()) {
-			if (report.agentName === "pinned-agent") await service.markReportDelivered(report.id);
+			if (report.agentName === "pinned-agent") {await service.markReportDelivered(report.id);}
 		}
 
-		const deadline = Date.now() + 3_000;
+		const deadline = Date.now() + 3000;
 		while (!(await service.status("resumable")).active && Date.now() < deadline) {
 			await new Promise((resolve) => setTimeout(resolve, 10));
 		}
@@ -846,7 +837,7 @@ describe("AgentService durable lifecycle", () => {
 		expect(displayBeforeRestart.workStart).toEqual(expect.any(Number));
 
 		const openIndex = openHarnesses.indexOf(harness);
-		if (openIndex >= 0) openHarnesses.splice(openIndex, 1);
+		if (openIndex >= 0) {openHarnesses.splice(openIndex, 1);}
 		await harness.close(BACKGROUND_CONTEXT);
 		faux.appendResponses([fauxAssistantMessage("Recovered after restart.")]);
 
