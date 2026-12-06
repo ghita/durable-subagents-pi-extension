@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { importWorkflowModuleSnapshots, type WorkflowSourceFile } from "./workflow-module-loader.ts";
-import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const APPROVALS_FILENAME = "project-workflow-approvals.json";
 const APPROVALS_SCHEMA_VERSION = 1;
@@ -284,7 +284,7 @@ async function inspectWorkflows(cwd: string, agentDirectory: string): Promise<st
 	if (!allApproved) {
 		lines.push(
 			"",
-			"No workflow module was evaluated. Run /workflows approve to review and approve this complete file set.",
+			"No workflow module was evaluated. Run /agents workflows approve to review and approve this complete file set.",
 			"Approval permits evaluation of each listed module and execution of code it imports; project workflow code is not sandboxed.",
 		);
 		return lines.join("\n");
@@ -308,7 +308,7 @@ async function approveWorkflows(context: ExtensionContext, agentDirectory: strin
 	const directory = projectPath(context.cwd);
 	const files = await discoverProjectWorkflowFiles(directory);
 	if (files.length === 0) return `No JavaScript or TypeScript workflow files found under ${join(directory, ".agents", "workflows")}.`;
-	if (!context.hasUI) return "Workflow approval requires an interactive confirmation. Run /workflows approve in Pi with UI enabled.";
+	if (!context.hasUI) return "Workflow approval requires an interactive confirmation. Run /agents workflows approve in Pi with UI enabled.";
 
 	const store = await readApprovalStore(agentDirectory);
 	const previous = store.projects[directory] ?? {};
@@ -326,35 +326,28 @@ async function approveWorkflows(context: ExtensionContext, agentDirectory: strin
 	const latest = await discoverProjectWorkflowFiles(directory);
 	if (JSON.stringify(latest.map(({ relativePath, sha256 }) => [relativePath, sha256])) !==
 		JSON.stringify(files.map(({ relativePath, sha256 }) => [relativePath, sha256]))) {
-		return "Workflow files changed while confirmation was open. Nothing was approved; run /workflows to review the current file set.";
+		return "Workflow files changed while confirmation was open. Nothing was approved; run /agents workflows to review the current file set.";
 	}
 	const approvals: Record<string, string> = {};
 	for (const file of latest) approvals[file.relativePath] = file.sha256;
 	store.projects[directory] = approvals;
 	await writeApprovalStore(agentDirectory, store);
-	return `Approved ${latest.length} project workflow file${latest.length === 1 ? "" : "s"} for ${directory}. Use /workflows to inspect approved definitions.`;
+	return `Approved ${latest.length} project workflow file${latest.length === 1 ? "" : "s"} for ${directory}. Use /agents workflows to inspect approved definitions.`;
 }
 
-/** Register the isolated project-local workflow discovery/approval command. */
-export function registerProjectWorkflows(pi: ExtensionAPI): void {
-	(globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow }).defineWorkflow = defineWorkflow;
-	pi.registerCommand("workflows", {
-		description: "Discover, approve, and inspect project-local JavaScript/TypeScript workflows.",
-		handler: async (args, context) => {
-			try {
-				const action = args.trim() || "list";
-				if (action !== "list" && action !== "approve") {
-					context.ui.notify("Usage: /workflows [list|approve]", "error");
-					return;
-				}
-				const agentDirectory = getAgentDir();
-				const message = action === "approve"
-					? await approveWorkflows(context, agentDirectory)
-					: await inspectWorkflows(context.cwd, agentDirectory);
-				context.ui.notify(message, "info");
-			} catch (error) {
-				context.ui.notify(error instanceof Error ? error.message : String(error), "error");
-			}
-		},
-	});
+export function getProjectWorkflowCompletions(prefix: string): Array<{ value: string; label: string }> | null {
+	const tail = prefix.slice("workflows".length).trimStart();
+	const options = ["list", "approve"];
+	const matches = options.filter((option) => option.startsWith(tail));
+	return matches.length === 0 ? null : matches.map((option) => ({ value: `workflows ${option}`, label: option }));
+}
+
+/** Handle workflow discovery and approval through `/agents workflows`. */
+export async function handleProjectWorkflows(args: string, context: ExtensionContext): Promise<string> {
+	const action = args.trim() || "list";
+	if (action !== "list" && action !== "approve") throw new Error("Usage: /agents workflows [list|approve]");
+	const agentDirectory = getAgentDir();
+	return action === "approve"
+		? approveWorkflows(context, agentDirectory)
+		: inspectWorkflows(context.cwd, agentDirectory);
 }

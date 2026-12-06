@@ -3,9 +3,9 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
-import { defineWorkflow, discoverProjectWorkflowFiles, registerProjectWorkflows } from "../src/project-workflows.ts";
+import { defineWorkflow, discoverProjectWorkflowFiles, getProjectWorkflowCompletions, handleProjectWorkflows } from "../src/project-workflows.ts";
 
 const temporaryDirectories: string[] = [];
 let priorAgentDirectory: string | undefined;
@@ -18,7 +18,6 @@ async function temporaryDirectory(prefix: string): Promise<string> {
 
 function extension(projectDirectory: string, agentDirectory: string, confirmed = false) {
 	process.env.PI_CODING_AGENT_DIR = agentDirectory;
-	const commands = new Map<string, { handler(args: string, context: ExtensionContext): Promise<void> }>();
 	const notifications: string[] = [];
 	const confirmations: Array<{ title: string; message: string }> = [];
 	const context = {
@@ -32,14 +31,11 @@ function extension(projectDirectory: string, agentDirectory: string, confirmed =
 			},
 		},
 	} as unknown as ExtensionContext;
-	const pi = {
-		registerCommand: (name: string, command: { handler(args: string, context: ExtensionContext): Promise<void> }) => commands.set(name, command),
-	} as unknown as ExtensionAPI;
-	registerProjectWorkflows(pi);
 	return {
 		async run(args = "list") {
-			await commands.get("workflows")!.handler(args, context);
-			return notifications.at(-1)!;
+			const result = await handleProjectWorkflows(args, context);
+			notifications.push(result);
+			return result;
 		},
 		confirmations,
 	};
@@ -54,6 +50,11 @@ afterEach(async () => {
 priorAgentDirectory = process.env.PI_CODING_AGENT_DIR;
 
 describe("project-local workflow discovery and approval", () => {
+	it("completes workflow subcommands under /agents", () => {
+		expect(getProjectWorkflowCompletions("workflows ")?.map((item) => item.label)).toEqual(["list", "approve"]);
+		expect(getProjectWorkflowCompletions("workflows app")?.map((item) => item.value)).toEqual(["workflows approve"]);
+	});
+
 	it("validates and brands definitions through defineWorkflow", () => {
 		const definition = defineWorkflow({ name: "review", description: "Review changes", run: async () => "done" });
 		expect(definition.name).toBe("review");
@@ -288,22 +289,20 @@ describe("project-local workflow discovery and approval", () => {
 		const extensionUrl = pathToFileURL(resolve("src/project-workflows.ts")).href;
 		const script = `
 			import { writeFile } from "node:fs/promises";
-			import { registerProjectWorkflows } from ${JSON.stringify(extensionUrl)};
+			import { handleProjectWorkflows } from ${JSON.stringify(extensionUrl)};
 			process.env.PI_CODING_AGENT_DIR = ${JSON.stringify(agentDirectory)};
 			const notifications = [];
-			let command;
-			registerProjectWorkflows({ registerCommand: (_name, options) => { command = options; } });
 			const context = {
 				cwd: ${JSON.stringify(projectDirectory)},
 				hasUI: true,
 				ui: { confirm: async () => true, notify: (message) => notifications.push(message) },
 			};
-			await command.handler("approve", context);
-			await command.handler("list", context);
+			notifications.push(await handleProjectWorkflows("approve", context));
+			notifications.push(await handleProjectWorkflows("list", context));
 			const firstListing = notifications.at(-1);
 			await writeFile(${JSON.stringify(workflowPath)}, "module.exports = defineWorkflow({ name: 'commonjs', description: 'CommonJS version two', run: () => undefined });", "utf8");
-			await command.handler("approve", context);
-			await command.handler("list", context);
+			notifications.push(await handleProjectWorkflows("approve", context));
+			notifications.push(await handleProjectWorkflows("list", context));
 			console.log(JSON.stringify({ firstListing, secondListing: notifications.at(-1) }));
 		`;
 		const output = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { encoding: "utf8" });

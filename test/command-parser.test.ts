@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { parseAgentsCommand } from "../src/command-parser.ts";
 
 describe("/agents command parsing", () => {
+	it("routes workflow subcommands through /agents", () => {
+		expect(parseAgentsCommand("workflows")).toEqual({ action: "workflows", args: "" });
+		expect(parseAgentsCommand("workflows approve")).toEqual({ action: "workflows", args: "approve" });
+	});
+
 	it("accepts install without arguments", () => {
 		expect(parseAgentsCommand("install")).toEqual({ action: "install" });
 		expect(() => parseAgentsCommand("install now")).toThrow(/Unexpected arguments/);
