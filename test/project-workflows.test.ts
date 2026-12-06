@@ -7,19 +7,22 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import { defineWorkflow, discoverProjectWorkflowFiles, getProjectWorkflowCompletions, handleProjectWorkflows } from "../src/project-workflows.ts";
 
-const temporaryDirectories: string[] = [];
-let priorAgentDirectory: string | undefined;
+/* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/require-safety-comment-for-type-assertion, quality/no-chained-type-assertions, typescript/no-unsafe-type-assertion, typescript/no-unsafe-type-assertion */
+const temporaryDirectories: Array<string> = [];
+const priorAgentDirectory = process.env.PI_CODING_AGENT_DIR;
 
 async function temporaryDirectory(prefix: string): Promise<string> {
 	const directory = await mkdtemp(join(tmpdir(), prefix));
 	temporaryDirectories.push(directory);
+
 	return directory;
 }
 
 function extension(projectDirectory: string, agentDirectory: string, confirmed = false) {
 	process.env.PI_CODING_AGENT_DIR = agentDirectory;
-	const notifications: string[] = [];
+	const notifications: Array<string> = [];
 	const confirmations: Array<{ title: string; message: string }> = [];
+
 	const context = {
 		cwd: projectDirectory,
 		hasUI: true,
@@ -27,14 +30,17 @@ function extension(projectDirectory: string, agentDirectory: string, confirmed =
 			notify: (message: string) => notifications.push(message),
 			confirm: async (title: string, message: string) => {
 				confirmations.push({ title, message });
+
 				return confirmed;
 			},
 		},
 	} as unknown as ExtensionContext;
+
 	return {
 		async run(args = "list") {
 			const result = await handleProjectWorkflows(args, context);
 			notifications.push(result);
+
 			return result;
 		},
 		confirmations,
@@ -43,11 +49,11 @@ function extension(projectDirectory: string, agentDirectory: string, confirmed =
 
 afterEach(async () => {
 	await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
-	if (priorAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR;
-	else process.env.PI_CODING_AGENT_DIR = priorAgentDirectory;
+
+	if (priorAgentDirectory === undefined) {delete process.env.PI_CODING_AGENT_DIR;}
+	else {process.env.PI_CODING_AGENT_DIR = priorAgentDirectory;}
 });
 
-priorAgentDirectory = process.env.PI_CODING_AGENT_DIR;
 
 describe("project-local workflow discovery and approval", () => {
 	it("completes workflow subcommands under /agents", () => {
@@ -72,6 +78,7 @@ describe("project-local workflow discovery and approval", () => {
 		await writeFile(join(workflows, "ignored.md"), "not executable", "utf8");
 		const externalDirectory = await temporaryDirectory("pi-workflow-external-");
 		await writeFile(join(externalDirectory, "outside.ts"), "export default 3;", "utf8");
+
 		try {
 			await symlink(externalDirectory, join(workflows, "linked-directory"), "junction");
 			await symlink(join(externalDirectory, "outside.ts"), join(workflows, "linked-file.ts"), "file");
@@ -143,17 +150,20 @@ describe("project-local workflow discovery and approval", () => {
 		const swappedMarker = join(projectDirectory, "swapped-evaluated.txt");
 		const workflowPath = join(workflowDirectory, "snapshot.js");
 		const helperPath = join(workflowDirectory, "helper.js");
+
 		const verifiedSource = [
 			`import { helper } from "./helper.js";`,
 			`import { writeFileSync } from "node:fs";`,
 			`writeFileSync(${JSON.stringify(safeMarker)}, "approved bytes");`,
 			`export const content = helper;`,
 		].join("\n");
+
 		const verifiedHelper = [
 			`import { writeFileSync } from "node:fs";`,
 			`writeFileSync(${JSON.stringify(helperMarker)}, "verified helper");`,
 			`export const helper = "verified snapshot";`,
 		].join("\n");
+
 		await writeFile(workflowPath, verifiedSource, "utf8");
 		await writeFile(helperPath, verifiedHelper, "utf8");
 		const verifiedFiles = await discoverProjectWorkflowFiles(projectDirectory);
@@ -162,18 +172,21 @@ describe("project-local workflow discovery and approval", () => {
 
 		// Run in a native Node process: Vitest's own module transform does not use Node loader hooks.
 		const loaderUrl = pathToFileURL(resolve("src/workflow-module-loader.ts")).href;
+
 		const sourceInputs = verifiedFiles.map((file) => ({
 			path: file.path,
 			relativePath: file.relativePath,
 			sha256: file.sha256,
 			source: file.source.toString("base64"),
 		}));
+
 		const script = `
 			import { importWorkflowModuleSnapshots } from ${JSON.stringify(loaderUrl)};
 			const inputs = ${JSON.stringify(sourceInputs)}.map((file) => ({ ...file, source: Buffer.from(file.source, "base64") }));
 			const result = await importWorkflowModuleSnapshots(inputs, ${JSON.stringify(projectDirectory)});
 			console.log(JSON.stringify(result.map(({ file, namespace, error }) => ({ file, content: namespace?.content ?? namespace?.helper, error }))));
 		`;
+
 		const output = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { encoding: "utf8" });
 		expect(JSON.parse(output)).toEqual([
 			{ file: ".agents/workflows/helper.js", content: "verified snapshot" },
@@ -192,6 +205,7 @@ describe("project-local workflow discovery and approval", () => {
 		const changedPath = join(workflowDirectory, "changed.mjs");
 		const deferredEsmPath = join(workflowDirectory, "deferred.mjs");
 		const deferredCjsPath = join(workflowDirectory, "deferred.cjs");
+
 		const deferredImport = [
 			"globalThis.__lateResults ??= [];",
 			"setTimeout(async () => {",
@@ -201,6 +215,7 @@ describe("project-local workflow discovery and approval", () => {
 			"  }",
 			"}, 100);",
 		];
+
 		await writeFile(changedPath, "globalThis.__approvedChangedExecuted = true; export const version = 'approved';", "utf8");
 		await writeFile(deferredEsmPath, [...deferredImport, "export const ready = true;"].join("\n"), "utf8");
 		await writeFile(deferredCjsPath, [...deferredImport, "module.exports = { ready: true };"].join("\n"), "utf8");
@@ -208,12 +223,14 @@ describe("project-local workflow discovery and approval", () => {
 
 		// Run in native Node: after initial imports finish, add an unapproved target before timers fire.
 		const loaderUrl = pathToFileURL(resolve("src/workflow-module-loader.ts")).href;
+
 		const sourceInputs = verifiedFiles.map((file) => ({
 			path: file.path,
 			relativePath: file.relativePath,
 			sha256: file.sha256,
 			source: file.source.toString("base64"),
 		}));
+
 		const script = `
 			import { writeFile } from "node:fs/promises";
 			import { importWorkflowModuleSnapshots } from ${JSON.stringify(loaderUrl)};
@@ -230,6 +247,7 @@ describe("project-local workflow discovery and approval", () => {
 				addedExecuted: globalThis.__lateUnapprovedExecuted === true,
 			}));
 		`;
+
 		const output = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { encoding: "utf8" });
 		expect(JSON.parse(output)).toEqual({
 			errors: 0,
@@ -287,6 +305,7 @@ describe("project-local workflow discovery and approval", () => {
 		await writeFile(workflowPath, "module.exports = defineWorkflow({ name: 'commonjs', description: 'CommonJS version one', run: () => undefined });", "utf8");
 
 		const extensionUrl = pathToFileURL(resolve("src/project-workflows.ts")).href;
+
 		const script = `
 			import { writeFile } from "node:fs/promises";
 			import { handleProjectWorkflows } from ${JSON.stringify(extensionUrl)};
@@ -305,6 +324,7 @@ describe("project-local workflow discovery and approval", () => {
 			notifications.push(await handleProjectWorkflows("list", context));
 			console.log(JSON.stringify({ firstListing, secondListing: notifications.at(-1) }));
 		`;
+
 		const output = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { encoding: "utf8" });
 		const listings = JSON.parse(output) as { firstListing: string; secondListing: string };
 		expect(listings.firstListing).toContain("CommonJS version one");

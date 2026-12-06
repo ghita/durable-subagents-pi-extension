@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
-import type { AgentToolUpdateCallback, CustomMessageEntry, ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { AgentToolUpdateCallback, CustomMessageEntry, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { AgentFooterController } from "./footer.ts";
 import { getAgentCompletions } from "./autocomplete.ts";
@@ -16,7 +16,7 @@ import { getProjectWorkflowCompletions, handleProjectWorkflows } from "./project
 export interface DurableSubagentsContext {
 	mode: ExtensionContext["mode"];
 	hasUI: boolean;
-	ui: Pick<ExtensionContext["ui"], "notify" | "setFooter">;
+	ui: Pick<ExtensionContext["ui"], "notify" | "setFooter"> & { confirm?(title: string, message: string): Promise<boolean> };
 	cwd: string;
 	sessionManager: Pick<ExtensionContext["sessionManager"], "getSessionFile" | "getEntries" | "getCwd" | "getLeafId" | "getSessionName">;
 	modelRegistry?: ExtensionContext["modelRegistry"];
@@ -325,7 +325,8 @@ export default async function durableSubagents(
 	pi.registerCommand("agents", {
 		description: `Manage persistent named background agents. ${presetGuidance}`,
 		getArgumentCompletions: async (prefix) => {
-			if (/^workflows(?:\s|$)/.test(prefix)) return getProjectWorkflowCompletions(prefix);
+			if (/^workflows(?:\s|$)/.test(prefix)) {return getProjectWorkflowCompletions(prefix);}
+
 			if (/^herdr\s+panes\s/.test(prefix)) {
 				const match = prefix.match(/^(herdr\s+panes\s+)(\d*)$/);
 
@@ -353,7 +354,7 @@ export default async function durableSubagents(
 			await notifyCommand(context, async () => {
 				const command = parseAgentsCommand(args);
 
-				if (command.action === "workflows") return handleProjectWorkflows(command.args, context as unknown as ExtensionContext);
+				if (command.action === "workflows") {return handleProjectWorkflows(command.args, context);}
 
 				if (command.action === "help") {return `${formatHelp(presetCatalog)}
 /agents herdr panes [K] - show or set the current tab's agent-display budget (default 3; 0 disables displays).`;}
