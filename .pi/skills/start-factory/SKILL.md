@@ -46,6 +46,7 @@ Assign implementation to a **fresh** `factory-implement` agent. Give it the user
 - read repository instructions and trace the relevant implementation before editing;
 - preserve pre-existing changes and limit edits/staging/commits to task files;
 - add or update appropriate tests, run relevant checks, and inspect its diff;
+- before marking implementation complete or creating the implementation commit, run both `npm run typecheck` and `npm run lint`; if either fails, fix the implementation or report the blocker and do not commit or mark the implementation complete;
 - make a verified implementation commit using the branch-slug subject prefix;
 - not perform the independent review or publish a PR.
 
@@ -55,7 +56,7 @@ Do not ask a Foreman or owner agent to implement or supervise the implementer. W
 
 Use a separate `review` agent for the first review. For an issue-based task, give it the canonical issue URL and require it to independently run `gh issue view <canonical-issue-url> --json title,body,comments,labels,state,url` before reviewing, read the complete result plus relevant linked context, and assess the implementation against the issue's acceptance criteria. It must not rely only on the Feature Owner's or implementer's summary. If the issue is inaccessible or materially differs from the assigned acceptance criteria, it must stop and report that to the Feature Owner rather than review against an incomplete or conflicting specification. For a direct task, the reviewer uses the Feature Owner-approved task specification. Then it must inspect the implementation diff against its base for correctness, regressions, security, and missing tests, and return actionable findings with evidence. The reviewer must not edit files or the GitHub issue. Wait for its report; if the reviewer is unavailable, stop and ask the user rather than claiming review occurred.
 
-Evaluate each finding against the task and code. Send only confirmed, actionable findings to the **same implementation agent** that made the change. For each fix round, the implementer must run relevant checks, inspect the diff, and make a separate branch-slug-prefixed commit for each independently addressable fix. Do not commit rejected or speculative findings; record concise reasons for rejecting them.
+Evaluate each finding against the task and code. Send only confirmed, actionable findings to the **same implementation agent** that made the change. For each fix round, the implementer must run relevant checks, inspect the diff, rerun `npm run typecheck` and `npm run lint`, and make a separate branch-slug-prefixed commit for each independently addressable fix. If either required check fails, do not commit or mark the fix complete. Do not commit rejected or speculative findings; record concise reasons for rejecting them.
 
 The review-fix process is bounded to **two fix rounds**:
 
