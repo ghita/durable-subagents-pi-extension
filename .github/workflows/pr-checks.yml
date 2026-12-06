@@ -25,6 +25,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Build the runtime package declarations
+        run: npm run build:runtime
+
       - name: Lint
         run: npm run lint
 
