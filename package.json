@@ -51,6 +51,9 @@
     "typecheck": "npm run build:runtime && tsc --noEmit",
     "lint": "oxlint",
     "check:runtime-package": "npm run build:runtime && node scripts/check-runtime-package.mjs",
+    "publish:runtime-if-needed": "node scripts/publish-runtime-if-needed.mjs",
+    "publish:extension-if-needed": "node scripts/publish-extension-if-needed.mjs",
+    "smoke:published-npm": "node scripts/published-npm-smoke.mjs",
     "test:model-bridge": "node --experimental-strip-types test/model-bridge-smoke.ts"
   },
   "peerDependencies": {

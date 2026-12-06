@@ -1,0 +1,270 @@
+/* oxlint-disable anti-slop/require-readable-spacing, anti-slop/no-runtime-typeof */
+import { spawn, spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { npmExecutable, waitForExactNpmVersion } from "./npm-release.mjs";
+
+export function hasAgentsCommand(commands) {
+	return Array.isArray(commands)
+		&& commands.some((command) => command?.name === "agents" && command?.source === "extension");
+}
+
+export function hasAgentsHelpNotify(records) {
+	return Array.isArray(records) && records.some((record) => {
+		if (record?.type !== "extension_ui_request" || record?.method !== "notify") {return false;}
+		const text = typeof record.message === "string" ? record.message : "";
+		return text.includes("Manage persistent named background agents") || text.includes("/agents help");
+	});
+}
+
+export function getCredentialFreeEnvironment(base = process.env, offline = true) {
+	const env = { ...base, NO_COLOR: "1" };
+	if (offline) {env.PI_OFFLINE = "1";} else {delete env.PI_OFFLINE;}
+	for (const name of [
+		"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+		"OPENAI_API_KEY", "AZURE_OPENAI_API_KEY",
+		"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY",
+		"OPENROUTER_API_KEY", "GROQ_API_KEY", "MISTRAL_API_KEY",
+		"COHERE_API_KEY", "DEEPSEEK_API_KEY", "XAI_API_KEY",
+		"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+	]) {
+		delete env[name];
+	}
+	return env;
+}
+
+function captured(command, args, options = {}) {
+	const result = spawnSync(command, args, { encoding: "utf8", ...options });
+	if (result.error) {
+		throw new Error(`Failed to start ${command}: ${result.error.message ?? String(result.error)}`);
+	}
+	if (result.status !== 0) {
+		const output = [result.stdout ?? "", result.stderr ?? ""].filter(Boolean).join("\n").trim();
+		throw new Error(`${command} ${args.join(" ")} failed (exit ${result.status ?? "unknown"}).${output ? `\n${output}` : ""}`);
+	}
+	return result;
+}
+
+function formatCapture(label, text) {
+	const value = text?.trim();
+	return `${label}:\n${value || "<empty>"}`;
+}
+
+function smokeFailure(reason, { stdout = "", stderr = "", records = [] } = {}) {
+	const protocol = records.length === 0
+		? "<no protocol records>"
+		: records.map((record) => JSON.stringify(record)).join("\n");
+	return new Error([
+		`Published npm smoke failure: ${reason}`,
+		formatCapture("stdout", stdout),
+		formatCapture("stderr", stderr),
+		formatCapture("RPC records", protocol),
+	].join("\n\n"));
+}
+
+async function installLatestPi(tempDirectory) {
+	const cliDirectory = join(tempDirectory, "pi-cli");
+	const npm = npmExecutable();
+	process.stdout.write("Installing latest available Pi CLI (@earendil-works/pi-coding-agent@latest)...\n");
+	captured(npm, ["install", "--prefix", cliDirectory, "@earendil-works/pi-coding-agent@latest", "--no-audit", "--no-fund"], {
+		cwd: tempDirectory,
+		timeout: 2 * 60 * 1000,
+	});
+
+	const piPackageDirectory = join(cliDirectory, "node_modules", "@earendil-works", "pi-coding-agent");
+	const piManifest = JSON.parse(await readFile(join(piPackageDirectory, "package.json"), "utf8"));
+	const piBin = join(cliDirectory, "node_modules", ".bin", process.platform === "win32" ? "pi.cmd" : "pi");
+	const version = captured(piBin, ["--version"], {
+		cwd: tempDirectory,
+		timeout: 30 * 1000,
+		env: getCredentialFreeEnvironment(),
+	});
+	const cliVersionText = (version.stdout ?? "").trim();
+	process.stdout.write(`Resolved Pi CLI version: ${piManifest.version} (pi --version: ${cliVersionText || "<empty>"})\n`);
+
+	return { piBin, piVersion: piManifest.version };
+}
+
+function piInstallPackage(piBin, agentDirectory, packageSpec) {
+	process.stdout.write(`Installing exact extension package via Pi: npm:${packageSpec}\n`);
+	const env = getCredentialFreeEnvironment({ ...process.env, PI_CODING_AGENT_DIR: agentDirectory }, false);
+	const result = spawnSync(piBin, ["--agent-dir", agentDirectory, "install", `npm:${packageSpec}`], {
+		cwd: agentDirectory,
+		env,
+		encoding: "utf8",
+		timeout: 2 * 60 * 1000,
+	});
+	if (result.error) {
+		throw new Error(`Failed to start Pi package install: ${result.error.message ?? String(result.error)}`);
+	}
+	if (result.status !== 0) {
+		const output = [result.stdout ?? "", result.stderr ?? ""].filter(Boolean).join("\n").trim();
+		throw new Error(`Pi package install failed for npm:${packageSpec} (exit ${result.status ?? "unknown"}).${output ? `\n${output}` : ""}`);
+	}
+	process.stdout.write(`Pi package install completed:\n${(result.stdout ?? "").trim() || "<empty>"}\n`);
+}
+
+async function runRpcSmoke(piBin, agentDirectory, timeoutMs = 60 * 1000) {
+	const env = getCredentialFreeEnvironment({ ...process.env, PI_CODING_AGENT_DIR: agentDirectory });
+	const child = spawn(piBin, ["--agent-dir", agentDirectory, "--mode", "rpc", "--no-session", "--no-approve"], {
+		cwd: agentDirectory,
+		env,
+		stdio: ["pipe", "pipe", "pipe"],
+	});
+
+	let stdout = "";
+	let stderr = "";
+	let stdoutBuffer = "";
+	const records = [];
+	let getCommandsResponse = undefined;
+	let promptResponse = undefined;
+	let notifySeen = false;
+	let finished = false;
+	let finishResolve;
+	let finishReject;
+	const finishedPromise = new Promise((resolve, reject) => {
+		finishResolve = resolve;
+		finishReject = reject;
+	});
+
+	const fail = (reason) => {
+		if (finished) {return;}
+		finished = true;
+		finishReject(smokeFailure(reason, { stdout, stderr, records }));
+	};
+
+	const evaluate = () => {
+		if (finished) {return;}
+		if (getCommandsResponse !== undefined && promptResponse !== undefined && notifySeen) {
+			finished = true;
+			finishResolve();
+		}
+	};
+
+	child.stdout.setEncoding("utf8");
+	child.stdout.on("data", (chunk) => {
+		stdout += chunk;
+		stdoutBuffer += chunk;
+		let newline;
+		while ((newline = stdoutBuffer.indexOf("\n")) !== -1) {
+			let line = stdoutBuffer.slice(0, newline);
+			stdoutBuffer = stdoutBuffer.slice(newline + 1);
+			if (line.endsWith("\r")) {line = line.slice(0, -1);}
+			if (!line.trim()) {continue;}
+			let record;
+			try {
+				record = JSON.parse(line);
+			} catch {
+				fail(`Pi RPC emitted invalid JSONL on stdout: ${line}`);
+				return;
+			}
+			records.push(record);
+
+			if (record.type === "response" && record.id === "get-commands-1") {
+				getCommandsResponse = record;
+				if (!record.success) {
+					fail(`get_commands failed: ${record.error ?? "unknown RPC error"}`);
+					return;
+				}
+				const commands = record.data?.commands;
+				if (!hasAgentsCommand(commands)) {
+					fail(`get_commands did not include an extension command named "agents"`);
+					return;
+				}
+				try {
+					child.stdin.write(`${JSON.stringify({ id: "agents-help-1", type: "prompt", message: "/agents help" })}\n`);
+				} catch (error) {
+					fail(`Failed to send /agents help prompt: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			}
+
+			if (record.type === "response" && record.id === "agents-help-1") {
+				promptResponse = record;
+				if (!record.success) {
+					fail(`/agents help prompt failed: ${record.error ?? "unknown RPC error"}`);
+					return;
+				}
+				if (record.data?.disposition !== "handled") {
+					fail(`/agents help prompt was not handled; disposition was ${JSON.stringify(record.data?.disposition)}.`);
+					return;
+				}
+			}
+
+			if (record.type === "extension_ui_request" && record.method === "notify") {
+				const text = typeof record.message === "string" ? record.message : "";
+				if (text.includes("Manage persistent named background agents") || text.includes("/agents help")) {
+					notifySeen = true;
+				}
+			}
+			evaluate();
+		}
+	});
+
+	child.stderr.setEncoding("utf8");
+	child.stderr.on("data", (chunk) => {stderr += chunk;});
+	child.on("error", (error) => fail(`Failed to start Pi RPC: ${error.message}`));
+	child.on("exit", (code, signal) => {
+		if (!finished) {
+			fail(`Pi RPC exited before smoke verification completed (exit ${code ?? "unknown"}, signal ${signal ?? "none"}).`);
+		}
+	});
+
+	try {
+		child.stdin.write(`${JSON.stringify({ id: "get-commands-1", type: "get_commands" })}\n`);
+		const timeout = setTimeout(() => {
+			if (!finished) {
+				fail(`Timed out after ${Math.ceil(timeoutMs / 1000)}s waiting for get_commands and /agents help RPC verification.`);
+			}
+		}, timeoutMs);
+
+		await finishedPromise;
+		clearTimeout(timeout);
+		process.stdout.write("Published npm smoke verification passed: agents command and /agents help response verified.\n");
+	} finally {
+		try {child.stdin.end();} catch { /* stdin may already be closed. */ }
+		await new Promise((resolveExit) => {
+			if (child.exitCode !== null || child.signalCode !== null) {
+				resolveExit();
+				return;
+			}
+			const exitTimer = setTimeout(() => {
+				try {child.kill("SIGTERM");} catch { /* process may already have exited. */ }
+			}, 2 * 1000);
+			child.once("exit", () => {clearTimeout(exitTimer); resolveExit();});
+		});
+	}
+}
+
+export async function runPublishedNpmSmoke() {
+	const tempDirectory = await mkdtemp(join(tmpdir(), "pi-durable-subagents-npm-smoke-"));
+	try {
+		const extensionManifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+		const packageSpec = `${extensionManifest.name}@${extensionManifest.version}`;
+		process.stdout.write(`Waiting for exact published extension: ${packageSpec}\n`);
+		await waitForExactNpmVersion({ name: extensionManifest.name, version: extensionManifest.version });
+
+		const { piBin, piVersion } = await installLatestPi(tempDirectory);
+		const agentDirectory = join(tempDirectory, "agent");
+		await rm(agentDirectory, { recursive: true, force: true });
+		await mkdir(agentDirectory, { recursive: true });
+		piInstallPackage(piBin, agentDirectory, packageSpec);
+		await runRpcSmoke(piBin, agentDirectory);
+		process.stdout.write(`Smoke complete with Pi ${piVersion} and ${packageSpec}.\n`);
+	} finally {
+		await rm(tempDirectory, { recursive: true, force: true });
+	}
+}
+
+const isDirectRun = process.argv[1] !== undefined
+	&& import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+
+if (isDirectRun) {
+	try {
+		await runPublishedNpmSmoke();
+	} catch (error) {
+		process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+		process.exitCode = 1;
+	}
+}
