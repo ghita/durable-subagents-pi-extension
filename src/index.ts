@@ -6,6 +6,7 @@ import {
 	type ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
 import type { Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { registerProjectWorkflows } from "./project-workflows.ts";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { AgentService } from "./agent-service.ts";
 import { AgentFooterController } from "./footer.ts";
@@ -167,6 +168,7 @@ async function runToolAction(
 }
 
 export default async function durableSubagents(pi: ExtensionAPI): Promise<void> {
+	registerProjectWorkflows(pi);
 	// Loading at extension initialization makes the preset view stable until Pi reloads this extension.
 	const agentDir = getAgentDir();
 	const presetCatalog = await loadPresetCatalog(agentDir);

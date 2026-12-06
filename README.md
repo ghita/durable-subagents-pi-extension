@@ -99,6 +99,10 @@ Or spawn and manage an agent directly:
 
 Pi's agent tool supports `spawn`, `send`, `list`, `status`, `stop`, `stop-all`, and `stats`. It shares the same registry, presets, history, and service as `/agents`.
 
+## Project-local workflows
+
+Discover and inspect JS/TS workflow definitions recursively under `.agents/workflows/` with `/workflows`. The extension asks once whether the current workspace may execute project workflow code, and retains an allow or deny choice in user-local Pi configuration. The choice is workspace-scoped and is not repeated for file additions or edits. Allowed workflows can import code anywhere under the workspace; project workflow code is not sandboxed, and symlinks receive no special handling. See the [project-local workflows guide](docs/workflows.md) for the `defineWorkflow` API and details.
+
 ## Commands
 
 ```text
