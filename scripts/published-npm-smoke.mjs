@@ -20,17 +20,27 @@ export function hasAgentsHelpNotify(records) {
 }
 
 export function getCredentialFreeEnvironment(base = process.env, offline = true) {
-	const env = { ...base, NO_COLOR: "1" };
-	if (offline) {env.PI_OFFLINE = "1";} else {delete env.PI_OFFLINE;}
-	for (const name of [
-		"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
-		"OPENAI_API_KEY", "AZURE_OPENAI_API_KEY",
-		"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY",
-		"OPENROUTER_API_KEY", "GROQ_API_KEY", "MISTRAL_API_KEY",
-		"COHERE_API_KEY", "DEEPSEEK_API_KEY", "XAI_API_KEY",
-		"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
-	]) {
-		delete env[name];
+	const allowedNames = new Set([
+		"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC",
+		"TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+		"APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+		"USER", "USERNAME", "LOGNAME",
+		"LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM",
+		"CI", "NO_COLOR", "PI_CODING_AGENT_DIR", "PI_OFFLINE",
+	]);
+	const env = { NO_COLOR: "1" };
+
+	for (const [name, value] of Object.entries(base)) {
+		if (allowedNames.has(name.toUpperCase()) && value !== undefined) {
+			env[name] = value;
+		}
+	}
+
+	env.NO_COLOR = "1";
+	if (offline) {
+		env.PI_OFFLINE = "1";
+	} else {
+		delete env.PI_OFFLINE;
 	}
 	return env;
 }
@@ -71,6 +81,7 @@ async function installLatestPi(tempDirectory) {
 	captured(npm, ["install", "--prefix", cliDirectory, "@earendil-works/pi-coding-agent@latest", "--no-audit", "--no-fund"], {
 		cwd: tempDirectory,
 		timeout: 2 * 60 * 1000,
+		env: getCredentialFreeEnvironment(process.env, false),
 	});
 
 	const piPackageDirectory = join(cliDirectory, "node_modules", "@earendil-works", "pi-coding-agent");

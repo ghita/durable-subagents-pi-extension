@@ -79,15 +79,36 @@ describe("published npm release helpers", () => {
 		}])).toBe(false);
 	});
 
-	it("removes common model credential variables from smoke RPC environments", () => {
+	it("uses a minimal credential-free environment for smoke processes", () => {
 		const env = getCredentialFreeEnvironment({
+			PATH: "/usr/bin",
+			SystemRoot: String.raw`C:\Windows`,
+			TEMP: String.raw`C:\Temp`,
+			HOME: "/home/runner",
+			PI_CODING_AGENT_DIR: "/tmp/pi-agent",
 			OPENAI_API_KEY: "must-not-leak",
 			ANTHROPIC_API_KEY: "must-not-leak",
-			KEEP_ME: "yes",
+			GITHUB_TOKEN: "must-not-leak",
+			ACTIONS_RUNTIME_TOKEN: "must-not-leak",
+			NPM_CONFIG_TOKEN: "must-not-leak",
+			MY_ARBITRARY_SECRET: "must-not-leak",
+			KEEP_ME: "must-not-leak",
 		});
 
-		expect(env).not.toHaveProperty("OPENAI_API_KEY");
-		expect(env).not.toHaveProperty("ANTHROPIC_API_KEY");
-		expect(env).toMatchObject({ KEEP_ME: "yes", PI_OFFLINE: "1" });
+		expect(env).toMatchObject({
+			PATH: "/usr/bin",
+			SystemRoot: String.raw`C:\Windows`,
+			TEMP: String.raw`C:\Temp`,
+			HOME: "/home/runner",
+			PI_CODING_AGENT_DIR: "/tmp/pi-agent",
+			NO_COLOR: "1",
+			PI_OFFLINE: "1",
+		});
+		for (const name of [
+			"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN",
+			"NPM_CONFIG_TOKEN", "MY_ARBITRARY_SECRET", "KEEP_ME",
+		]) {
+			expect(env).not.toHaveProperty(name);
+		}
 	});
 });
