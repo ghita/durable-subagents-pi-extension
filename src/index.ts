@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
-import type { AgentToolUpdateCallback, CustomMessageEntry, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { AgentToolUpdateCallback, CustomMessageEntry, ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { AgentFooterController } from "./footer.ts";
 import { getAgentCompletions } from "./autocomplete.ts";
@@ -11,6 +11,7 @@ import { installPackagedPresets, loadPackagedPresets, loadPresetCatalog } from "
 import { openManagedSessionRuntime, requireSessionFile } from './runtime.ts';
 import type { ManagedSessionRuntime } from './runtime.ts';
 import { durableDatabaseExists } from "./storage-path.ts";
+import { registerProjectWorkflows } from "./project-workflows.ts";
 
 export interface DurableSubagentsContext {
 	mode: ExtensionContext["mode"];
@@ -314,6 +315,7 @@ export default async function durableSubagents(
 	pi: DurableSubagentsPi,
 	dependencies: DurableSubagentsDependencies = defaultDependencies,
 ): Promise<void> {
+	registerProjectWorkflows(pi as unknown as ExtensionAPI);
 	// Loading at extension initialization makes the preset view stable until Pi reloads this extension.
 	const agentDir = getAgentDir();
 	const presetCatalog = await loadPresetCatalog(agentDir);
