@@ -1,7 +1,8 @@
 /* oxlint-disable anti-slop/require-readable-spacing */
+import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { lookupExactNpmVersion, waitForExactNpmVersion } from "../scripts/npm-release.mjs";
-import { getCredentialFreeEnvironment, hasAgentsCommand, hasAgentsHelpNotify } from "../scripts/published-npm-smoke.mjs";
+import { getCredentialFreeEnvironment, hasAgentsCommand, hasAgentsHelpNotify, stopRpcChild } from "../scripts/published-npm-smoke.mjs";
 
 describe("published npm release helpers", () => {
 	it("recognizes an exact published package version", () => {
@@ -191,6 +192,54 @@ describe("published npm release helpers", () => {
 			method: "notify",
 			message: "some other notification",
 		}])).toBe(false);
+	});
+
+	it("SIGKILLs an RPC child after the SIGTERM grace period and clears cleanup timers", async () => {
+		vi.useFakeTimers();
+		try {
+			const stdinEnd = vi.fn();
+			const kill = vi.fn((_signal: NodeJS.Signals) => true);
+			const child = Object.assign(new EventEmitter(), {
+				stdin: { end: stdinEnd },
+				exitCode: null,
+				signalCode: null,
+				kill,
+			});
+
+			const stopping = stopRpcChild(child, { graceMs: 2000, killGraceMs: 500 });
+			expect(stdinEnd).toHaveBeenCalledTimes(1);
+			expect(kill).toHaveBeenCalledWith("SIGTERM");
+
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(kill).toHaveBeenCalledWith("SIGKILL");
+			await vi.advanceTimersByTimeAsync(500);
+			await stopping;
+			expect(kill).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("clears RPC fallback timers when the child exits after SIGTERM", async () => {
+		vi.useFakeTimers();
+		try {
+			const kill = vi.fn((_signal: NodeJS.Signals) => true);
+			const child = Object.assign(new EventEmitter(), {
+				stdin: { end: vi.fn() },
+				exitCode: null,
+				signalCode: null,
+				kill,
+			});
+
+			const stopping = stopRpcChild(child, { graceMs: 2000, killGraceMs: 500 });
+			child.emit("exit");
+			await stopping;
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(kill).toHaveBeenCalledTimes(1);
+			expect(kill).toHaveBeenCalledWith("SIGTERM");
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("uses a minimal credential-free environment for smoke processes", () => {

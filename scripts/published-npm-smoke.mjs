@@ -74,6 +74,48 @@ function smokeFailure(reason, { stdout = "", stderr = "", records = [] } = {}) {
 	].join("\n\n"));
 }
 
+export function stopRpcChild(child, { graceMs = 2000, killGraceMs = 500 } = {}) {
+	return new Promise((resolve) => {
+		const timers = { grace: undefined, kill: undefined };
+		let settled = false;
+
+		const settle = () => {
+			if (settled) {return;}
+			settled = true;
+			if (timers.grace !== undefined) {clearTimeout(timers.grace);}
+			if (timers.kill !== undefined) {clearTimeout(timers.kill);}
+			if (typeof child.off === "function") {child.off("exit", onExit);}
+			resolve();
+		};
+
+		const onExit = () => settle();
+		if (child.exitCode !== null || child.signalCode !== null) {
+			settle();
+			return;
+		}
+		if (typeof child.on === "function") {child.on("exit", onExit);}
+
+		try {child.stdin.end();} catch { /* stdin may already be closed. */ }
+		if (settled) {return;}
+
+		try {
+			child.kill("SIGTERM");
+		} catch {
+			settle();
+			return;
+		}
+		if (settled) {return;}
+
+		timers.grace = setTimeout(() => {
+			if (settled) {return;}
+			try {
+				child.kill("SIGKILL");
+			} catch { /* process may already have exited. */ }
+			timers.kill = setTimeout(settle, killGraceMs);
+		}, graceMs);
+	});
+}
+
 async function installLatestPi(tempDirectory) {
 	const cliDirectory = join(tempDirectory, "pi-cli");
 	const npm = npmExecutable();
@@ -222,29 +264,22 @@ async function runRpcSmoke(piBin, agentDirectory, timeoutMs = 60 * 1000) {
 		}
 	});
 
+	let smokeTimeout;
 	try {
 		child.stdin.write(`${JSON.stringify({ id: "get-commands-1", type: "get_commands" })}\n`);
-		const timeout = setTimeout(() => {
+		smokeTimeout = setTimeout(() => {
 			if (!finished) {
 				fail(`Timed out after ${Math.ceil(timeoutMs / 1000)}s waiting for get_commands and /agents help RPC verification.`);
 			}
 		}, timeoutMs);
 
 		await finishedPromise;
-		clearTimeout(timeout);
 		process.stdout.write("Published npm smoke verification passed: agents command and /agents help response verified.\n");
 	} finally {
-		try {child.stdin.end();} catch { /* stdin may already be closed. */ }
-		await new Promise((resolveExit) => {
-			if (child.exitCode !== null || child.signalCode !== null) {
-				resolveExit();
-				return;
-			}
-			const exitTimer = setTimeout(() => {
-				try {child.kill("SIGTERM");} catch { /* process may already have exited. */ }
-			}, 2 * 1000);
-			child.once("exit", () => {clearTimeout(exitTimer); resolveExit();});
-		});
+		if (smokeTimeout !== undefined) {
+			clearTimeout(smokeTimeout);
+		}
+		await stopRpcChild(child);
 	}
 }
 
