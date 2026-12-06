@@ -14,11 +14,13 @@ export interface ImportedWorkflowModule {
 	error?: string;
 }
 
+/** Identify workflow files that must be loaded through Node's CommonJS require cache. */
 function isCommonJsWorkflow(path: string): boolean {
 	const extension = extname(path).toLowerCase();
 	return extension === ".cjs" || extension === ".cts";
 }
 
+/** Adapt a CommonJS export value to the namespace shape used by ESM imports. */
 function commonJsNamespace(value: unknown): Record<string, unknown> {
 	if (value !== null && typeof value === "object" && !Array.isArray(value)) {
 		const namespace: Record<string, unknown> = {};
@@ -31,7 +33,14 @@ function commonJsNamespace(value: unknown): Record<string, unknown> {
 	return { default: value };
 }
 
-/** Import workflow modules without content snapshots or per-file approval checks. */
+/**
+ * Import every discovered workflow module and return either its exports or a per-file error.
+ *
+ * CommonJS modules are cache-invalidated before loading. ESM modules receive a unique
+ * query string so edits are reloaded during the same process. This loader deliberately
+ * does not perform approval, hashing, or symlink checks; the caller has already made the
+ * workspace-level permission decision.
+ */
 export async function importWorkflowModules(
 	files: ReadonlyArray<WorkflowSourceFile>,
 	projectDirectory: string,

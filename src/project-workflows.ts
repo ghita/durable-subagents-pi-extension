@@ -25,7 +25,12 @@ export interface WorkflowDefinition<TInput = unknown, TResult = unknown> {
 	run: (input?: TInput) => TResult | Promise<TResult>;
 }
 
-/** Define a named project-local workflow. Definitions are inspected, not run, by this extension. */
+/**
+ * Validate, brand, and freeze a workflow definition for discovery.
+ *
+ * The returned object is recognized by `listDefinitions`; its `run` function is
+ * retained for a future executor but is not called while listing workflows.
+ */
 export function defineWorkflow<TInput = unknown, TResult = unknown>(
 	definition: WorkflowDefinition<TInput, TResult>,
 ): WorkflowDefinition<TInput, TResult> {
@@ -62,10 +67,12 @@ interface WorkflowListEntry {
 	description: string;
 }
 
+/** Narrow an unknown parsed value to a non-array object with string keys. */
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** Validate and normalize the persisted workspace permission document. */
 function parsePermissionStore(value: unknown): PermissionStore {
 	if (!isRecord(value)) {
 		throw new Error("Project workflow permission file has an invalid format.");
@@ -83,6 +90,7 @@ function parsePermissionStore(value: unknown): PermissionStore {
 	return { version: PERMISSIONS_SCHEMA_VERSION, projects };
 }
 
+/** Read workspace permissions from the Pi agent directory, defaulting to an empty store. */
 async function readPermissionStore(agentDirectory: string): Promise<PermissionStore> {
 	try {
 		const value: unknown = JSON.parse(await readFile(join(agentDirectory, PERMISSIONS_FILENAME), "utf8"));
@@ -95,6 +103,7 @@ async function readPermissionStore(agentDirectory: string): Promise<PermissionSt
 	}
 }
 
+/** Persist workspace permissions atomically with restrictive file permissions. */
 async function writePermissionStore(agentDirectory: string, store: PermissionStore): Promise<void> {
 	await mkdir(agentDirectory, { recursive: true, mode: 0o700 });
 	const destination = join(agentDirectory, PERMISSIONS_FILENAME);
@@ -107,17 +116,20 @@ async function writePermissionStore(agentDirectory: string, store: PermissionSto
 	}
 }
 
+/** Return a lowercase file extension, including its leading dot. */
 function extension(path: string): string {
 	const dot = path.lastIndexOf(".");
 	return dot < 0 ? "" : path.slice(dot).toLowerCase();
 }
 
 /** Discover JS/TS workflow files recursively. Symlinks receive no special handling. */
+/** Recursively discover supported workflow files under `.agents/workflows`. */
 export async function discoverProjectWorkflowFiles(cwd: string): Promise<Array<DiscoveredWorkflowFile>> {
 	const projectDirectory = resolve(cwd);
 	const workflowDirectory = join(projectDirectory, ".agents", "workflows");
 	const files: Array<DiscoveredWorkflowFile> = [];
 
+	/** Visit one directory and append supported workflow files to the discovery result. */
 	async function visit(directory: string): Promise<void> {
 		let entries;
 		try {
@@ -153,6 +165,7 @@ export async function discoverProjectWorkflowFiles(cwd: string): Promise<Array<D
 	return files.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
 }
 
+/** Extract branded workflow definitions from one imported module namespace. */
 function listDefinitions(namespace: Record<string, unknown>, file: string): Array<WorkflowListEntry> {
 	const definitions: Array<WorkflowListEntry> = [];
 	for (const value of Object.values(namespace)) {
@@ -169,6 +182,7 @@ function listDefinitions(namespace: Record<string, unknown>, file: string): Arra
 	return definitions;
 }
 
+/** Import workflow modules, collect branded definitions, and report import/name errors. */
 async function loadDefinitions(
 	files: ReadonlyArray<DiscoveredWorkflowFile>,
 	projectDirectory: string,
@@ -196,6 +210,7 @@ async function loadDefinitions(
 	return { definitions: definitions.sort((left, right) => left.name.localeCompare(right.name)), errors };
 }
 
+/** Load and format the current workflow definitions for an allowed workspace. */
 async function inspectAllowedWorkspace(directory: string, files: ReadonlyArray<DiscoveredWorkflowFile>): Promise<string> {
 	if (files.length === 0) {
 		return `No JavaScript or TypeScript workflow files found under ${join(directory, ".agents", "workflows")}.`;
@@ -215,6 +230,7 @@ async function inspectAllowedWorkspace(directory: string, files: ReadonlyArray<D
 	return lines.join("\n");
 }
 
+/** Resolve the workspace permission and either prompt, deny, or inspect its workflows. */
 async function inspectWorkflows(context: ExtensionContext, agentDirectory: string): Promise<string> {
 	const directory = resolve(context.cwd);
 	const files = await discoverProjectWorkflowFiles(directory);
@@ -254,6 +270,7 @@ async function inspectWorkflows(context: ExtensionContext, agentDirectory: strin
 	return inspectAllowedWorkspace(directory, files);
 }
 
+/** Save an explicit allow/deny choice and inspect immediately when allowing. */
 async function setWorkspacePermission(
 	context: ExtensionContext,
 	agentDirectory: string,
@@ -273,6 +290,7 @@ async function setWorkspacePermission(
 	return inspectAllowedWorkspace(directory, files);
 }
 
+/** Remove the saved permission so the next inspection prompts again. */
 async function resetWorkspacePermission(agentDirectory: string, cwd: string): Promise<string> {
 	const directory = resolve(cwd);
 	const store = await readPermissionStore(agentDirectory);
@@ -282,6 +300,7 @@ async function resetWorkspacePermission(agentDirectory: string, cwd: string): Pr
 }
 
 /** Register project-local workflow discovery and workspace permission commands. */
+/** Register `/workflows` and its workspace permission actions with Pi. */
 export function registerProjectWorkflows(pi: ProjectWorkflowsPi): void {
 	const global = globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow };
 	global.defineWorkflow = defineWorkflow;
