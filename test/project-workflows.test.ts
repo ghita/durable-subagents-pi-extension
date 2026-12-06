@@ -4,9 +4,9 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
-import { defineWorkflow, discoverProjectWorkflowFiles, registerProjectWorkflows } from "../src/project-workflows.ts";
+import { defineWorkflow, discoverProjectWorkflowFiles, getProjectWorkflowCompletions, handleProjectWorkflows } from "../src/project-workflows.ts";
 
 const temporaryDirectories: Array<string> = [];
 const priorAgentDirectory = process.env.PI_CODING_AGENT_DIR;
@@ -19,7 +19,6 @@ async function temporaryDirectory(prefix: string): Promise<string> {
 
 function extension(projectDirectory: string, agentDirectory: string, confirmed = false) {
 	process.env.PI_CODING_AGENT_DIR = agentDirectory;
-	const commands = new Map<string, { handler(args: string, context: ExtensionContext): Promise<void> }>();
 	const notifications: string[] = [];
 	const confirmations: Array<{ title: string; message: string }> = [];
 	const context = {
@@ -33,16 +32,10 @@ function extension(projectDirectory: string, agentDirectory: string, confirmed =
 			},
 		},
 	} as unknown as ExtensionContext;
-	const pi = {
-		registerCommand: (name: string, command: { handler(args: string, context: ExtensionContext): Promise<void> }) => commands.set(name, command),
-	} as unknown as ExtensionAPI;
-	registerProjectWorkflows(pi);
 	return {
-		async run(args = "list") {
-			await commands.get("workflows")!.handler(args, context);
-			return notifications.at(-1)!;
-		},
+		run(args = "list") { return handleProjectWorkflows(args, context); },
 		confirmations,
+		getArgumentCompletions(prefix: string) { return getProjectWorkflowCompletions(`workflows ${prefix}`); },
 	};
 }
 
@@ -56,6 +49,15 @@ afterEach(async () => {
 });
 
 describe("project-local workflow workspace permissions", () => {
+	it("suggests workflow command options from the typed prefix", () => {
+		const registered = extension("/project", "/agent");
+		expect(registered.getArgumentCompletions("")?.map((item) => item.label)).toEqual([
+			"list", "allow", "approve", "deny", "reset",
+		]);
+		expect(registered.getArgumentCompletions("al")?.map((item) => item.label)).toEqual(["allow"]);
+		expect(registered.getArgumentCompletions("unknown")).toBeNull();
+	});
+
 	it("validates and brands workflow definitions", () => {
 		const definition = defineWorkflow({ name: "review", description: "Review changes", run: async () => "done" });
 		expect(definition.name).toBe("review");
@@ -180,18 +182,16 @@ describe("project-local workflow workspace permissions", () => {
 
 		const extensionUrl = pathToFileURL(resolve("src/project-workflows.ts")).href;
 		const script = `
-			import { registerProjectWorkflows } from ${JSON.stringify(extensionUrl)};
+			import { handleProjectWorkflows } from ${JSON.stringify(extensionUrl)};
 			process.env.PI_CODING_AGENT_DIR = ${JSON.stringify(agentDirectory)};
 			const notifications = [];
-			let command;
-			registerProjectWorkflows({ registerCommand: (_name, options) => { command = options; } });
 			const context = {
 				cwd: ${JSON.stringify(projectDirectory)},
 				hasUI: true,
 				ui: { confirm: async () => true, notify: (message) => notifications.push(message) },
 			};
-			await command.handler("allow", context);
-			console.log(JSON.stringify(notifications.at(-1)));
+			const first = await handleProjectWorkflows("allow", context);
+			console.log(JSON.stringify(first));
 		`;
 		const output = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { encoding: "utf8" });
 		expect(JSON.parse(output)).toContain("typed — A typed workflow");
@@ -208,21 +208,19 @@ describe("project-local workflow workspace permissions", () => {
 		const extensionUrl = pathToFileURL(resolve("src/project-workflows.ts")).href;
 		const script = `
 			import { writeFile } from "node:fs/promises";
-			import { registerProjectWorkflows } from ${JSON.stringify(extensionUrl)};
+			import { handleProjectWorkflows } from ${JSON.stringify(extensionUrl)};
 			process.env.PI_CODING_AGENT_DIR = ${JSON.stringify(agentDirectory)};
 			const notifications = [];
-			let command;
-			registerProjectWorkflows({ registerCommand: (_name, options) => { command = options; } });
 			const context = {
 				cwd: ${JSON.stringify(projectDirectory)},
 				hasUI: true,
 				ui: { confirm: async () => true, notify: (message) => notifications.push(message) },
 			};
-			await command.handler("allow", context);
-			const firstListing = notifications.at(-1);
+			const first = await handleProjectWorkflows("allow", context);
+			const firstListing = first;
 			await writeFile(${JSON.stringify(workflowPath)}, "module.exports = defineWorkflow({ name: 'commonjs', description: 'CommonJS version two', run: () => undefined });", "utf8");
-			await command.handler("list", context);
-			console.log(JSON.stringify({ firstListing, secondListing: notifications.at(-1) }));
+			const secondListing = await handleProjectWorkflows("list", context);
+			console.log(JSON.stringify({ firstListing, secondListing }));
 		`;
 		const output = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { encoding: "utf8" });
 		const listings = JSON.parse(output) as { firstListing: string; secondListing: string };

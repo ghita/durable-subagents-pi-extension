@@ -6,7 +6,7 @@ import {
 	type ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
 import type { Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { registerProjectWorkflows } from "./project-workflows.ts";
+import { getProjectWorkflowCompletions, handleProjectWorkflows } from "./project-workflows.ts";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { AgentService } from "./agent-service.ts";
 import { AgentFooterController } from "./footer.ts";
@@ -168,7 +168,6 @@ async function runToolAction(
 }
 
 export default async function durableSubagents(pi: ExtensionAPI): Promise<void> {
-	registerProjectWorkflows(pi);
 	// Loading at extension initialization makes the preset view stable until Pi reloads this extension.
 	const agentDir = getAgentDir();
 	const presetCatalog = await loadPresetCatalog(agentDir);
@@ -188,6 +187,7 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 	pi.registerCommand("agents", {
 		description: `Manage persistent named background agents. ${presetGuidance}`,
 		getArgumentCompletions: async (prefix) => {
+			if (/^workflows(?:\s|$)/.test(prefix)) return getProjectWorkflowCompletions(prefix);
 			if (/^herdr\s+panes\s/.test(prefix)) {
 				const match = prefix.match(/^(herdr\s+panes\s+)(\d*)$/);
 				if (match === null) return null;
@@ -206,6 +206,7 @@ export default async function durableSubagents(pi: ExtensionAPI): Promise<void> 
 		handler: async (args, context) => {
 			await notifyCommand(context, async () => {
 				const command = parseAgentsCommand(args);
+				if (command.action === "workflows") return handleProjectWorkflows(command.args, context);
 				if (command.action === "help") return `${formatHelp(presetCatalog)}
 /agents herdr panes [K] - show or set the current tab's agent-display budget (default 3; 0 disables displays).`;
 				if (command.action === "presets") return formatPresets(presetCatalog, packagedPresets);

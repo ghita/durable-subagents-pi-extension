@@ -7,14 +7,14 @@ This extension discovers JavaScript and TypeScript workflow modules recursively 
 Use these Pi commands:
 
 ```text
-/workflows
-/workflows list
-/workflows allow
-/workflows deny
-/workflows reset
+/agents workflows
+/agents workflows list
+/agents workflows allow
+/agents workflows deny
+/agents workflows reset
 ```
 
-The first `/workflows` or `/workflows list` invocation in an interactive Pi session asks whether project workflow scripts may run for the resolved workspace. The choice is saved in the user's Pi agent directory (`getAgentDir()/project-workflow-permissions.json`) and retained across sessions and extension reloads.
+The first `/agents workflows` or `/agents workflows list` invocation in an interactive Pi session asks whether project workflow scripts may run for the resolved workspace. The choice is saved in the user's Pi agent directory (`getAgentDir()/project-workflow-permissions.json`) and retained across sessions and extension reloads.
 
 ```text
 workspace permission
@@ -25,13 +25,13 @@ workspace permission
 
 The choice applies to the resolved workspace folder, not to individual files. It does not track hashes, timestamps, or file changes. Adding, editing, deleting, or replacing workflow files does not require a new permission choice.
 
-`/workflows allow` (or the compatibility alias `/workflows approve`) stores an allow choice. `/workflows deny` stores a deny choice. `/workflows reset` removes the saved choice.
+`/agents workflows allow` (or the compatibility alias `/agents workflows approve`) stores an allow choice. `/agents workflows deny` stores a deny choice. `/agents workflows reset` removes the saved choice.
 
 ## Execution boundary
 
 Allowed workflow modules execute without sandboxing. A module may import or execute code from anywhere under the workspace tree, including relative imports outside `.agents/workflows/`. Symlinks receive no special handling or protection; a symlink under the workspace may point outside it.
 
-Discovery and permission handling do not run a workflow's `run` function. `/workflows` evaluates module top-level code and inspects `defineWorkflow` definitions. Treat an allowed workspace as trusted code execution.
+Discovery and permission handling do not run a workflow's `run` function. `/agents workflows` evaluates module top-level code and inspects `defineWorkflow` definitions. Treat an allowed workspace as trusted code execution.
 
 ## Define a workflow
 
@@ -59,4 +59,4 @@ export const inspect = defineWorkflow<{ path: string }, { summary: string }>({
 });
 ```
 
-Every definition needs a non-empty name, a non-empty description, and a `run` function. `/workflows` reports its available definitions but does not call `run`.
+Every definition needs a non-empty name, a non-empty description, and a `run` function. `/agents workflows` reports its available definitions but does not call `run`.

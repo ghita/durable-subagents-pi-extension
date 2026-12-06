@@ -11,13 +11,7 @@ const PERMISSIONS_FILENAME = "project-workflow-permissions.json";
 const PERMISSIONS_SCHEMA_VERSION = 1;
 const WORKFLOW_BRAND = Symbol.for("pi-durable-subagents.workflow-definition");
 const WORKFLOW_FILE_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"]);
-
-interface ProjectWorkflowsPi {
-	registerCommand(name: string, options: {
-		description?: string;
-		handler(args: string, context: ExtensionContext): Promise<void>;
-	}): void;
-}
+const WORKFLOW_COMMAND_OPTIONS = ["list", "allow", "approve", "deny", "reset"];
 
 export interface WorkflowDefinition<TInput = unknown, TResult = unknown> {
 	name: string;
@@ -244,11 +238,11 @@ async function inspectWorkflows(context: ExtensionContext, agentDirectory: strin
 		return inspectAllowedWorkspace(directory, files);
 	}
 	if (permission === "deny") {
-		return `Project workflow scripts are denied for ${directory}. Use /workflows allow to enable them.`;
+		return `Project workflow scripts are denied for ${directory}. Use /agents workflows allow to enable them.`;
 	}
 
 	if (!context.hasUI) {
-		return "Workspace workflow permission is not set. Run /workflows in an interactive Pi session to choose allow or deny.";
+		return "Workspace workflow permission is not set. Run /agents workflows in an interactive Pi session to choose allow or deny.";
 	}
 
 	const message = [
@@ -265,7 +259,7 @@ async function inspectWorkflows(context: ExtensionContext, agentDirectory: strin
 	store.projects[directory] = allowed ? "allow" : "deny";
 	await writePermissionStore(agentDirectory, store);
 	if (!allowed) {
-		return `Denied project workflow scripts for ${directory}. Use /workflows allow to change this choice.`;
+		return `Denied project workflow scripts for ${directory}. Use /agents workflows allow to change this choice.`;
 	}
 	return inspectAllowedWorkspace(directory, files);
 }
@@ -296,37 +290,35 @@ async function resetWorkspacePermission(agentDirectory: string, cwd: string): Pr
 	const store = await readPermissionStore(agentDirectory);
 	delete store.projects[directory];
 	await writePermissionStore(agentDirectory, store);
-	return `Reset project workflow permission for ${directory}. The next /workflows list will ask again.`;
+	return `Reset project workflow permission for ${directory}. The next /agents workflows list will ask again.`;
 }
 
 /** Register project-local workflow discovery and workspace permission commands. */
-/** Register `/workflows` and its workspace permission actions with Pi. */
-export function registerProjectWorkflows(pi: ProjectWorkflowsPi): void {
-	const global = globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow };
-	global.defineWorkflow = defineWorkflow;
-	pi.registerCommand("workflows", {
-		description: "Discover project-local JavaScript/TypeScript workflows and manage workspace permission.",
-		handler: async (args, context) => {
-			try {
-				const action = args.trim() || "list";
-				const agentDirectory = getAgentDir();
-				let message: string;
-				if (action === "allow" || action === "approve") {
-					message = await setWorkspacePermission(context, agentDirectory, "allow");
-				} else if (action === "deny") {
-					message = await setWorkspacePermission(context, agentDirectory, "deny");
-				} else if (action === "reset") {
-					message = await resetWorkspacePermission(agentDirectory, context.cwd);
-				} else if (action === "list") {
-					message = await inspectWorkflows(context, agentDirectory);
-				} else {
-					context.ui.notify("Usage: /workflows [list|allow|deny|reset]", "error");
-					return;
-				}
-				context.ui.notify(message, "info");
-			} catch (error) {
-				context.ui.notify(error instanceof Error ? error.message : String(error), "error");
-			}
-		},
-	});
+export function getProjectWorkflowCompletions(prefix: string): Array<{ value: string; label: string }> | null {
+	const tail = prefix.slice("workflows".length).trimStart();
+	const matches = WORKFLOW_COMMAND_OPTIONS.filter((option) => option.startsWith(tail));
+	return matches.length === 0 ? null : matches.map((option) => ({ value: `workflows ${option}`, label: option }));
+}
+
+/** Handle the `/agents workflows` subcommand. */
+export async function handleProjectWorkflows(args: string, context: ExtensionContext): Promise<string> {
+	try {
+		const action = args.trim() || "list";
+		const agentDirectory = getAgentDir();
+		let message: string;
+		if (action === "allow" || action === "approve") {
+			message = await setWorkspacePermission(context, agentDirectory, "allow");
+		} else if (action === "deny") {
+			message = await setWorkspacePermission(context, agentDirectory, "deny");
+		} else if (action === "reset") {
+			message = await resetWorkspacePermission(agentDirectory, context.cwd);
+		} else if (action === "list") {
+			message = await inspectWorkflows(context, agentDirectory);
+		} else {
+			throw new Error("Usage: /agents workflows [list|allow|deny|reset]");
+		}
+		return message;
+	} catch (error) {
+		throw new Error(error instanceof Error ? error.message : String(error));
+	}
 }

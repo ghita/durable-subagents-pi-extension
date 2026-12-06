@@ -6,7 +6,8 @@ export type AgentsCommand =
 	| { action: "send"; name: string; message: string }
 	| { action: "stop"; name: string }
 	| { action: "stop-all" }
-	| { action: "spawn"; name?: string; presetId?: string; message: string };
+	| { action: "spawn"; name?: string; presetId?: string; message: string }
+	| { action: "workflows"; args: string };
 
 type Word = { value: string; start: number; end: number };
 
@@ -109,6 +110,7 @@ export function parseAgentsCommand(source: string): AgentsCommand {
 	if (firstToken === "spawn") return parseSpawnCommand(input);
 	const parsed = words(input);
 	const [action, ...tail] = parsed.map((word) => word.value);
+	if (action === "workflows") return { action, args: input.slice("workflows".length).trimStart() };
 	if (action === "help" || action === "presets" || action === "list" || action === "stats" || action === "install") {
 		if (tail.length !== 0) throw new Error(`Unexpected arguments after "${action}".`);
 		return { action };
