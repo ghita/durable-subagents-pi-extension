@@ -1,30 +1,30 @@
-import { spawnSync } from "node:child_process";
+// Runtime-package wrapper: reads the workspace manifest and delegates publication guards to the shared npm helper.
 import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { publishIfExactMissing } from "./npm-release.mjs";
 
-const runtimeDirectory = "packages/pi-durable-subagents";
-const runtimeManifest = JSON.parse(await readFile(new URL(`../${runtimeDirectory}/package.json`, import.meta.url), "utf8"));
-const packageSpec = `${runtimeManifest.name}@${runtimeManifest.version}`;
-const lookup = spawnSync("npm", ["view", packageSpec, "version", "--json"], { encoding: "utf8" });
+export async function publishRuntimeIfNeeded() {
+	const runtimeDirectory = "packages/pi-durable-subagents";
+	const runtimeManifest = JSON.parse(await readFile(new URL(`../${runtimeDirectory}/package.json`, import.meta.url), "utf8"));
 
-if (lookup.error) {throw lookup.error;}
+	return publishIfExactMissing({
+		name: runtimeManifest.name,
+		version: runtimeManifest.version,
+		publishArgs: ["publish", "--workspace", runtimeDirectory, "--provenance", "--access", "public"],
+		publishedMessage: `${runtimeManifest.name}@${runtimeManifest.version} is already published; skipping runtime publish.`,
+		missingMessage: `${runtimeManifest.name}@${runtimeManifest.version} is not published; publishing runtime before the extension.`,
+	});
+}
 
-if (lookup.status === 0) {
-	process.stdout.write(`${packageSpec} is already published; skipping runtime publish.\n`);
-} else {
-	const lookupOutput = `${lookup.stdout ?? ""}\n${lookup.stderr ?? ""}`;
+const isDirectRun = process.argv[1] !== undefined
+	&& import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 
-	if (!lookupOutput.includes("E404")) {
-		process.stderr.write(lookupOutput);
-		process.exitCode = lookup.status ?? 1;
-	} else {
-		process.stdout.write(`${packageSpec} is not published; publishing runtime before the extension.\n`);
-
-		const publish = spawnSync("npm", [
-			"publish", "--workspace", runtimeDirectory, "--provenance", "--access", "public",
-		], { stdio: "inherit" });
-
-		if (publish.error) {throw publish.error;}
-
-		process.exitCode = publish.status ?? 1;
+if (isDirectRun) {
+	try {
+		await publishRuntimeIfNeeded();
+	} catch (error) {
+		process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+		process.exitCode = 1;
 	}
 }

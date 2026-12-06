@@ -44,8 +44,11 @@ jobs:
       - name: Validate extension package contents
         run: npm pack --dry-run
 
-      - name: Publish runtime if its version is missing from npm
+      - name: Publish runtime if its exact version is missing from npm
         run: node scripts/publish-runtime-if-needed.mjs
 
-      - name: Publish extension to npm with provenance
-        run: npm publish --provenance
+      - name: Publish extension if its exact version is missing from npm
+        run: node scripts/publish-extension-if-needed.mjs
+
+      - name: Smoke test the published extension with Pi RPC
+        run: node scripts/published-npm-smoke.mjs
