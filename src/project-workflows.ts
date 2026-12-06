@@ -1,5 +1,3 @@
-/* oxlint-disable anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion, anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type, quality/no-unsafe-dictionary-type,  typescript/no-unsafe-type-assertion, anti-slop/require-readable-spacing */
-/* SAFETY: Approval JSON and imported modules are validated against the workflow schema and exact approved file snapshots before use; assertions in these guarded paths express those established invariants. */
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
@@ -7,10 +5,12 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { importWorkflowModuleSnapshots } from './workflow-module-loader.ts';
 import type { WorkflowSourceFile } from './workflow-module-loader.ts';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
+
 const APPROVALS_FILENAME = "project-workflow-approvals.json";
 const APPROVALS_SCHEMA_VERSION = 1;
 const WORKFLOW_BRAND = Symbol.for("pi-durable-subagents.workflow-definition");
 const WORKFLOW_FILE_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"]);
+
 interface ProjectWorkflowContext {
 	cwd: string;
 	hasUI: boolean;
@@ -24,25 +24,40 @@ export interface WorkflowDefinition<TInput = unknown, TResult = unknown> {
 }
 
 /** Define a named project-local workflow. Definitions are inspected, not run, by this extension. */
+function isObject<T>(value: T): value is T & object {
+	return value !== null && typeof value === "object";
+}
+
+function isString<T>(value: T): value is T & string {
+	return typeof value === "string";
+}
+
+function isFunction<T>(value: T): boolean {
+	const tag = Object.prototype.toString.call(value);
+
+	return tag === "[object Function]" || tag === "[object AsyncFunction]" || tag === "[object GeneratorFunction]" || tag === "[object AsyncGeneratorFunction]";
+}
+
 export function defineWorkflow<TInput = unknown, TResult = unknown>(
 	definition: WorkflowDefinition<TInput, TResult>,
 ): WorkflowDefinition<TInput, TResult> {
-	if (definition === null || typeof definition !== "object") {
+	if (!isObject(definition)) {
 		throw new TypeError("defineWorkflow expects an object.");
 	}
 
-	if (typeof definition.name !== "string" || definition.name.trim() === "") {
+	if (!("name" in definition) || !isString(definition.name) || definition.name.trim() === "") {
 		throw new TypeError("A workflow name is required.");
 	}
 
-	if (typeof definition.description !== "string" || definition.description.trim() === "") {
+	if (!("description" in definition) || !isString(definition.description) || definition.description.trim() === "") {
 		throw new TypeError("A workflow description is required.");
 	}
 
-	if (typeof definition.run !== "function") {
+	if (!("run" in definition) || !isFunction(definition.run)) {
 		throw new TypeError("A workflow run function is required.");
 	}
 
+	// SAFETY: The object is validated above and only branded metadata is added.
 	return Object.freeze({ ...definition, [WORKFLOW_BRAND]: true }) as WorkflowDefinition<TInput, TResult>;
 }
 
@@ -87,9 +102,11 @@ async function assertWorkflowPath(path: string, projectDirectory: string, expect
 		const stat = await lstat(current);
 
 		if (stat.isSymbolicLink()) {throw new Error(`Refusing symlinked workflow path: ${current}`);}
+
 		const isLast = index === components.length - 1;
 
 		if (isLast && expected === "file" && !stat.isFile()) {throw new Error(`Workflow path is no longer a regular file: ${current}`);}
+
 		if ((isLast && expected === "directory") || !isLast) {
 			if (!stat.isDirectory()) {throw new Error(`Workflow path is no longer a directory: ${current}`);}
 		}
@@ -111,6 +128,7 @@ async function readWorkflowSource(path: string, projectDirectory: string, realWo
 		const opened = await handle.stat();
 
 		if (!opened.isFile() || !sameFile(before, opened)) {throw new Error(`Workflow file changed while opening: ${path}`);}
+
 		const source = await handle.readFile();
 		const after = await lstat(path);
 		const realPath = await realpath(path);
@@ -143,7 +161,8 @@ export async function discoverProjectWorkflowFiles(cwd: string): Promise<Array<D
 	try {
 		agentsStat = await lstat(agentsDirectory);
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") {return [];}
+		if (isNodeError(error) && error.code === "ENOENT") {return [];}
+
 		throw error;
 	}
 
@@ -154,7 +173,8 @@ export async function discoverProjectWorkflowFiles(cwd: string): Promise<Array<D
 	try {
 		workflowStat = await lstat(workflowDirectory);
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") {return [];}
+		if (isNodeError(error) && error.code === "ENOENT") {return [];}
+
 		throw error;
 	}
 
@@ -168,6 +188,7 @@ export async function discoverProjectWorkflowFiles(cwd: string): Promise<Array<D
 		const currentRealDirectory = await realpath(directory);
 
 		if (!isInside(realWorkflowDirectory, currentRealDirectory)) {return;}
+
 		const entries = await readdir(directory, { withFileTypes: true });
 		entries.sort((left, right) => left.name.localeCompare(right.name));
 
@@ -176,16 +197,19 @@ export async function discoverProjectWorkflowFiles(cwd: string): Promise<Array<D
 			const stat = await lstat(absolutePath);
 
 			if (stat.isSymbolicLink()) {continue;}
+
 			if (stat.isDirectory()) {
 				const realDirectory = await realpath(absolutePath);
 
 				if (isInside(realWorkflowDirectory, realDirectory)) {await visit(absolutePath);}
+
 				continue;
 			}
 
 			const fileExtension = extension(absolutePath);
 
 			if (!stat.isFile() || !WORKFLOW_FILE_EXTENSIONS.has(fileExtension) || /\.d\.(?:ts|mts|cts)$/i.test(absolutePath)) {continue;}
+
 			const content = await readWorkflowSource(absolutePath, projectDirectory, realWorkflowDirectory);
 			files.push({
 				path: absolutePath,
@@ -207,28 +231,42 @@ function extension(path: string): string {
 	return dot < 0 ? "" : path.slice(dot).toLowerCase();
 }
 
-function parseApprovalStore(value: unknown): ApprovalStore {
-	if (value === null || typeof value !== "object" || Array.isArray(value)) {
+function isApprovalDigest<T>(value: T): value is T & string {
+	return isString(value) && /^[a-f0-9]{64}$/.test(value);
+}
+
+function objectEntries<T extends object>(value: T): Array<[string, unknown]> {
+	return Object.entries(value).map((entry) => {
+		const entryValue: unknown = entry[1];
+
+		return [entry[0], entryValue];
+	});
+}
+
+function parseApprovalStore<T>(value: T): ApprovalStore {
+	if (!isObject(value) || Array.isArray(value)) {
 		throw new Error("Project workflow approval file has an invalid format.");
 	}
 
-	const record = value as Record<string, unknown>;
+	const topEntries = objectEntries(value);
+	const versionEntry = topEntries.find(([key]) => key === "version");
+	const projectsEntry = topEntries.find(([key]) => key === "projects");
 
-	if (record.version !== APPROVALS_SCHEMA_VERSION || record.projects === null || typeof record.projects !== "object" || Array.isArray(record.projects)) {
+	if (versionEntry?.[1] !== APPROVALS_SCHEMA_VERSION || projectsEntry === undefined || !isObject(projectsEntry[1]) || Array.isArray(projectsEntry[1])) {
 		throw new Error("Project workflow approval file has an unsupported format.");
 	}
 
 	const projects: ApprovalStore["projects"] = {};
 
-	for (const [projectPath, rawFiles] of Object.entries(record.projects as Record<string, unknown>)) {
-		if (rawFiles === null || typeof rawFiles !== "object" || Array.isArray(rawFiles)) {
+	for (const [projectPath, rawFiles] of objectEntries(projectsEntry[1])) {
+		if (!isObject(rawFiles) || Array.isArray(rawFiles)) {
 			throw new Error("Project workflow approval file has an invalid project entry.");
 		}
 
 		const files: Record<string, string> = {};
 
-		for (const [file, digest] of Object.entries(rawFiles as Record<string, unknown>)) {
-			if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) {
+		for (const [file, digest] of objectEntries(rawFiles)) {
+			if (!isApprovalDigest(digest)) {
 				throw new Error("Project workflow approval file has an invalid content hash.");
 			}
 
@@ -241,11 +279,18 @@ function parseApprovalStore(value: unknown): ApprovalStore {
 	return { version: APPROVALS_SCHEMA_VERSION, projects };
 }
 
+function isNodeError(error: unknown): error is NodeJS.ErrnoException {
+	return isObject(error) && "code" in error && isString(error.code);
+}
+
 async function readApprovalStore(agentDirectory: string): Promise<ApprovalStore> {
 	try {
-		return parseApprovalStore(JSON.parse(await readFile(join(agentDirectory, APPROVALS_FILENAME), "utf8")) as unknown);
+		const text = await readFile(join(agentDirectory, APPROVALS_FILENAME), "utf8");
+		const parsed: unknown = JSON.parse(text);
+
+		return parseApprovalStore(parsed);
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+		if (isNodeError(error) && error.code === "ENOENT") {
 			return { version: APPROVALS_SCHEMA_VERSION, projects: {} };
 		}
 
@@ -278,13 +323,17 @@ function formatFileSet(files: ReadonlyArray<DiscoveredWorkflowFile>, approvals: 
 	});
 }
 
-function listDefinitions(namespace: Record<string, unknown>, file: string): Array<WorkflowListEntry> {
+function listDefinitions(values: ReadonlyArray<unknown>, file: string): Array<WorkflowListEntry> {
 	const definitions: Array<WorkflowListEntry> = [];
 
-	for (const value of Object.values(namespace)) {
-		if (value === null || typeof value !== "object" || (value as Record<PropertyKey, unknown>)[WORKFLOW_BRAND] !== true) {continue;}
-		const definition = value as WorkflowDefinition;
-		definitions.push({ file, name: definition.name, description: definition.description.trim() });
+	for (const value of values) {
+		if (!isObject(value) || !Object.getOwnPropertySymbols(value).includes(WORKFLOW_BRAND)) {continue;}
+
+		if (!("name" in value) || !("description" in value)) {continue;}
+
+		if (!isString(value.name) || !isString(value.description)) {continue;}
+
+		definitions.push({ file, name: value.name, description: value.description.trim() });
 	}
 
 	return definitions;
@@ -297,7 +346,7 @@ async function loadApprovedDefinitions(
 	const definitions: Array<WorkflowListEntry> = [];
 	const errors: Array<string> = [];
 	const names = new Set<string>();
-	(globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow }).defineWorkflow = defineWorkflow;
+	globalThis.defineWorkflow = defineWorkflow;
 	const imported = await importWorkflowModuleSnapshots(files, projectDirectory);
 
 	for (const module of imported) {
@@ -306,7 +355,7 @@ async function loadApprovedDefinitions(
 			continue;
 		}
 
-		for (const definition of listDefinitions(module.namespace ?? {}, module.file)) {
+		for (const definition of listDefinitions(module.namespace === undefined ? [] : Object.values(module.namespace), module.file)) {
 			if (names.has(definition.name)) {
 				errors.push(`${module.file}: duplicate workflow name "${definition.name}"`);
 				continue;
@@ -350,7 +399,7 @@ async function inspectWorkflows(cwd: string, agentDirectory: string): Promise<st
 	}
 
 	// The full current file set has an exact-content approval before any module is evaluated.
-	(globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow }).defineWorkflow = defineWorkflow;
+	globalThis.defineWorkflow = defineWorkflow;
 	const loaded = await loadApprovedDefinitions(files, directory);
 	lines.push("", "Available approved workflow definitions:");
 
@@ -362,6 +411,7 @@ async function inspectWorkflows(cwd: string, agentDirectory: string): Promise<st
 	}
 
 	for (const error of loaded.errors) {lines.push(`  Error: ${error}`);}
+
 	return lines.join("\n");
 }
 
@@ -370,6 +420,7 @@ async function approveWorkflows(context: ProjectWorkflowContext, agentDirectory:
 	const files = await discoverProjectWorkflowFiles(directory);
 
 	if (files.length === 0) {return `No JavaScript or TypeScript workflow files found under ${join(directory, ".agents", "workflows")}.`;}
+
 	if (!context.hasUI) {return "Workflow approval requires an interactive confirmation. Run /agents workflows approve in Pi with UI enabled.";}
 
 	const store = await readApprovalStore(agentDirectory);
@@ -384,6 +435,7 @@ async function approveWorkflows(context: ProjectWorkflowContext, agentDirectory:
 	].join("\n");
 
 	if (context.ui.confirm === undefined) {return "Workflow approval requires an interactive confirmation. Run /agents workflows approve in Pi with UI enabled.";}
+
 	const confirmed = await context.ui.confirm("Approve project workflows?", message);
 
 	if (!confirmed) {return "Project workflow approval was not changed.";}
@@ -399,6 +451,7 @@ async function approveWorkflows(context: ProjectWorkflowContext, agentDirectory:
 	const approvals: Record<string, string> = {};
 
 	for (const file of latest) {approvals[file.relativePath] = file.sha256;}
+
 	store.projects[directory] = approvals;
 	await writeApprovalStore(agentDirectory, store);
 
@@ -418,6 +471,7 @@ export async function handleProjectWorkflows(args: string, context: ProjectWorkf
 	const action = args.trim() || "list";
 
 	if (action !== "list" && action !== "approve") {throw new Error("Usage: /agents workflows [list|approve]");}
+
 	const agentDirectory = getAgentDir();
 
 	return action === "approve"

@@ -1,5 +1,3 @@
-/* oxlint-disable anti-slop/no-unsafe-dictionary-type, anti-slop/no-chained-type-assertions, anti-slop/require-safety-comment-for-type-assertion, quality/no-chained-type-assertions, quality/no-unsafe-dictionary-type, typescript/no-unsafe-type-assertion, anti-slop/require-readable-spacing */
-/* SAFETY: Loader state is private to this process and populated only after snapshot/path verification; casts preserve invariants established at those validation boundaries. */
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
@@ -9,7 +7,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 const WORKFLOW_FILE_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"]);
 const SNAPSHOT_QUERY = "pi-workflow-snapshot";
 const CONTENT_QUERY = "pi-workflow-sha256";
-const LOADER_STATE_SYMBOL = Symbol.for("pi-durable-subagents.workflow-loader-state");
+let persistentLoaderState: WorkflowLoaderState | undefined;
 
 export interface WorkflowSourceFile {
 	path: string;
@@ -20,7 +18,7 @@ export interface WorkflowSourceFile {
 
 export interface ImportedWorkflowModule {
 	file: string;
-	namespace?: Record<string, unknown>;
+	namespace?: object;
 	error?: string;
 }
 
@@ -38,16 +36,20 @@ interface WorkflowLoaderState {
 	latestByWorkflowRoot: Map<string, string>;
 }
 
-function loaderState(): WorkflowLoaderState {
-	const globalState = globalThis as unknown as Record<PropertyKey, unknown>;
-	let state = globalState[LOADER_STATE_SYMBOL] as WorkflowLoaderState | undefined;
+function isObject(value: unknown): value is object {
+	return value !== null && typeof value === "object";
+}
 
-	if (state === undefined) {
-		state = { hooksRegistered: false, snapshots: new Map(), latestByWorkflowRoot: new Map() };
-		globalState[LOADER_STATE_SYMBOL] = state;
+function isNodeError(error: unknown): error is NodeJS.ErrnoException {
+	return isObject(error) && "code" in error && typeof error.code === "string";
+}
+
+function loaderState(): WorkflowLoaderState {
+	if (persistentLoaderState === undefined) {
+		persistentLoaderState = { hooksRegistered: false, snapshots: new Map(), latestByWorkflowRoot: new Map() };
 	}
 
-	return state;
+	return persistentLoaderState;
 }
 
 function isInside(parent: string, child: string): boolean {
@@ -70,6 +72,7 @@ function assertWorkflowPath(path: string, projectDirectory: string, requireFile:
 	const workflowDirectory = join(projectDirectory, ".agents", "workflows");
 
 	if (!isInside(workflowDirectory, resolve(path))) {throw new Error(`Workflow path escaped its project directory: ${path}`);}
+
 	const components = relative(projectDirectory, resolve(path)).split(sep).filter(Boolean);
 	let current = projectDirectory;
 
@@ -78,9 +81,11 @@ function assertWorkflowPath(path: string, projectDirectory: string, requireFile:
 		const stat = lstatSync(current);
 
 		if (stat.isSymbolicLink()) {throw new Error(`Refusing symlinked workflow path: ${current}`);}
+
 		const isLast = index === components.length - 1;
 
 		if (isLast && requireFile && !stat.isFile()) {throw new Error(`Workflow path is no longer a regular file: ${current}`);}
+
 		if (!isLast && !stat.isDirectory()) {throw new Error(`Workflow path is no longer a directory: ${current}`);}
 	}
 }
@@ -96,7 +101,8 @@ function assertNoSymlinkAncestors(path: string, projectDirectory: string): void 
 		try {
 			stat = lstatSync(current);
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ENOENT") {return;}
+			if (isNodeError(error) && error.code === "ENOENT") {return;}
+
 			throw error;
 		}
 
@@ -107,8 +113,10 @@ function assertNoSymlinkAncestors(path: string, projectDirectory: string): void 
 function workflowCandidate(specifier: string, parentURL: string | undefined): string | undefined {
 	try {
 		if (specifier.startsWith("file:")) {return fileURLToPath(new URL(specifier));}
+
 		if (specifier.startsWith("./") || specifier.startsWith("../")) {
 			if (parentURL === undefined || !parentURL.startsWith("file:")) {return undefined;}
+
 			return fileURLToPath(new URL(specifier, parentURL));
 		}
 	} catch {
@@ -120,6 +128,7 @@ function workflowCandidate(specifier: string, parentURL: string | undefined): st
 
 function snapshotIdFromUrl(url: string | undefined): string | undefined {
 	if (url === undefined || !url.startsWith("file:")) {return undefined;}
+
 	try { return new URL(url).searchParams.get(SNAPSHOT_QUERY) ?? undefined; }
 	catch { return undefined; }
 }
@@ -160,9 +169,11 @@ function knownWorkflowPath(state: WorkflowLoaderState, path: string): boolean {
 
 function snapshotForParent(state: WorkflowLoaderState, parentURL: string | undefined): WorkflowSnapshot | undefined {
 	if (parentURL === undefined || !parentURL.startsWith("file:")) {return undefined;}
+
 	const id = snapshotIdFromUrl(parentURL);
 
 	if (id !== undefined) {return state.snapshots.get(id);}
+
 	try { return latestSnapshotForPath(state, fileURLToPath(new URL(parentURL))); }
 	catch { return undefined; }
 }
@@ -180,6 +191,7 @@ function assertCurrentSnapshotSource(path: string, snapshot: WorkflowSnapshot, s
 	assertWorkflowPath(path, snapshot.projectDirectory, true);
 
 	if (snapshot.initialImporting) {return;}
+
 	const current = readFileSync(path);
 
 	if (createHash("sha256").update(current).digest("hex") !== source.sha256) {
@@ -197,6 +209,7 @@ function snapshotSourceUrl(path: string, baseUrl: string, snapshot: WorkflowSnap
 
 function registerPersistentHooks(state: WorkflowLoaderState): void {
 	if (state.hooksRegistered) {return;}
+
 	// Keep the hook and approved source snapshots for the process lifetime: workflow code may
 	// schedule dynamic imports that run after the initial module import has completed.
 	state.hooksRegistered = true;
@@ -237,6 +250,7 @@ function registerPersistentHooks(state: WorkflowLoaderState): void {
 				const resolved = nextResolve(specifier, context);
 
 				if (!resolved.url.startsWith("file:")) {return resolved;}
+
 				const resolvedPath = fileURLToPath(new URL(resolved.url));
 				const relevantSnapshot = snapshot ?? latestSnapshotForPath(state, resolvedPath);
 
@@ -268,6 +282,7 @@ function registerPersistentHooks(state: WorkflowLoaderState): void {
 					const parsed = new URL(url);
 
 					if (parsed.protocol !== "file:") {return nextLoad(url, context);}
+
 					path = fileURLToPath(parsed);
 				} catch {
 					return nextLoad(url, context);
@@ -281,6 +296,7 @@ function registerPersistentHooks(state: WorkflowLoaderState): void {
 
 					if (source === undefined) {
 						if (isWorkflowScript(path)) {throw new Error(`Workflow module is not part of the approved file set: ${path}`);}
+
 						return nextLoad(url, context);
 					}
 
@@ -319,6 +335,7 @@ export async function importWorkflowModuleSnapshots(
 	projectDirectory: string,
 ): Promise<Array<ImportedWorkflowModule>> {
 	if (files.length === 0) {return [];}
+
 	const directory = resolve(projectDirectory);
 	const workflowDirectory = join(directory, ".agents", "workflows");
 	const byPath = new Map(files.map((file) => [normalizedPath(file.path), file]));
@@ -351,7 +368,11 @@ export async function importWorkflowModuleSnapshots(
 			try {
 				assertWorkflowPath(file.path, directory, true);
 				const url = contentAddressedUrl(file.path, pathToFileURL(file.path).href, snapshot, file);
-				imported.push({ file: file.relativePath, namespace: await import(url) as Record<string, unknown> });
+				const namespaceValue: unknown = await import(url);
+
+				if (!isObject(namespaceValue)) {throw new Error(`Workflow module returned an invalid namespace: ${file.relativePath}`);}
+
+				imported.push({ file: file.relativePath, namespace: namespaceValue });
 			} catch (error) {
 				imported.push({ file: file.relativePath, error: error instanceof Error ? error.message : String(error) });
 			}
