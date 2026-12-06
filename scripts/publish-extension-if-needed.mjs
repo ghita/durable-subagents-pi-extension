@@ -1,3 +1,4 @@
+// Extension-package wrapper: reads the root manifest and delegates publication guards to the shared npm helper.
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";

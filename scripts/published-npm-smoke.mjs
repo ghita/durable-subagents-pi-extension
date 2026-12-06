@@ -1,4 +1,15 @@
 /* oxlint-disable anti-slop/require-readable-spacing, anti-slop/no-runtime-typeof */
+/**
+ * Post-publication smoke test for the npm-distributed Pi extension.
+ *
+ * The test is deliberately credential-free and isolated:
+ * 1. Wait for the exact extension version to be visible through npm.
+ * 2. Install a temporary copy of the latest Pi CLI.
+ * 3. Create a temporary Pi agent directory so user settings/auth are not used.
+ * 4. Install the exact npm package through Pi.
+ * 5. Start Pi in RPC mode and verify the `/agents` command and `/agents help` response.
+ * 6. Clean up the Pi process and temporary directories.
+ */
 import { spawn, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,11 +17,13 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { npmExecutable, waitForExactNpmVersion } from "./npm-release.mjs";
 
+// Match the extension command discovered through Pi RPC, not a prompt or skill with the same name.
 export function hasAgentsCommand(commands) {
 	return Array.isArray(commands)
 		&& commands.some((command) => command?.name === "agents" && command?.source === "extension");
 }
 
+// Verify that `/agents help` reached the extension and emitted its expected notification text.
 export function hasAgentsHelpNotify(records) {
 	return Array.isArray(records) && records.some((record) => {
 		if (record?.type !== "extension_ui_request" || record?.method !== "notify") {return false;}
@@ -19,6 +32,10 @@ export function hasAgentsHelpNotify(records) {
 	});
 }
 
+/**
+ * Build an allowlisted environment for npm/Pi subprocesses.
+ * Credential and secret variables are not inherited; only OS/Pi/locale basics remain.
+ */
 export function getCredentialFreeEnvironment(base = process.env, offline = true) {
 	const allowedNames = new Set([
 		"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC",
@@ -45,6 +62,7 @@ export function getCredentialFreeEnvironment(base = process.env, offline = true)
 	return env;
 }
 
+// Run a short-lived setup command and retain stdout/stderr only for actionable failures.
 function captured(command, args, options = {}) {
 	const result = spawnSync(command, args, { encoding: "utf8", ...options });
 	if (result.error) {
@@ -74,6 +92,10 @@ function smokeFailure(reason, { stdout = "", stderr = "", records = [] } = {}) {
 	].join("\n\n"));
 }
 
+/**
+ * Stop a Pi RPC child gracefully, then SIGKILL it if it ignores SIGTERM.
+ * Timers and exit listeners are cleared once the process is settled.
+ */
 export function stopRpcChild(child, { graceMs = 2000, killGraceMs = 500 } = {}) {
 	return new Promise((resolve) => {
 		const timers = { grace: undefined, kill: undefined };
@@ -116,6 +138,7 @@ export function stopRpcChild(child, { graceMs = 2000, killGraceMs = 500 } = {}) 
 	});
 }
 
+// Install a separate latest Pi CLI copy under the smoke-test temp directory.
 async function installLatestPi(tempDirectory) {
 	const cliDirectory = join(tempDirectory, "pi-cli");
 	const npm = npmExecutable();
@@ -140,6 +163,7 @@ async function installLatestPi(tempDirectory) {
 	return { piBin, piVersion: piManifest.version };
 }
 
+// Install the exact published npm package using Pi's normal package mechanism.
 function piInstallPackage(piBin, agentDirectory, packageSpec) {
 	process.stdout.write(`Installing exact extension package via Pi: npm:${packageSpec}\n`);
 	const env = getCredentialFreeEnvironment({ ...process.env, PI_CODING_AGENT_DIR: agentDirectory }, false);
@@ -159,6 +183,10 @@ function piInstallPackage(piBin, agentDirectory, packageSpec) {
 	process.stdout.write(`Pi package install completed:\n${(result.stdout ?? "").trim() || "<empty>"}\n`);
 }
 
+/**
+ * Exchange Pi RPC messages to verify command discovery and `/agents help` handling.
+ * This intentionally does not start a model run or require provider credentials.
+ */
 async function runRpcSmoke(piBin, agentDirectory, timeoutMs = 60 * 1000) {
 	const env = getCredentialFreeEnvironment({ ...process.env, PI_CODING_AGENT_DIR: agentDirectory });
 	const child = spawn(piBin, ["--agent-dir", agentDirectory, "--mode", "rpc", "--no-session", "--no-approve"], {
@@ -283,6 +311,10 @@ async function runRpcSmoke(piBin, agentDirectory, timeoutMs = 60 * 1000) {
 	}
 }
 
+/**
+ * End-to-end entry point: poll npm, install latest Pi, install exact package,
+ * run the credential-free RPC smoke, and always remove temporary files.
+ */
 export async function runPublishedNpmSmoke() {
 	const tempDirectory = await mkdtemp(join(tmpdir(), "pi-durable-subagents-npm-smoke-"));
 	try {

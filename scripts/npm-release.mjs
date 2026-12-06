@@ -1,6 +1,16 @@
 /* oxlint-disable anti-slop/require-readable-spacing, anti-slop/no-runtime-typeof */
+/**
+ * Shared npm publication helpers.
+ *
+ * Responsibilities:
+ * - Look up one exact package name and version.
+ * - Distinguish missing packages (E404) from persistent registry failures.
+ * - Poll npm briefly after publication while registry indexes catch up.
+ * - Publish only when an exact version is absent.
+ */
 import { spawnSync } from "node:child_process";
 
+// Cross-platform npm executable name used for both lookups and publishes.
 export function npmExecutable() {
 	return process.platform === "win32" ? "npm.cmd" : "npm";
 }
@@ -9,6 +19,7 @@ function formatLookupOutput(lookup) {
 	return [lookup.stdout ?? "", lookup.stderr ?? ""].filter(Boolean).join("\n").trim();
 }
 
+// An npm E404, or the same meaning expressed as a 404/not-found result, means "missing version".
 export function isNpmNotFound(lookup) {
 	const output = formatLookupOutput(lookup);
 	return lookup.status !== 0
@@ -17,6 +28,7 @@ export function isNpmNotFound(lookup) {
 			|| /not found|not in this registry/i.test(output));
 }
 
+// Network and registry outages may be temporary; these are the only lookup errors the polling loop retries.
 export function isTransientNpmLookupError(error) {
 	const message = error instanceof Error
 		? `${error.message}\n${error.cause instanceof Error ? error.cause.message : ""}`
@@ -35,6 +47,10 @@ function extractedVersions(value) {
 	return [];
 }
 
+/**
+ * Perform one bounded `npm view` lookup.
+ * Returns `published: false` only for an exact-package 404; all other failures throw.
+ */
 export function lookupExactNpmVersion({
 	name,
 	version,
@@ -98,6 +114,10 @@ export function lookupExactNpmVersion({
 	return { published: true, packageSpec, lookup, resolvedVersion: version };
 }
 
+/**
+ * Poll npm until an exact version is visible or the overall deadline expires.
+ * Transient network/registry failures are retried; persistent lookup failures throw immediately.
+ */
 export async function waitForExactNpmVersion({
 	name,
 	version,
@@ -137,6 +157,10 @@ export async function waitForExactNpmVersion({
 	}
 }
 
+/**
+ * Publish a package only when one exact name/version lookup reports it missing.
+ * Already-published versions are a successful no-op, making workflow reruns safe.
+ */
 export function publishIfExactMissing({
 	name,
 	version,
