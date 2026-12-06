@@ -40,19 +40,33 @@ export function lookupExactNpmVersion({
 	version,
 	spawn = spawnSync,
 	npm = npmExecutable(),
+	lookupTimeoutMs = 20 * 1000,
 }) {
 	if (!name || !version) {throw new Error("npm lookup requires both package name and exact version.");}
 
 	const packageSpec = `${name}@${version}`;
 	let lookup;
 	try {
-		lookup = spawn(npm, ["view", packageSpec, "version", "--json"], { encoding: "utf8" });
+		lookup = spawn(npm, ["view", packageSpec, "version", "--json"], {
+			encoding: "utf8",
+			timeout: lookupTimeoutMs,
+			killSignal: "SIGKILL",
+		});
 	} catch (error) {
 		throw new Error(`Failed to run npm view for ${packageSpec}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 	}
 
 	if (lookup.error) {
+		const timedOut = lookup.error.code === "ETIMEDOUT"
+			|| /timed? ?out/i.test(lookup.error.message ?? "");
+		if (timedOut) {
+			throw new Error(`npm lookup timed out after ${Math.ceil(lookupTimeoutMs / 1000)}s for ${packageSpec}.`);
+		}
 		throw new Error(`Failed to run npm view for ${packageSpec}: ${lookup.error.message ?? String(lookup.error)}`);
+	}
+
+	if (lookup.status === null && lookup.signal !== null && lookup.signal !== undefined) {
+		throw new Error(`npm lookup timed out after ${Math.ceil(lookupTimeoutMs / 1000)}s for ${packageSpec} (signal ${lookup.signal}).`);
 	}
 
 	if (isNpmNotFound(lookup)) {
@@ -89,15 +103,23 @@ export async function waitForExactNpmVersion({
 	version,
 	timeoutMs = 5 * 60 * 1000,
 	intervalMs = 10 * 1000,
+	lookupTimeoutMs = 20 * 1000,
 	lookup = lookupExactNpmVersion,
 	now = Date.now,
 	sleep = (milliseconds) => new Promise((resolve) => { setTimeout(resolve, milliseconds); }),
 }) {
 	const started = now();
 	while (true) {
+		const elapsedBeforeLookup = now() - started;
+		if (elapsedBeforeLookup >= timeoutMs) {
+			throw new Error(`Timed out after ${Math.ceil(timeoutMs / 1000)}s waiting for npm to resolve ${name}@${version}.`);
+		}
+
+		const remainingMs = timeoutMs - elapsedBeforeLookup;
+		const perLookupMs = Math.min(lookupTimeoutMs, remainingMs);
 		let result;
 		try {
-			result = await Promise.resolve(lookup({ name, version }));
+			result = await Promise.resolve(lookup({ name, version, lookupTimeoutMs: perLookupMs }));
 		} catch (error) {
 			if (!isTransientNpmLookupError(error)) {
 				throw error;

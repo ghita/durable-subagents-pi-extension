@@ -15,6 +15,56 @@ describe("published npm release helpers", () => {
 		expect(lookup).toMatchObject({ published: true, packageSpec: "example-package@1.2.3", resolvedVersion: "1.2.3" });
 	});
 
+	it("bounds an individual npm lookup with a timeout", () => {
+		const timedOutError = Object.assign(new Error("spawnSync timed out"), { code: "ETIMEDOUT" });
+		const spawn = vi.fn(() => ({
+			status: null,
+			signal: "SIGKILL",
+			stdout: "",
+			stderr: "",
+			error: timedOutError,
+		}));
+
+		expect(() => lookupExactNpmVersion({
+			name: "example-package",
+			version: "1.2.3",
+			lookupTimeoutMs: 20_000,
+			spawn,
+			npm: "npm",
+		})).toThrow(/npm lookup timed out after 20s/);
+		expect(spawn).toHaveBeenCalledWith("npm", ["view", "example-package@1.2.3", "version", "--json"], {
+			encoding: "utf8",
+			timeout: 20_000,
+			killSignal: "SIGKILL",
+		});
+	});
+
+	it("limits per-lookup timeout to the remaining overall deadline", async () => {
+		let clock = 0;
+		const observedTimeouts: Array<number> = [];
+		const lookup = vi.fn(async ({ lookupTimeoutMs }: { lookupTimeoutMs: number }) => {
+			observedTimeouts.push(lookupTimeoutMs);
+			clock += lookupTimeoutMs;
+			throw new Error("npm lookup timed out");
+		});
+		const sleep = vi.fn(async (milliseconds: number) => {
+			clock += milliseconds;
+		});
+
+		await expect(waitForExactNpmVersion({
+			name: "example-package",
+			version: "1.2.3",
+			timeoutMs: 25_000,
+			intervalMs: 10_000,
+			lookupTimeoutMs: 20_000,
+			lookup,
+			now: (() => clock),
+			sleep,
+		})).rejects.toThrow(/Timed out after 25s/);
+		expect(observedTimeouts).toEqual([20_000]);
+		expect(sleep).toHaveBeenCalledTimes(1);
+	});
+
 	it("treats only an npm E404-style lookup as a missing exact version", () => {
 		const missing = lookupExactNpmVersion({
 			name: "example-package",
@@ -124,7 +174,7 @@ describe("published npm release helpers", () => {
 			now: (() => clock),
 			sleep,
 		})).rejects.toThrow(/Timed out after 300s/);
-		expect(lookup).toHaveBeenCalledTimes(31);
+		expect(lookup).toHaveBeenCalledTimes(30);
 		expect(sleep).toHaveBeenCalledTimes(30);
 	});
 

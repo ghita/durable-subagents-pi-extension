@@ -7,14 +7,17 @@ export interface NpmLookupResult {
 
 export interface SpawnResultLike {
 	status: number | null;
+	signal?: string | null;
 	stdout?: string | null;
 	stderr?: string | null;
-	error?: Error;
+	error?: Error & { code?: string };
 }
 
 export interface SpawnOptions {
 	encoding?: "utf8";
 	stdio?: "inherit";
+	timeout?: number;
+	killSignal?: "SIGKILL";
 }
 
 export interface ExactLookupOptions {
@@ -22,6 +25,7 @@ export interface ExactLookupOptions {
 	version: string;
 	spawn?: (command: string, args: Array<string>, options: SpawnOptions) => SpawnResultLike;
 	npm?: string;
+	lookupTimeoutMs?: number;
 }
 
 export function npmExecutable(): string;
@@ -33,7 +37,8 @@ export function waitForExactNpmVersion(options: {
 	version: string;
 	timeoutMs?: number;
 	intervalMs?: number;
-	lookup?: (options: { name: string; version: string }) => NpmLookupResult | Promise<NpmLookupResult>;
+	lookupTimeoutMs?: number;
+	lookup?: (options: { name: string; version: string; lookupTimeoutMs: number }) => NpmLookupResult | Promise<NpmLookupResult>;
 	now?: () => number;
 	sleep?: (milliseconds: number) => Promise<void>;
 }): Promise<NpmLookupResult>;
