@@ -17,6 +17,14 @@ export function isNpmNotFound(lookup) {
 			|| /not found|not in this registry/i.test(output));
 }
 
+export function isTransientNpmLookupError(error) {
+	const message = error instanceof Error
+		? `${error.message}\n${error.cause instanceof Error ? error.cause.message : ""}`
+		: String(error);
+
+	return /EAI_AGAIN|ECONN(?:RESET|REFUSED)|ENETUNREACH|ENOTFOUND|ETIMEDOUT|ESOCKETTIMEDOUT|socket hang up|temporary(?:ly)? unavailable|timed? ?out|DNS|network(?: is)? (?:unreachable|error)|getaddrinfo|connection (?:reset|refused|closed)|registry unavailable|fetch failed|(?:HTTP )?5\d\d|status(?: code)? 429|too many requests/i.test(message);
+}
+
 function extractedVersions(value) {
 	if (typeof value === "string") {return [value];}
 	if (typeof value === "number") {return [String(value)];}
@@ -87,8 +95,16 @@ export async function waitForExactNpmVersion({
 }) {
 	const started = now();
 	while (true) {
-		const result = await Promise.resolve(lookup({ name, version }));
-		if (result.published) {return result;}
+		let result;
+		try {
+			result = await Promise.resolve(lookup({ name, version }));
+		} catch (error) {
+			if (!isTransientNpmLookupError(error)) {
+				throw error;
+			}
+		}
+
+		if (result?.published) {return result;}
 
 		const elapsed = now() - started;
 		if (elapsed >= timeoutMs) {

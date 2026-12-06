@@ -26,6 +26,7 @@ export interface ExactLookupOptions {
 
 export function npmExecutable(): string;
 export function isNpmNotFound(lookup: SpawnResultLike): boolean;
+export function isTransientNpmLookupError(error: Error | string | { message?: string }): boolean;
 export function lookupExactNpmVersion(options: ExactLookupOptions): NpmLookupResult;
 export function waitForExactNpmVersion(options: {
 	name: string;

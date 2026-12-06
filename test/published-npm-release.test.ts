@@ -64,6 +64,70 @@ describe("published npm release helpers", () => {
 		expect(sleep).toHaveBeenCalledTimes(2);
 	});
 
+	it("retries transient registry and network failures until availability", async () => {
+		let calls = 0;
+		const lookup = vi.fn(async () => {
+			calls++;
+			if (calls === 1) {
+				throw new Error("npm ERR! code ECONNRESET\nsocket hang up");
+			}
+			if (calls === 2) {
+				throw new Error("Unexpected npm lookup failure (exit 1). HTTP 503 Service Unavailable");
+			}
+			return { published: true, packageSpec: "example-package@1.2.3", resolvedVersion: "1.2.3" };
+		});
+		const sleep = vi.fn(async () => undefined);
+
+		await expect(waitForExactNpmVersion({
+			name: "example-package",
+			version: "1.2.3",
+			timeoutMs: 300_000,
+			intervalMs: 10_000,
+			lookup,
+			now: (() => 0),
+			sleep,
+		})).resolves.toMatchObject({ published: true });
+		expect(lookup).toHaveBeenCalledTimes(3);
+		expect(sleep).toHaveBeenCalledTimes(2);
+	});
+
+	it("fails immediately on persistent lookup errors instead of polling", async () => {
+		const lookup = vi.fn(async () => {
+			throw new Error("Unexpected npm lookup failure (exit 1). npm ERR! code E403 authentication required");
+		});
+
+		await expect(waitForExactNpmVersion({
+			name: "example-package",
+			version: "1.2.3",
+			lookup,
+			now: (() => 0),
+			sleep: (async () => undefined),
+		})).rejects.toThrow(/E403 authentication required/);
+		expect(lookup).toHaveBeenCalledTimes(1);
+	});
+
+	it("times out after five minutes when exact npm availability keeps failing", async () => {
+		let clock = 0;
+		const lookup = vi.fn(async () => {
+			throw new Error("npm ERR! code EAI_AGAIN getaddrinfo temporary DNS failure");
+		});
+		const sleep = vi.fn(async (milliseconds: number) => {
+			clock += milliseconds;
+		});
+
+		await expect(waitForExactNpmVersion({
+			name: "example-package",
+			version: "1.2.3",
+			timeoutMs: 300_000,
+			intervalMs: 10_000,
+			lookup,
+			now: (() => clock),
+			sleep,
+		})).rejects.toThrow(/Timed out after 300s/);
+		expect(lookup).toHaveBeenCalledTimes(31);
+		expect(sleep).toHaveBeenCalledTimes(30);
+	});
+
 	it("verifies the agents extension command and help notification text", () => {
 		expect(hasAgentsCommand([{ name: "agents", source: "extension" }, { name: "help", source: "prompt" }])).toBe(true);
 		expect(hasAgentsCommand([{ name: "agents", source: "prompt" }])).toBe(false);
