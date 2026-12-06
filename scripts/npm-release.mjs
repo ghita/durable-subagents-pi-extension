@@ -67,6 +67,7 @@ export function lookupExactNpmVersion({
 			encoding: "utf8",
 			timeout: lookupTimeoutMs,
 			killSignal: "SIGKILL",
+			shell: process.platform === "win32",
 		});
 	} catch (error) {
 		throw new Error(`Failed to run npm view for ${packageSpec}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
@@ -180,7 +181,10 @@ export function publishIfExactMissing({
 	process.stdout.write(`${missingMessage ?? `${result.packageSpec} is missing; publishing it.`}\n`);
 	let publish;
 	try {
-		publish = spawn(npm, publishArgs, { stdio: "inherit" });
+		publish = spawn(npm, publishArgs, {
+			stdio: "inherit",
+			shell: process.platform === "win32",
+		});
 	} catch (error) {
 		throw new Error(`Failed to publish ${result.packageSpec}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 	}

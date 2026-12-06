@@ -1,10 +1,14 @@
 /* oxlint-disable anti-slop/require-readable-spacing */
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
-import { lookupExactNpmVersion, waitForExactNpmVersion } from "../scripts/npm-release.mjs";
+import { lookupExactNpmVersion, npmExecutable, waitForExactNpmVersion } from "../scripts/npm-release.mjs";
 import { getCredentialFreeEnvironment, hasAgentsCommand, hasAgentsHelpNotify, stopRpcChild } from "../scripts/published-npm-smoke.mjs";
 
 describe("published npm release helpers", () => {
+	it("uses a spawn-safe npm executable name", () => {
+		expect(npmExecutable()).toBe(process.platform === "win32" ? "npm.cmd" : "npm");
+	});
+
 	it("recognizes an exact published package version", () => {
 		const lookup = lookupExactNpmVersion({
 			name: "example-package",
@@ -37,6 +41,7 @@ describe("published npm release helpers", () => {
 			encoding: "utf8",
 			timeout: 20_000,
 			killSignal: "SIGKILL",
+			shell: process.platform === "win32",
 		});
 	});
 

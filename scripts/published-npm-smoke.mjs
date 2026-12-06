@@ -147,12 +147,14 @@ async function installLatestPi(tempDirectory) {
 		cwd: tempDirectory,
 		timeout: 2 * 60 * 1000,
 		env: getCredentialFreeEnvironment(process.env, false),
+		shell: process.platform === "win32",
 	});
 
 	const piPackageDirectory = join(cliDirectory, "node_modules", "@earendil-works", "pi-coding-agent");
 	const piManifest = JSON.parse(await readFile(join(piPackageDirectory, "package.json"), "utf8"));
-	const piBin = join(cliDirectory, "node_modules", ".bin", process.platform === "win32" ? "pi.cmd" : "pi");
-	const version = captured(piBin, ["--version"], {
+	const piBinRelative = typeof piManifest.bin?.pi === "string" ? piManifest.bin.pi : "dist/bundle/cli.js";
+	const piBin = join(piPackageDirectory, piBinRelative);
+	const version = captured(process.execPath, [piBin, "--version"], {
 		cwd: tempDirectory,
 		timeout: 30 * 1000,
 		env: getCredentialFreeEnvironment(),
@@ -167,7 +169,7 @@ async function installLatestPi(tempDirectory) {
 function piInstallPackage(piBin, agentDirectory, packageSpec) {
 	process.stdout.write(`Installing exact extension package via Pi: npm:${packageSpec}\n`);
 	const env = getCredentialFreeEnvironment({ ...process.env, PI_CODING_AGENT_DIR: agentDirectory }, false);
-	const result = spawnSync(piBin, ["--agent-dir", agentDirectory, "install", `npm:${packageSpec}`], {
+	const result = spawnSync(process.execPath, [piBin, "--agent-dir", agentDirectory, "install", `npm:${packageSpec}`], {
 		cwd: agentDirectory,
 		env,
 		encoding: "utf8",
@@ -189,7 +191,7 @@ function piInstallPackage(piBin, agentDirectory, packageSpec) {
  */
 async function runRpcSmoke(piBin, agentDirectory, timeoutMs = 60 * 1000) {
 	const env = getCredentialFreeEnvironment({ ...process.env, PI_CODING_AGENT_DIR: agentDirectory });
-	const child = spawn(piBin, ["--agent-dir", agentDirectory, "--mode", "rpc", "--no-session", "--no-approve"], {
+	const child = spawn(process.execPath, [piBin, "--agent-dir", agentDirectory, "--mode", "rpc", "--no-session", "--no-approve"], {
 		cwd: agentDirectory,
 		env,
 		stdio: ["pipe", "pipe", "pipe"],

@@ -18,6 +18,7 @@ export interface SpawnOptions {
 	stdio?: "inherit";
 	timeout?: number;
 	killSignal?: "SIGKILL";
+	shell?: boolean;
 }
 
 export interface ExactLookupOptions {
