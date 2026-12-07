@@ -175,6 +175,11 @@ function isRequestWithId(value: unknown): value is { requestId: string } {
 		&& "requestId" in value && typeof value.requestId === "string";
 }
 
+function isReporterInput(value: unknown): value is { reportId: string } {
+	return value !== null && typeof value === "object" && !Array.isArray(value)
+		&& "reportId" in value && typeof value.reportId === "string";
+}
+
 function isModelGetter(models: HarnessOptions["models"]): models is () => Models {
 	return typeof models === "function";
 }
@@ -397,26 +402,30 @@ export class ManagedAgentService {
 	/** Wait for the report produced by one accepted request. Aborted requests may finish without a report. */
 	async waitForReport(request: ManagedAgentRequest): Promise<ManagedReportRecord | undefined> {
 		const task = await this.harness.getTask(request.reporterTaskId, BACKGROUND_CONTEXT);
-		const input = task?.input;
-		const reportId = input !== null && typeof input === "object" && !Array.isArray(input)
-			&& typeof input.reportId === "string" ? input.reportId : undefined;
-		if (task === undefined || reportId === undefined) {
+
+		if (task === undefined || !isReporterInput(task.input)) {
 			throw new Error(`Task ${request.reporterTaskId} is not an accepted managed-agent request.`);
 		}
 
 		const settled = await this.harness.waitForTask(request.reporterTaskId, BACKGROUND_CONTEXT);
 		const state = await this.#state();
-		const report = Object.hasOwn(state.reports, reportId) ? state.reports[reportId] : undefined;
-		if (report !== undefined) return report;
+		const report = Object.hasOwn(state.reports, task.input.reportId) ? state.reports[task.input.reportId] : undefined;
+
+		if (report !== undefined) {
+			return report;
+		}
 
 		const outcome = settled.state.outcome;
+
 		if (outcome.status === "faulted" || outcome.status === "orphaned" || outcome.status === "failed") {
 			const detail = outcome.status === "orphaned" ? outcome.reason : outcome.error.message;
+
 			throw Object.assign(
 				new Error(`Managed-agent reporter task ${request.reporterTaskId} ${outcome.status}: ${detail}`),
 				{ code: "managed_agent_runtime_failure" },
 			);
 		}
+
 		// An explicitly aborted reporter or a completed reporter with no answer is an ordinary no-report result.
 		return undefined;
 	}

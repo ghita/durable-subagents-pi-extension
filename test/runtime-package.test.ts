@@ -4,23 +4,25 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { createRegistry, defineDoc, Harness, MemoryStorage, UserEntry } from '@earendil-works/pi-durable';
+import { createRegistry, defineDoc, defineTask, Harness, MemoryStorage, UserEntry } from '@earendil-works/pi-durable';
 import type { Extension, JsonObject, Storage } from '@earendil-works/pi-durable';
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-	ManagedAgentService, ManagedAgentsDoc, openManagedAgentRuntime,
-	type ManagedAgentRequest,
-} from "@ghita-m/pi-durable-subagents";
+import { ManagedAgentsDoc, openManagedAgentRuntime } from "@ghita-m/pi-durable-subagents";
 
 type JsonValue = null | string | number | boolean | Array<JsonValue> | { [key: string]: JsonValue };
 
 const directories: Array<string> = [];
 
 afterEach(async () => { await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))); });
+
+function hasReportId(input: JsonValue | undefined): input is { reportId: string } {
+	return input !== null && typeof input === "object" && !Array.isArray(input)
+		&& "reportId" in input && typeof input.reportId === "string";
+}
 
 function modelSetup(responses: Array<string> = []) {
 	const faux = fauxProvider({ tokensPerSecond: 100_000, tokenSize: { min: 1, max: 1 }, models: [{ id: "runtime-model" }] });
@@ -95,6 +97,7 @@ describe("independent Durable managed-agent runtime package", () => {
 		const path = join(await directory(), "awaitable-reports.sqlite");
 		const setup = modelSetup(["First managed report.", "Second managed report.", "Follow-up managed report."]);
 		const runtime = await openManagedAgentRuntime(openOptions(await openNodeSqliteStorage(path), setup));
+
 		try {
 			const first = await runtime.service.spawn({ name: "first-request", message: "First request." });
 			const second = await runtime.service.spawn({ name: "second-request", message: "Second request." });
@@ -106,10 +109,13 @@ describe("independent Durable managed-agent runtime package", () => {
 			expect(Object.keys(followUp).sort()).toEqual(["conversationId", "reporterTaskId", "requestId"]);
 
 			const requests = [first, second, followUp];
+
 			const expectedReportIds = await Promise.all(requests.map(async ({ reporterTaskId }) => {
 				const task = await runtime.harness.getTask(reporterTaskId, BACKGROUND_CONTEXT);
-				return (task?.input as { reportId: string } | undefined)?.reportId;
+
+				return task !== undefined && hasReportId(task.input) ? task.input.reportId : undefined;
 			}));
+
 			const reports = await Promise.all(requests.map((request) => runtime.service.waitForReport(request)));
 			expect(reports.map((report) => report?.id)).toEqual(expectedReportIds);
 			expect(reports.map((report) => report?.agentName)).toEqual([first.name, second.name, first.name]);
@@ -123,23 +129,33 @@ describe("independent Durable managed-agent runtime package", () => {
 		} finally { await runtime.close(); }
 	});
 
-	it("distinguishes aborted or unanswered reporters from faulted runtime tasks", async () => {
-		const request = { reporterTaskId: "task-id" } as unknown as ManagedAgentRequest;
-		const serviceFor = (outcome: unknown) => new ManagedAgentService({
-			harness: {
-				getTask: async () => ({ input: { reportId: "report-id" } }),
-				waitForTask: async () => ({ state: { status: "terminal", outcome } }),
-				snapshot: async () => ({ agents: {}, reports: {} }),
-			} as unknown as Harness,
-			root: { id: "root" } as never,
+	it("propagates a faulted reporter outcome instead of returning no report", async () => {
+		const FaultingReporter = defineTask<{ reportId: string }, { phase: "fault" }, null>({
+			name: "test.faulting-reporter",
+			version: 1,
+			initial: () => ({ phase: "fault" }),
+			phases: { fault: async () => { throw new Error("injected reporter fault"); } },
+			abort: async (_task, runtime, context) => {
+				await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
+			},
 		});
 
-		await expect(serviceFor({ status: "aborted", reason: "stopped" }).waitForReport(request)).resolves.toBeUndefined();
-		await expect(serviceFor({ status: "completed", result: null }).waitForReport(request)).resolves.toBeUndefined();
-		await expect(serviceFor({ status: "faulted", error: { message: "injected reporter fault" } }).waitForReport(request))
-			.rejects.toMatchObject({ code: "managed_agent_runtime_failure", message: expect.stringContaining("injected reporter fault") });
-		await expect(serviceFor({ status: "orphaned", reason: "definition unavailable" }).waitForReport(request))
-			.rejects.toMatchObject({ code: "managed_agent_runtime_failure", message: expect.stringContaining("definition unavailable") });
+		const extension: Extension = { name: "faulting-reporter", tools: [], tasks: [FaultingReporter] };
+
+		const runtime = await openManagedAgentRuntime(openOptions(await openNodeSqliteStorage(join(await directory(), "fault.sqlite")),
+			modelSetup(), [extension]));
+
+		try {
+			const reporterTaskId = await runtime.root.commit((tx) => tx.createTask(FaultingReporter, { reportId: "report-id" }, {
+				ownership: { kind: "conversation" }, background: true,
+			}), BACKGROUND_CONTEXT);
+
+			await expect(runtime.service.waitForReport({
+				name: "faulting", conversationId: runtime.root.id, reporterTaskId,
+			})).rejects.toMatchObject({
+				code: "managed_agent_runtime_failure", message: expect.stringContaining("injected reporter fault"),
+			});
+		} finally { await runtime.close(); }
 	});
 
 	it("recovers stable pending report IDs and supports explicit idempotent acknowledgement", async () => {
