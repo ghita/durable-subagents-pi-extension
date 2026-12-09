@@ -26,6 +26,8 @@ try {
 }
 ```
 
+For a request-scoped wait, keep the acknowledgement returned by `spawn()` or `send()` and pass it to `runtime.service.waitForReport(acceptedRequest)`. This waits for and returns only that request's report, even when several requests are outstanding. It returns `undefined` if the request ends without producing a report (for example, when aborted). Waiting does not mark the report delivered: hosts must still deliver it and call `markReportDelivered(report.id)` when their delivery is acknowledged. The existing `spawn()` and `send()` methods continue to return asynchronous acceptance acknowledgements.
+
 The runtime selects Durable `CodingTools` by default. Code Mode and extensions passed to `openManagedAgentRuntime({ extensions })` are registered but not enabled for an agent unless that agent's native Durable `config.extensions` selects them. Runtime-owned telemetry instrumentation uses the optional `telemetry` context; exporter configuration and shutdown remain host-owned.
 
 Passing storage transfers ownership immediately. `runtime.close()` closes the Harness (and thus storage) and the Code Mode sandbox. Do not separately close the returned borrowed `harness` or `root`, or the transferred storage. Models, environment, telemetry/exporters, additional extension definitions, and resources owned by those extensions remain host-owned and should be closed by the host after `runtime.close()`. If initialization fails, runtime-owned resources and transferred storage are cleaned up before the promise rejects.
