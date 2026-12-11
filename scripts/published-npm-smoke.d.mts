@@ -11,6 +11,7 @@ export interface RpcRecord {
 
 export function hasAgentsCommand(commands: Array<NamedCommand>): boolean;
 export function hasAgentsHelpNotify(records: Array<RpcRecord>): boolean;
+export function hasWorkflowListNotify(records: Array<RpcRecord>): boolean;
 export function getCredentialFreeEnvironment(base?: NodeJS.ProcessEnv, offline?: boolean): NodeJS.ProcessEnv;
 
 export interface RpcChildForCleanup {

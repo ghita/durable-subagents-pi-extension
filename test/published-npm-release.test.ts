@@ -2,7 +2,7 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { lookupExactNpmVersion, npmExecutable, waitForExactNpmVersion } from "../scripts/npm-release.mjs";
-import { getCredentialFreeEnvironment, hasAgentsCommand, hasAgentsHelpNotify, stopRpcChild } from "../scripts/published-npm-smoke.mjs";
+import { getCredentialFreeEnvironment, hasAgentsCommand, hasAgentsHelpNotify, hasWorkflowListNotify, stopRpcChild } from "../scripts/published-npm-smoke.mjs";
 
 describe("published npm release helpers", () => {
 	it("uses a spawn-safe npm executable name", () => {
@@ -197,6 +197,12 @@ describe("published npm release helpers", () => {
 			method: "notify",
 			message: "some other notification",
 		}])).toBe(false);
+		expect(hasWorkflowListNotify([{
+			type: "extension_ui_request",
+			method: "notify",
+			message: String.raw`Project workflow folder: /tmp/example\nTrust state: untrusted`,
+		}])).toBe(true);
+		expect(hasWorkflowListNotify([])).toBe(false);
 	});
 
 	it("SIGKILLs an RPC child after the SIGTERM grace period and clears cleanup timers", async () => {

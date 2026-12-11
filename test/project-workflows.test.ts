@@ -5,7 +5,8 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
-import { defineWorkflow, discoverProjectWorkflowFiles, getProjectWorkflowCompletions, handleProjectWorkflows } from "../src/workflows/index.ts";
+import { defineWorkflow, getProjectWorkflowCompletions, handleProjectWorkflows } from "../src/workflows/index.ts";
+import { discoverProjectWorkflowFiles } from "../packages/agent-workflows/src/project-workflows.ts";
 
 /* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/require-safety-comment-for-type-assertion, quality/no-chained-type-assertions, typescript/no-unsafe-type-assertion, typescript/no-unsafe-type-assertion */
 const temporaryDirectories: Array<string> = [];
@@ -218,13 +219,13 @@ describe("project-local workflow discovery and approval", () => {
 		await writeFile(helperPath, `import { writeFileSync } from "node:fs"; export const helper = "unapproved helper"; writeFileSync(${JSON.stringify(swappedMarker)}, "unapproved helper");`, "utf8");
 
 		// Run in a native Node process: Vitest's own module transform does not use Node loader hooks.
-		const loaderUrl = pathToFileURL(resolve("src/workflows/module-loader.ts")).href;
+		const loaderUrl = pathToFileURL(resolve("packages/agent-workflows/src/module-loader.ts")).href;
 
 		const sourceInputs = verifiedFiles.map((file) => ({
 			path: file.path,
 			relativePath: file.relativePath,
 			sha256: file.sha256,
-			source: file.source.toString("base64"),
+			source: Buffer.from(file.source).toString("base64"),
 		}));
 
 		const script = `
@@ -269,13 +270,13 @@ describe("project-local workflow discovery and approval", () => {
 		const verifiedFiles = await discoverProjectWorkflowFiles(projectDirectory);
 
 		// Run in native Node: after initial imports finish, add an unapproved target before timers fire.
-		const loaderUrl = pathToFileURL(resolve("src/workflows/module-loader.ts")).href;
+		const loaderUrl = pathToFileURL(resolve("packages/agent-workflows/src/module-loader.ts")).href;
 
 		const sourceInputs = verifiedFiles.map((file) => ({
 			path: file.path,
 			relativePath: file.relativePath,
 			sha256: file.sha256,
-			source: file.source.toString("base64"),
+			source: Buffer.from(file.source).toString("base64"),
 		}));
 
 		const script = `

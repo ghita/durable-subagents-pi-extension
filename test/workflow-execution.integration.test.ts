@@ -11,8 +11,8 @@ import {
 import type {
 	ProjectWorkflowHost,
 	WorkflowAgentOptions,
-	WorkflowAgentRuntime,
 } from "../src/workflows/index.ts";
+import type { WorkflowBackend, WorkflowBackendRun } from "@ghita-m/agent-workflows";
 
 const directories: Array<string> = [];
 const priorAgentDirectory = process.env.PI_CODING_AGENT_DIR;
@@ -33,6 +33,10 @@ async function approveWorkflow(projectDirectory: string, agentDirectory: string,
 		version: 1,
 		projects: { [projectDirectory]: "trusted" },
 	}), "utf8");
+}
+
+function hasErrorCode(error: unknown): error is { code: string } {
+	return error !== null && typeof error === "object" && "code" in error && typeof error.code === "string";
 }
 
 function deferred<T = void>() {
@@ -60,8 +64,8 @@ function fakeAgentRuntime(behavior: FakeBehavior = {}) {
 	let activeReports = 0;
 	let maximumConcurrentReports = 0;
 
-	const runtime: WorkflowAgentRuntime = {
-		async spawnPrivate(prompt, options) {
+	const runtime: WorkflowBackend = {
+		async start(prompt, options) {
 			const index = nextCallIndex++;
 			attempts.push({ prompt, options });
 			await behavior.beforeSpawn?.(prompt, index);
@@ -72,65 +76,78 @@ function fakeAgentRuntime(behavior: FakeBehavior = {}) {
 			const reporterTaskId = index + 1 as PrivateAgentRequest["reporterTaskId"];
 			const request: PrivateAgentRequest = { conversationId, reporterTaskId, requestOwner: "workflow" };
 			const call: IssuedCall = { prompt, options, request };
-
 			calls.push(call);
 			callsByRequest.set(reporterTaskId, call);
+			let cancellation: Promise<void> | undefined;
 
-			return request;
+			const cancel = (): Promise<void> => {
+				cancellation ??= Promise.resolve().then(async () => {cancelled.push(request); await behavior.cancel?.(request);});
+
+				return cancellation;
+			};
+
+			return {
+				async waitForReport() {
+					const reportIndex = Number(request.reporterTaskId) - 1;
+					waiting.push(request.reporterTaskId);
+					activeReports++;
+					maximumConcurrentReports = Math.max(maximumConcurrentReports, activeReports);
+
+					try {
+						let report: ManagedReportRecord | undefined;
+
+						if (behavior.report !== undefined) {report = await behavior.report(call, reportIndex);}
+						else {
+						await new Promise<void>((resolve) => { setImmediate(resolve); });
+
+						if (call.prompt === "ordinary failure") {throw new Error("Ordinary per-agent failure.");}
+
+						if (call.prompt === "missing report") {return null;}
+
+						if (call.prompt === "hard failure") {throw Object.assign(new Error("Faulted private reporter."), { code: "managed_agent_runtime_failure" });}
+
+						report = {
+							id: `report:${String(request.reporterTaskId)}`,
+							agentName: `private:${reportIndex}`,
+							text: `Report ${reportIndex + 1}: ${call.prompt}`,
+							requestOwner: "workflow",
+							traceContext: null,
+							delivered: false,
+						};
+						}
+
+						return report?.text ?? null;
+					} catch (error) {
+						if (runtime.isFatalError?.(error)) {throw error;}
+
+						await cancel();
+
+						return null;
+					} finally {activeReports--;}
+				},
+				cancel,
+			} satisfies WorkflowBackendRun;
 		},
-		async cancelPrivate(request) {
-			cancelled.push(request);
-			await behavior.cancel?.(request);
-		},
-		async waitForReport(request) {
-			const index = Number(request.reporterTaskId) - 1;
-			const call = callsByRequest.get(request.reporterTaskId);
-
-			if (call === undefined) {throw new Error("Missing fake private request.");}
-
-			waiting.push(request.reporterTaskId);
-			activeReports++;
-			maximumConcurrentReports = Math.max(maximumConcurrentReports, activeReports);
-
-			try {
-				if (behavior.report !== undefined) {return await behavior.report(call, index);}
-
-				await new Promise<void>((resolve) => { setImmediate(resolve); });
-
-				if (call.prompt === "ordinary failure") {throw new Error("Ordinary per-agent failure.");}
-
-				if (call.prompt === "missing report") {return undefined;}
-
-				if (call.prompt === "hard failure") {
-					throw Object.assign(new Error("Faulted private reporter."), { code: "managed_agent_runtime_failure" });
-				}
-
-				return {
-					id: `report:${String(request.reporterTaskId)}`,
-					agentName: `private:${index}`,
-					text: `Report ${index + 1}: ${call.prompt}`,
-					requestOwner: "workflow",
-					traceContext: null,
-					delivered: false,
-				};
-			} finally {activeReports--;}
+		isFatalError(error) {
+			return hasErrorCode(error) &&
+				(error.code === "managed_agent_runtime_failure" || error.code === "workflow_invalid_arguments");
 		},
 	};
 
 	return { runtime, calls, attempts, cancelled, waiting, maximumConcurrentReports: () => maximumConcurrentReports };
 }
 
-function hostFor(agentRuntime: WorkflowAgentRuntime): ProjectWorkflowHost { return { agentRuntime }; }
+function hostFor(backend: WorkflowBackend): ProjectWorkflowHost { return { backend }; }
 
 async function runApproved(
 	projectDirectory: string,
 	agentDirectory: string,
-	agentRuntime: WorkflowAgentRuntime,
+	backend: WorkflowBackend,
 	workflowName: string,
 	args?: JsonValue,
 	signal?: AbortSignal,
 ) {
-	return runProjectWorkflow({ cwd: projectDirectory, agentDirectory, host: hostFor(agentRuntime), workflowName, args, signal });
+	return runProjectWorkflow({ cwd: projectDirectory, agentDirectory, host: hostFor(backend), workflowName, args, signal });
 }
 
 afterEach(async () => {
@@ -308,7 +325,7 @@ describe("blocking project workflow execution", () => {
 
 		await expect(runApproved(projectDirectory, agentDirectory, mock.runtime, "spawn-failure"))
 			.rejects.toMatchObject({
-				code: "workflow_agent_spawn_failure",
+				code: "workflow_backend_start_failure",
 				message: expect.stringContaining('Preset scout model "provider/model" is unavailable.'),
 			});
 		expect(mock.attempts.map(({ prompt }) => prompt)).toEqual([

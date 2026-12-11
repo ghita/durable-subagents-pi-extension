@@ -32,6 +32,14 @@ export function hasAgentsHelpNotify(records) {
 	});
 }
 
+export function hasWorkflowListNotify(records) {
+	return Array.isArray(records) && records.some((record) => {
+		if (record?.type !== "extension_ui_request" || record?.method !== "notify") {return false;}
+		const text = typeof record.message === "string" ? record.message : "";
+		return text.includes("Project workflow folder:") && text.includes("Trust state: untrusted");
+	});
+}
+
 /**
  * Build an allowlisted environment for npm/Pi subprocesses.
  * Credential and secret variables are not inherited; only OS/Pi/locale basics remain.
@@ -203,6 +211,7 @@ async function runRpcSmoke(piBin, agentDirectory, timeoutMs = 60 * 1000) {
 	const records = [];
 	let getCommandsResponse = undefined;
 	let promptResponse = undefined;
+	let workflowCommandResponse = undefined;
 	let notifySeen = false;
 	let finished = false;
 	let finishResolve;
@@ -220,7 +229,8 @@ async function runRpcSmoke(piBin, agentDirectory, timeoutMs = 60 * 1000) {
 
 	const evaluate = () => {
 		if (finished) {return;}
-		if (getCommandsResponse !== undefined && promptResponse !== undefined && notifySeen) {
+		if (getCommandsResponse !== undefined && promptResponse !== undefined && notifySeen &&
+			workflowCommandResponse !== undefined && hasWorkflowListNotify(records)) {
 			finished = true;
 			finishResolve();
 		}
@@ -273,6 +283,23 @@ async function runRpcSmoke(piBin, agentDirectory, timeoutMs = 60 * 1000) {
 					fail(`/agents help prompt was not handled; disposition was ${JSON.stringify(record.data?.disposition)}.`);
 					return;
 				}
+				try {
+					child.stdin.write(`${JSON.stringify({ id: "agents-workflows-1", type: "prompt", message: "/agents workflows" })}\n`);
+				} catch (error) {
+					fail(`Failed to send /agents workflows prompt: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			}
+
+			if (record.type === "response" && record.id === "agents-workflows-1") {
+				workflowCommandResponse = record;
+				if (!record.success) {
+					fail(`/agents workflows prompt failed: ${record.error ?? "unknown RPC error"}`);
+					return;
+				}
+				if (record.data?.disposition !== "handled") {
+					fail(`/agents workflows prompt was not handled; disposition was ${JSON.stringify(record.data?.disposition)}.`);
+					return;
+				}
 			}
 
 			if (record.type === "extension_ui_request" && record.method === "notify") {
@@ -299,12 +326,12 @@ async function runRpcSmoke(piBin, agentDirectory, timeoutMs = 60 * 1000) {
 		child.stdin.write(`${JSON.stringify({ id: "get-commands-1", type: "get_commands" })}\n`);
 		smokeTimeout = setTimeout(() => {
 			if (!finished) {
-				fail(`Timed out after ${Math.ceil(timeoutMs / 1000)}s waiting for get_commands and /agents help RPC verification.`);
+				fail(`Timed out after ${Math.ceil(timeoutMs / 1000)}s waiting for get_commands, /agents help, and /agents workflows verification.`);
 			}
 		}, timeoutMs);
 
 		await finishedPromise;
-		process.stdout.write("Published npm smoke verification passed: agents command and /agents help response verified.\n");
+		process.stdout.write("Published npm smoke verification passed: agents command, help, and package-backed workflow listing verified.\n");
 	} finally {
 		if (smokeTimeout !== undefined) {
 			clearTimeout(smokeTimeout);

@@ -13,7 +13,7 @@ export interface WorkflowSourceFile {
 	path: string;
 	relativePath: string;
 	sha256: string;
-	source: Buffer;
+	source: Uint8Array;
 }
 
 export interface ImportedWorkflowModule {

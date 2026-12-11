@@ -1,0 +1,491 @@
+import { createHash, randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
+import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { importWorkflowModuleSnapshots } from "./module-loader.ts";
+import { runProjectWorkflow } from "./execution.ts";
+import type { WorkflowRunOutcome } from "./execution.ts";
+
+const WORKFLOW_TRUST_FILENAME = "project-workflow-trust.json";
+const WORKFLOW_TRUST_SCHEMA_VERSION = 1;
+const WORKFLOW_BRAND = Symbol.for("pi-durable-subagents.workflow-definition");
+const WORKFLOW_FILE_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"]);
+
+export interface WorkflowAgentOptions {
+	presetId: string;
+	label?: string;
+}
+
+export interface WorkflowContext {
+	/** The signal for the current workflow invocation. */
+	signal: AbortSignal;
+	/** Start one backend run and return its text report, or null when no usable report exists. */
+	agent(prompt: string, options: WorkflowAgentOptions): Promise<string | null>;
+	/** Run calls concurrently; ordinary per-call failures are returned as null. */
+	parallel<T>(calls: ReadonlyArray<() => T | Promise<T>>): Promise<Array<T | null>>;
+}
+
+export interface WorkflowDefinition<TInput = unknown, TResult = unknown> {
+	name: string;
+	description: string;
+	run: (input: TInput | undefined, context: WorkflowContext) => TResult | Promise<TResult>;
+}
+
+function isObject<T>(value: T): value is T & object {
+	return value !== null && typeof value === "object";
+}
+
+function isString<T>(value: T): value is T & string {
+	return typeof value === "string";
+}
+
+function isFunction<T>(value: T): boolean {
+	const tag = Object.prototype.toString.call(value);
+
+	return tag === "[object Function]" || tag === "[object AsyncFunction]" || tag === "[object GeneratorFunction]" || tag === "[object AsyncGeneratorFunction]";
+}
+
+function isWorkflowDefinition(value: unknown): value is WorkflowDefinition {
+	if (!isObject(value)) {return false;}
+
+	const brand = Object.getOwnPropertyDescriptor(value, WORKFLOW_BRAND);
+
+	return brand?.value === true && "name" in value && isString(value.name) && "description" in value && isString(value.description) &&
+		"run" in value && isFunction(value.run);
+}
+
+/** Validate and freeze a workflow definition for a project-local workflow module. */
+export function defineWorkflow<TInput = unknown, TResult = unknown>(
+	definition: WorkflowDefinition<TInput, TResult>,
+): WorkflowDefinition<TInput, TResult> {
+	if (!isObject(definition)) {throw new TypeError("defineWorkflow expects an object.");}
+
+	if (!("name" in definition) || !isString(definition.name) || definition.name.trim() === "") {throw new TypeError("A workflow name is required.");}
+
+	if (!("description" in definition) || !isString(definition.description) || definition.description.trim() === "") {throw new TypeError("A workflow description is required.");}
+
+	if (!("run" in definition) || !isFunction(definition.run)) {throw new TypeError("A workflow run function is required.");}
+
+	// SAFETY: The object is validated above and only branded metadata is added.
+	return Object.freeze({ ...definition, [WORKFLOW_BRAND]: true }) as WorkflowDefinition<TInput, TResult>;
+}
+
+type DefineWorkflow = typeof defineWorkflow;
+
+declare global {
+	var defineWorkflow: DefineWorkflow;
+}
+
+export interface WorkflowFileInfo {
+	path: string;
+	relativePath: string;
+	sha256: string;
+	source: Uint8Array;
+}
+
+export interface WorkflowListEntry {
+	file: string;
+	name: string;
+	description: string;
+}
+
+export type WorkflowTrustState = "untrusted" | "trusted" | "blocked";
+
+interface WorkflowTrustStore {
+	version: typeof WORKFLOW_TRUST_SCHEMA_VERSION;
+	projects: Record<string, Exclude<WorkflowTrustState, "untrusted">>;
+}
+
+function hash(content: Uint8Array): string {
+	return createHash("sha256").update(content).digest("hex");
+}
+
+function isInside(parent: string, child: string): boolean {
+	const path = relative(parent, child);
+
+	return path === "" || (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`));
+}
+
+function isNodeError(error: unknown): error is NodeJS.ErrnoException {
+	return isObject(error) && "code" in error && typeof error.code === "string";
+}
+
+async function assertWorkflowPath(path: string, projectDirectory: string, expected: "directory" | "file"): Promise<void> {
+	const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+	const absolutePath = resolve(path);
+	const relativePath = relative(projectDirectory, absolutePath);
+
+	if (!isInside(workflowDirectory, absolutePath) || relativePath === "") {throw new Error(`Workflow path escaped its project directory: ${path}`);}
+
+	const components = relativePath.split(sep).filter(Boolean);
+	let current = projectDirectory;
+
+	for (let index = 0; index < components.length; index++) {
+		current = join(current, components[index]);
+		const stat = await lstat(current);
+
+		if (stat.isSymbolicLink()) {throw new Error(`Refusing symlinked workflow path: ${current}`);}
+
+		const isLast = index === components.length - 1;
+
+		if (isLast && expected === "file" && !stat.isFile()) {throw new Error(`Workflow path is no longer a regular file: ${current}`);}
+
+		if ((isLast && expected === "directory") || !isLast) {
+			if (!stat.isDirectory()) {throw new Error(`Workflow path is no longer a directory: ${current}`);}
+		}
+	}
+}
+
+function sameFile(left: Awaited<ReturnType<typeof lstat>>, right: Awaited<ReturnType<typeof lstat>>): boolean {
+	return BigInt(left.dev) === BigInt(right.dev) && BigInt(left.ino) === BigInt(right.ino) &&
+		(BigInt(left.mode) & 0o17_0000n) === (BigInt(right.mode) & 0o17_0000n);
+}
+
+async function readWorkflowSource(path: string, projectDirectory: string, realWorkflowDirectory: string): Promise<Buffer> {
+	await assertWorkflowPath(path, projectDirectory, "file");
+	const before = await lstat(path);
+	const noFollow = constants.O_NOFOLLOW ?? 0;
+	const handle = await open(path, constants.O_RDONLY | noFollow);
+
+	try {
+		const opened = await handle.stat();
+
+		if (!opened.isFile() || !sameFile(before, opened)) {throw new Error(`Workflow file changed while opening: ${path}`);}
+
+		const source = await handle.readFile();
+		const after = await lstat(path);
+		const realPath = await realpath(path);
+
+		if (!sameFile(opened, after) || after.isSymbolicLink() || !isInside(realWorkflowDirectory, realPath)) {
+			throw new Error(`Workflow file changed while reading: ${path}`);
+		}
+
+		await assertWorkflowPath(path, projectDirectory, "file");
+
+		return source;
+	} finally {await handle.close();}
+}
+
+/** Discover supported project workflow source snapshots without evaluating any modules. */
+export async function discoverProjectWorkflowFiles(cwd: string): Promise<Array<WorkflowFileInfo>> {
+	const projectDirectory = resolve(cwd);
+	const agentsDirectory = join(projectDirectory, ".agents");
+	const workflowDirectory = join(agentsDirectory, "workflows");
+	let agentsStat;
+
+	try {agentsStat = await lstat(agentsDirectory);}
+	catch (error) {
+		if (isNodeError(error) && error.code === "ENOENT") {return [];}
+
+		throw error;
+	}
+
+	if (!agentsStat.isDirectory() || agentsStat.isSymbolicLink()) {return [];}
+
+	let workflowStat;
+
+	try {workflowStat = await lstat(workflowDirectory);}
+	catch (error) {
+		if (isNodeError(error) && error.code === "ENOENT") {return [];}
+
+		throw error;
+	}
+
+	if (!workflowStat.isDirectory() || workflowStat.isSymbolicLink()) {return [];}
+
+	const realWorkflowDirectory = await realpath(workflowDirectory);
+	const files: Array<WorkflowFileInfo> = [];
+
+	async function visit(directory: string): Promise<void> {
+		await assertWorkflowPath(directory, projectDirectory, "directory");
+		const currentRealDirectory = await realpath(directory);
+
+		if (!isInside(realWorkflowDirectory, currentRealDirectory)) {return;}
+
+		const entries = await readdir(directory, { withFileTypes: true });
+		entries.sort((left, right) => left.name.localeCompare(right.name));
+
+		for (const entry of entries) {
+			const absolutePath = join(directory, entry.name);
+			const stat = await lstat(absolutePath);
+
+			if (stat.isSymbolicLink()) {continue;}
+
+			if (stat.isDirectory()) {
+				const realDirectory = await realpath(absolutePath);
+
+				if (isInside(realWorkflowDirectory, realDirectory)) {await visit(absolutePath);}
+
+				continue;
+			}
+
+			const fileExtension = extname(absolutePath).toLowerCase();
+
+			if (!stat.isFile() || !WORKFLOW_FILE_EXTENSIONS.has(fileExtension) || /\.d\.(?:ts|mts|cts)$/i.test(absolutePath)) {continue;}
+
+			const source = await readWorkflowSource(absolutePath, projectDirectory, realWorkflowDirectory);
+			files.push({
+				path: absolutePath,
+				relativePath: relative(projectDirectory, absolutePath).split(sep).join("/"),
+				sha256: hash(source),
+				source,
+			});
+		}
+	}
+
+	await visit(workflowDirectory);
+
+	return files.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
+}
+
+function objectEntries<T extends object>(value: T): Array<[string, unknown]> {
+	return Object.entries(value).map(([key, entry]) => [key, entry]);
+}
+
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: JSON.parse output is untrusted persisted state validated by this parser.
+function parseWorkflowTrustStore(value: unknown): WorkflowTrustStore {
+	if (!isObject(value) || Array.isArray(value)) {throw new Error("Project workflow trust file has an invalid format.");}
+
+	const topEntries = objectEntries(value);
+	const version = topEntries.find(([key]) => key === "version")?.[1];
+	const projects = topEntries.find(([key]) => key === "projects")?.[1];
+
+	if (version !== WORKFLOW_TRUST_SCHEMA_VERSION || projects === undefined || !isObject(projects) || Array.isArray(projects)) {
+		throw new Error("Project workflow trust file has an unsupported format.");
+	}
+
+	const normalized: WorkflowTrustStore["projects"] = {};
+
+	for (const [projectPath, state] of objectEntries(projects)) {
+		if (state !== "trusted" && state !== "blocked") {throw new Error("Project workflow trust file has an invalid project state.");}
+
+		normalized[projectPath] = state;
+	}
+
+	return { version: WORKFLOW_TRUST_SCHEMA_VERSION, projects: normalized };
+}
+
+async function readWorkflowTrustStore(approvalDirectory: string): Promise<WorkflowTrustStore> {
+	try {
+		const parsed: unknown = JSON.parse(await readFile(join(approvalDirectory, WORKFLOW_TRUST_FILENAME), "utf8"));
+
+		return parseWorkflowTrustStore(parsed);
+	} catch (error) {
+		if (isNodeError(error) && error.code === "ENOENT") {return { version: WORKFLOW_TRUST_SCHEMA_VERSION, projects: {} };}
+
+		throw error;
+	}
+}
+
+async function writeWorkflowTrustStore(approvalDirectory: string, store: WorkflowTrustStore): Promise<void> {
+	await mkdir(approvalDirectory, { recursive: true, mode: 0o700 });
+	const destination = join(approvalDirectory, WORKFLOW_TRUST_FILENAME);
+	const temporary = `${destination}.${process.pid}.${randomUUID()}.tmp`;
+
+	try {
+		await writeFile(temporary, `${JSON.stringify(store, null, 2)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+		await rename(temporary, destination);
+	} finally {await unlink(temporary).catch(() => undefined);}
+}
+
+async function evaluateDefinitions(files: ReadonlyArray<WorkflowFileInfo>, projectDirectory: string): Promise<{
+	definitions: Array<WorkflowDefinition>;
+	entries: Array<WorkflowListEntry>;
+	errors: Array<string>;
+}> {
+	// SAFETY: Install the validated constructor so trusted modules can register workflow definitions.
+	(globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow }).defineWorkflow = defineWorkflow;
+	const imported = await importWorkflowModuleSnapshots(files, projectDirectory);
+	const definitions: Array<WorkflowDefinition> = [];
+	const entries: Array<WorkflowListEntry> = [];
+	const errors: Array<string> = [];
+	const names = new Set<string>();
+
+	for (const module of imported) {
+		if (module.error !== undefined) {errors.push(`${module.file}: ${module.error}`); continue;}
+
+		for (const value of Object.values(module.namespace ?? {})) {
+			if (!isWorkflowDefinition(value)) {continue;}
+
+			if (names.has(value.name)) {errors.push(`${module.file}: duplicate workflow name "${value.name}"`); continue;}
+
+			names.add(value.name);
+			definitions.push(value);
+			entries.push({ file: module.file, name: value.name, description: value.description.trim() });
+		}
+	}
+
+	definitions.sort((left, right) => left.name.localeCompare(right.name));
+	entries.sort((left, right) => left.name.localeCompare(right.name));
+
+	return { definitions, entries, errors };
+}
+
+export interface WorkflowApprovalPrompt {
+	projectDirectory: string;
+	workflowDirectory: string;
+	files: ReadonlyArray<string>;
+	title: string;
+	message: string;
+}
+
+export interface WorkflowControlResult {
+	state: WorkflowTrustState;
+	projectDirectory: string;
+	workflowDirectory: string;
+	files: Array<string>;
+	confirmed?: boolean;
+}
+
+export interface ProjectWorkflowListing extends WorkflowControlResult {
+	workflows: Array<WorkflowListEntry>;
+	evaluated: boolean;
+	errors: Array<string>;
+}
+
+/** Public backend contract; each successful start creates a handle scoped to one subagent run. */
+export interface WorkflowBackendRun {
+	/** Resolve to a text report, null when no usable report exists, or reject on failure. */
+	waitForReport(): Promise<string | null>;
+	/** Idempotently cancel only this handle's run. */
+	cancel(): Promise<void>;
+}
+
+/** The host supplies its agent implementation; the workflows package knows no Pi or Durable types. */
+export interface WorkflowBackend {
+	start(prompt: string, options: WorkflowAgentOptions, signal: AbortSignal): Promise<WorkflowBackendRun>;
+	/** Classify host-specific fatal failures; unclassified failures become null only when handled by `ctx.parallel()`. */
+	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Host-specific backend failures are untrusted values classified by the caller.
+	isFatalError?(error: unknown): boolean;
+}
+
+export interface WorkflowManagerOptions {
+	projectDirectory: string;
+	approvalDirectory: string;
+	backend?: WorkflowBackend;
+	confirm: (prompt: WorkflowApprovalPrompt) => Promise<boolean>;
+}
+
+export interface WorkflowManager {
+	list(): Promise<ProjectWorkflowListing>;
+	approve(): Promise<WorkflowControlResult>;
+	block(): Promise<WorkflowControlResult>;
+	reset(): Promise<WorkflowControlResult>;
+	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Host-supplied workflow arguments are validated before execution.
+	run(workflowName: string, args?: unknown, signal?: AbortSignal): Promise<WorkflowRunOutcome>;
+}
+
+export async function getProjectWorkflowTrustState(approvalDirectory: string, projectDirectory: string): Promise<WorkflowTrustState> {
+	return (await readWorkflowTrustStore(approvalDirectory)).projects[resolve(projectDirectory)] ?? "untrusted";
+}
+
+export async function setProjectWorkflowTrustState(
+	approvalDirectory: string,
+	projectDirectory: string,
+	state: "trusted" | "blocked" | "untrusted",
+): Promise<void> {
+	const store = await readWorkflowTrustStore(approvalDirectory);
+
+	if (state === "untrusted") {delete store.projects[resolve(projectDirectory)];}
+	else {store.projects[resolve(projectDirectory)] = state;}
+
+	await writeWorkflowTrustStore(approvalDirectory, store);
+}
+
+export async function listProjectWorkflows(
+	projectDirectoryInput: string,
+	approvalDirectory: string,
+): Promise<ProjectWorkflowListing> {
+	const projectDirectory = resolve(projectDirectoryInput);
+	const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+	const files = await discoverProjectWorkflowFiles(projectDirectory);
+	const state = await getProjectWorkflowTrustState(approvalDirectory, projectDirectory);
+
+	const base: ProjectWorkflowListing = {
+		state,
+		projectDirectory,
+		workflowDirectory,
+		files: files.map((file) => file.relativePath),
+		workflows: [],
+		evaluated: false,
+		errors: [],
+	};
+
+	if (state !== "trusted" || files.length === 0) {return base;}
+
+	const loaded = await evaluateDefinitions(files, projectDirectory);
+
+	return { ...base, workflows: loaded.entries, evaluated: true, errors: loaded.errors };
+}
+
+export async function loadTrustedProjectWorkflowDefinitions(
+	projectDirectoryInput: string,
+	approvalDirectory: string,
+): Promise<Array<WorkflowDefinition>> {
+	const projectDirectory = resolve(projectDirectoryInput);
+	const state = await getProjectWorkflowTrustState(approvalDirectory, projectDirectory);
+
+	if (state === "blocked") {throw new Error(`Project workflows are blocked for ${projectDirectory}. Approve the folder to trust it again.`);}
+
+	if (state !== "trusted") {throw new Error(`Project workflow folder is not trusted for ${projectDirectory}. Approve it before running workflows.`);}
+
+	const files = await discoverProjectWorkflowFiles(projectDirectory);
+
+	if (files.length === 0) {return [];}
+
+	const loaded = await evaluateDefinitions(files, projectDirectory);
+
+	if (loaded.errors.length > 0) {throw new Error(`Could not load trusted project workflows:\n${loaded.errors.join("\n")}`);}
+
+	return loaded.definitions;
+}
+
+export function createWorkflowManager(options: WorkflowManagerOptions): WorkflowManager {
+	const projectDirectory = resolve(options.projectDirectory);
+	const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+
+	return {
+		list: () => listProjectWorkflows(projectDirectory, options.approvalDirectory),
+		async approve() {
+			const files = (await discoverProjectWorkflowFiles(projectDirectory)).map((file) => file.relativePath);
+
+			const message = [
+				`Trust the workflow folder for this project: ${workflowDirectory}`,
+				"",
+				"Current supported files:",
+				...(files.length === 0 ? ["  (none found; future files will be trusted)"] : files.map((file) => `  ${file}`)),
+				"",
+				"Trust applies to this entire folder. Current and future supported scripts can be evaluated and run without approval prompts when their contents change or new files are added.",
+				"Scripts can execute arbitrary code, including code they import. This code is not sandboxed.",
+				"Only trust this folder if you trust its current and future contents and dependencies.",
+			].join("\n");
+
+			const confirmed = await options.confirm({
+				projectDirectory,
+				workflowDirectory,
+				files,
+				title: "Trust project workflow folder?",
+				message,
+			});
+
+			if (confirmed) {await setProjectWorkflowTrustState(options.approvalDirectory, projectDirectory, "trusted");}
+
+			return { state: confirmed ? "trusted" : await getProjectWorkflowTrustState(options.approvalDirectory, projectDirectory), projectDirectory, workflowDirectory, files, confirmed };
+		},
+		async block() {
+			await setProjectWorkflowTrustState(options.approvalDirectory, projectDirectory, "blocked");
+
+			return { state: "blocked", projectDirectory, workflowDirectory, files: (await discoverProjectWorkflowFiles(projectDirectory)).map((file) => file.relativePath) };
+		},
+		async reset() {
+			await setProjectWorkflowTrustState(options.approvalDirectory, projectDirectory, "untrusted");
+
+			return { state: "untrusted", projectDirectory, workflowDirectory, files: (await discoverProjectWorkflowFiles(projectDirectory)).map((file) => file.relativePath) };
+		},
+		async run(workflowName, args = {}, signal) {
+			if (options.backend === undefined) {throw new Error("A workflow backend is required to run project workflows.");}
+
+			return runProjectWorkflow({ projectDirectory, approvalDirectory: options.approvalDirectory, backend: options.backend, workflowName, args, signal });
+		},
+	};
+}

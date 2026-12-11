@@ -18,7 +18,7 @@ import {
 	runProjectWorkflow,
 	runWorkflowCommand,
 } from "./workflows/index.ts";
-import type { WorkflowAgentRuntime } from "./workflows/index.ts";
+import { createDurableWorkflowBackend } from "./workflows/durable-adapter.ts";
 
 export interface DurableSubagentsContext {
 	mode: ExtensionContext["mode"];
@@ -240,22 +240,6 @@ async function observeAgent(runtime: DurableManagedSessionRuntime, name: string,
 	}
 }
 
-function workflowAgentRuntime(service: DurableManagedSessionRuntime["service"]): WorkflowAgentRuntime {
-	const spawnPrivate = service.spawnPrivate?.bind(service);
-	const cancelPrivate = service.cancelPrivate?.bind(service);
-	const waitForPrivateReport = service.waitForPrivateReport?.bind(service);
-
-	if (spawnPrivate === undefined || cancelPrivate === undefined || waitForPrivateReport === undefined) {
-		throw new Error("Private workflow subagents are unavailable in this runtime.");
-	}
-
-	return {
-		spawnPrivate: (prompt, options) => spawnPrivate(options.presetId, prompt),
-		cancelPrivate,
-		waitForReport: (request) => waitForPrivateReport(request),
-	};
-}
-
 async function runToolAction(
 	runtime: DurableManagedSessionRuntime,
 	args: { action: string; name?: string; presetId?: string; message?: string },
@@ -345,7 +329,7 @@ export default async function durableSubagents(
 		return runProjectWorkflow({
 			cwd: context.cwd,
 			agentDirectory: workflowAgentDirectory,
-			host: { agentRuntime: workflowAgentRuntime(runtime.service) },
+			host: { backend: createDurableWorkflowBackend(runtime.service) },
 			workflowName,
 			args: args === undefined ? {} : args,
 			signal,
@@ -397,11 +381,11 @@ export default async function durableSubagents(
 						const runtime = await getRuntime(pi, context, dependencies);
 
 						return runWorkflowCommand(workflowArgs.slice(3).trim(), context, workflowAgentDirectory, {
-							agentRuntime: workflowAgentRuntime(runtime.service),
+							backend: createDurableWorkflowBackend(runtime.service),
 						});
 					}
 
-					return handleProjectWorkflows(command.args, context);
+					return handleProjectWorkflows(command.args, context, workflowAgentDirectory);
 				}
 
 				if (command.action === "help") {return `${formatHelp(presetCatalog)}

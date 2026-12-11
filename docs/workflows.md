@@ -21,6 +21,12 @@ Folder trust is consent to evaluate current and future workflow scripts and exec
 
 Because trust is stored separately from prior per-file approvals, folders begin untrusted under this policy and need one explicit confirmation.
 
+## Use the standalone Node.js package
+
+The same discovery, trust, and execution implementation is available as [`@ghita-m/agent-workflows`](../packages/agent-workflows/README.md). A Node.js host supplies its project directory, approval-state directory, interactive confirmation callback, and backend; the package does not import Pi or Durable. The Durable-backed private agent implementation and error mapping remain in this extension adapter. The published package README documents the ESM API, run-handle contract, cancellation, and standalone in-memory example.
+
+The extension's `/agents workflows` controls and `agent_workflow` tool both delegate to this package with the same project and approval directories, so they observe identical trust and block state.
+
 ## Define and run a workflow
 
 The extension provides `defineWorkflow` as a global when it loads. A JS module can default-export one definition:
