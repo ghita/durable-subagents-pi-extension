@@ -101,7 +101,7 @@ Pi's agent tool supports `spawn`, `send`, `list`, `status`, `stop`, `stop-all`, 
 
 ## Project-local workflows
 
-Discover, approve, inspect, and run JS/TS workflow definitions recursively under `.agents/workflows/` with `/agents workflows`. Run an approved workflow synchronously with `/agents workflows run <name> [JSON arguments]` or the `agent_workflow` main-agent tool. New or changed files require explicit approval before any workflow module is evaluated. Approval is stored in user-local Pi configuration, scoped to the current folder and each file's exact content. Approval allows module imports to execute too; project workflow code is not sandboxed. See the [project-local workflows guide](docs/workflows.md) for the `defineWorkflow` API and details.
+Discover, approve, inspect, and run JS/TS workflow definitions recursively under `.agents/workflows/` with `/agents workflows`. Run a workflow from a trusted folder synchronously with `/agents workflows run <name> [JSON arguments]` or the `agent_workflow` main-agent tool. Trust a project’s `.agents/workflows/` folder once to allow current and future scripts to run; use `/agents workflows block` to disable it or `/agents workflows reset` to clear its trust state. Trust is stored in user-local Pi configuration, scoped to the project folder. Approval allows module imports to execute too; project workflow code is not sandboxed. See the [project-local workflows guide](docs/workflows.md) for the `defineWorkflow` API and details.
 
 ## Commands
 

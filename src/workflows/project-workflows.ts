@@ -6,8 +6,8 @@ import { importWorkflowModuleSnapshots } from './module-loader.ts';
 import type { WorkflowSourceFile } from './module-loader.ts';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
 
-const APPROVALS_FILENAME = "project-workflow-approvals.json";
-const APPROVALS_SCHEMA_VERSION = 1;
+const WORKFLOW_TRUST_FILENAME = "project-workflow-trust.json";
+const WORKFLOW_TRUST_SCHEMA_VERSION = 1;
 const WORKFLOW_BRAND = Symbol.for("pi-durable-subagents.workflow-definition");
 const WORKFLOW_FILE_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"]);
 
@@ -107,15 +107,17 @@ export function defineWorkflow<TInput = unknown, TResult = unknown>(
 type DefineWorkflow = typeof defineWorkflow;
 
 declare global {
-	// Pi installs this function before loading approved project workflow modules.
+	// Pi installs this function before loading trusted project workflow modules.
 	var defineWorkflow: DefineWorkflow;
 }
 
 type DiscoveredWorkflowFile = WorkflowSourceFile;
 
-interface ApprovalStore {
-	version: typeof APPROVALS_SCHEMA_VERSION;
-	projects: Record<string, Record<string, string>>;
+type ProjectWorkflowTrustState = "trusted" | "blocked";
+
+interface WorkflowTrustStore {
+	version: typeof WORKFLOW_TRUST_SCHEMA_VERSION;
+	projects: Record<string, ProjectWorkflowTrustState>;
 }
 
 interface WorkflowListEntry {
@@ -282,10 +284,6 @@ function extension(path: string): string {
 	return dot < 0 ? "" : path.slice(dot).toLowerCase();
 }
 
-function isApprovalDigest<T>(value: T): value is T & string {
-	return isString(value) && /^[a-f0-9]{64}$/.test(value);
-}
-
 function objectEntries<T extends object>(value: T): Array<[string, unknown]> {
 	return Object.entries(value).map((entry) => {
 		const entryValue: unknown = entry[1];
@@ -294,64 +292,55 @@ function objectEntries<T extends object>(value: T): Array<[string, unknown]> {
 	});
 }
 
-function parseApprovalStore<T>(value: T): ApprovalStore {
+function parseWorkflowTrustStore<T>(value: T): WorkflowTrustStore {
 	if (!isObject(value) || Array.isArray(value)) {
-		throw new Error("Project workflow approval file has an invalid format.");
+		throw new Error("Project workflow trust file has an invalid format.");
 	}
 
 	const topEntries = objectEntries(value);
 	const versionEntry = topEntries.find(([key]) => key === "version");
 	const projectsEntry = topEntries.find(([key]) => key === "projects");
 
-	if (versionEntry?.[1] !== APPROVALS_SCHEMA_VERSION || projectsEntry === undefined || !isObject(projectsEntry[1]) || Array.isArray(projectsEntry[1])) {
-		throw new Error("Project workflow approval file has an unsupported format.");
+	if (versionEntry?.[1] !== WORKFLOW_TRUST_SCHEMA_VERSION || projectsEntry === undefined ||
+		!isObject(projectsEntry[1]) || Array.isArray(projectsEntry[1])) {
+		throw new Error("Project workflow trust file has an unsupported format.");
 	}
 
-	const projects: ApprovalStore["projects"] = {};
+	const projects: WorkflowTrustStore["projects"] = {};
 
-	for (const [projectPath, rawFiles] of objectEntries(projectsEntry[1])) {
-		if (!isObject(rawFiles) || Array.isArray(rawFiles)) {
-			throw new Error("Project workflow approval file has an invalid project entry.");
+	for (const [projectPath, state] of objectEntries(projectsEntry[1])) {
+		if (state !== "trusted" && state !== "blocked") {
+			throw new Error("Project workflow trust file has an invalid project state.");
 		}
 
-		const files: Record<string, string> = {};
-
-		for (const [file, digest] of objectEntries(rawFiles)) {
-			if (!isApprovalDigest(digest)) {
-				throw new Error("Project workflow approval file has an invalid content hash.");
-			}
-
-			files[file] = digest;
-		}
-
-		projects[projectPath] = files;
+		projects[projectPath] = state;
 	}
 
-	return { version: APPROVALS_SCHEMA_VERSION, projects };
+	return { version: WORKFLOW_TRUST_SCHEMA_VERSION, projects };
 }
 
 function isNodeError(error: unknown): error is NodeJS.ErrnoException {
 	return isObject(error) && "code" in error && isString(error.code);
 }
 
-async function readApprovalStore(agentDirectory: string): Promise<ApprovalStore> {
+async function readWorkflowTrustStore(agentDirectory: string): Promise<WorkflowTrustStore> {
 	try {
-		const text = await readFile(join(agentDirectory, APPROVALS_FILENAME), "utf8");
+		const text = await readFile(join(agentDirectory, WORKFLOW_TRUST_FILENAME), "utf8");
 		const parsed: unknown = JSON.parse(text);
 
-		return parseApprovalStore(parsed);
+		return parseWorkflowTrustStore(parsed);
 	} catch (error) {
 		if (isNodeError(error) && error.code === "ENOENT") {
-			return { version: APPROVALS_SCHEMA_VERSION, projects: {} };
+			return { version: WORKFLOW_TRUST_SCHEMA_VERSION, projects: {} };
 		}
 
 		throw error;
 	}
 }
 
-async function writeApprovalStore(agentDirectory: string, store: ApprovalStore): Promise<void> {
+async function writeWorkflowTrustStore(agentDirectory: string, store: WorkflowTrustStore): Promise<void> {
 	await mkdir(agentDirectory, { recursive: true, mode: 0o700 });
-	const destination = join(agentDirectory, APPROVALS_FILENAME);
+	const destination = join(agentDirectory, WORKFLOW_TRUST_FILENAME);
 	const temporary = `${destination}.${process.pid}.${randomUUID()}.tmp`;
 
 	try {
@@ -362,16 +351,8 @@ async function writeApprovalStore(agentDirectory: string, store: ApprovalStore):
 	}
 }
 
-function isApproved(file: DiscoveredWorkflowFile, approvals: Record<string, string>): boolean {
-	return approvals[file.relativePath] === file.sha256;
-}
-
-function formatFileSet(files: ReadonlyArray<DiscoveredWorkflowFile>, approvals: Record<string, string>): Array<string> {
-	return files.map((file) => {
-		const state = isApproved(file, approvals) ? "approved; content unchanged" : "needs approval (new or changed)";
-
-		return `  ${file.relativePath} — ${state} [sha256:${file.sha256.slice(0, 12)}]`;
-	});
+function formatFileSet(files: ReadonlyArray<DiscoveredWorkflowFile>): Array<string> {
+	return files.map((file) => `  ${file.relativePath}`);
 }
 
 function listDefinitions(values: ReadonlyArray<unknown>, file: string): Array<WorkflowListEntry> {
@@ -386,7 +367,7 @@ function listDefinitions(values: ReadonlyArray<unknown>, file: string): Array<Wo
 	return definitions;
 }
 
-async function loadApprovedDefinitions(
+async function loadTrustedDefinitions(
 	files: ReadonlyArray<DiscoveredWorkflowFile>,
 	projectDirectory: string,
 ): Promise<{ definitions: Array<WorkflowListEntry>; errors: Array<string> }> {
@@ -421,31 +402,30 @@ function projectPath(cwd: string): string {
 }
 
 /**
- * Import and return workflow definitions after the project's complete current file set is approved.
+ * Import and return workflow definitions only when the project's workflow folder is trusted.
  *
- * Approval is checked against each discovered file's content hash before any workflow module is evaluated. If there are
- * no workflow files, an empty list is returned; if any file is unapproved or a module fails to load, this function throws.
+ * Folder trust applies to current and future supported files; a blocked or untrusted project cannot evaluate modules.
+ * Per-run source snapshots and path checks remain enforced by discovery and the module loader.
  *
  * @param cwd Project directory whose workflows should be loaded.
- * @param agentDirectory User agent directory containing the workflow approval store.
- * @returns The validated workflow definitions exported by the approved modules.
- * @throws {Error} If approval is missing or workflow modules cannot be loaded.
+ * @param agentDirectory User agent directory containing workflow trust state.
+ * @returns The validated workflow definitions exported by the trusted modules.
+ * @throws {Error} If the folder is blocked or untrusted, or workflow modules cannot be loaded.
  */
-export async function loadApprovedProjectWorkflowDefinitions(
+export async function loadTrustedProjectWorkflowDefinitions(
 	cwd: string,
 	agentDirectory: string,
 ): Promise<Array<WorkflowDefinition>> {
 	const directory = projectPath(cwd);
+	const trustState = (await readWorkflowTrustStore(agentDirectory)).projects[directory];
+
+	if (trustState === "blocked") {throw new Error(`Project workflows are blocked for ${directory}. Run /agents workflows approve to trust this folder again.`);}
+
+	if (trustState !== "trusted") {throw new Error(`Project workflow folder is not trusted for ${directory}. Run /agents workflows approve to confirm trust.`);}
+
 	const files = await discoverProjectWorkflowFiles(directory);
 
 	if (files.length === 0) {return [];}
-
-	const approvals = (await readApprovalStore(agentDirectory)).projects[directory] ?? {};
-	const unapproved = files.filter((file) => !isApproved(file, approvals));
-
-	if (unapproved.length > 0) {
-		throw new Error(`Project workflow files need approval: ${unapproved.map((file) => file.relativePath).join(", ")}. Run /agents workflows approve to review the complete file set.`);
-	}
 
 	// oxlint-disable-next-line anti-slop/require-safety-comment-for-type-assertion -- Workflow modules receive this runtime global during import.
 	(globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow }).defineWorkflow = defineWorkflow;
@@ -475,7 +455,7 @@ export async function loadApprovedProjectWorkflowDefinitions(
 		}
 	}
 
-	if (errors.length > 0) {throw new Error(`Could not load approved project workflows:\n${errors.join("\n")}`);}
+	if (errors.length > 0) {throw new Error(`Could not load trusted project workflows:\n${errors.join("\n")}`);}
 
 	return definitions.sort((left, right) => left.name.localeCompare(right.name));
 }
@@ -483,32 +463,34 @@ export async function loadApprovedProjectWorkflowDefinitions(
 async function inspectWorkflows(cwd: string, agentDirectory: string): Promise<string> {
 	const directory = projectPath(cwd);
 	const files = await discoverProjectWorkflowFiles(directory);
-
-	if (files.length === 0) {return `No JavaScript or TypeScript workflow files found under ${join(directory, ".agents", "workflows")}.`;}
-
-	const store = await readApprovalStore(agentDirectory);
-	const approvals = store.projects[directory] ?? {};
-	const allApproved = files.every((file) => isApproved(file, approvals));
+	const trustState = (await readWorkflowTrustStore(agentDirectory)).projects[directory] ?? "untrusted";
+	const workflowDirectory = join(directory, ".agents", "workflows");
 
 	const lines = [
-		`Project workflow files in ${directory}:`,
-		...formatFileSet(files, approvals),
+		`Project workflow folder: ${workflowDirectory}`,
+		`Trust state: ${trustState}`,
+		"Supported workflow files:",
+		...(files.length === 0 ? ["  (none found)"] : formatFileSet(files)),
 	];
 
-	if (!allApproved) {
-		lines.push(
-			"",
-			"No workflow module was evaluated. Run /agents workflows approve to review and approve this complete file set.",
-			"Approval permits evaluation of each listed module and execution of code it imports; project workflow code is not sandboxed.",
-		);
+	if (trustState === "blocked") {
+		lines.push("", "No workflow module was evaluated. This folder is blocked; run /agents workflows approve to trust it again.");
 
 		return lines.join("\n");
 	}
 
-	// The full current file set has an exact-content approval before any module is evaluated.
+	if (trustState !== "trusted") {
+		lines.push("", "No workflow module was evaluated. Run /agents workflows approve to trust this folder, including future additions and changes.");
+
+		return lines.join("\n");
+	}
+
+	if (files.length === 0) {return lines.join("\n");}
+
+	// Trust applies to the folder; discovery and the module loader still enforce per-run source and path integrity.
 	globalThis.defineWorkflow = defineWorkflow;
-	const loaded = await loadApprovedDefinitions(files, directory);
-	lines.push("", "Available approved workflow definitions:");
+	const loaded = await loadTrustedDefinitions(files, directory);
+	lines.push("", "Available trusted workflow definitions:");
 
 	if (loaded.definitions.length === 0) {lines.push("  (no defineWorkflow definitions found)");}
 	else {
@@ -526,77 +508,90 @@ async function approveWorkflows(context: ProjectWorkflowContext, agentDirectory:
 	const directory = projectPath(context.cwd);
 	const files = await discoverProjectWorkflowFiles(directory);
 
-	if (files.length === 0) {return `No JavaScript or TypeScript workflow files found under ${join(directory, ".agents", "workflows")}.`;}
+	if (!context.hasUI) {return "Workflow folder trust requires an interactive confirmation. Run /agents workflows approve in Pi with UI enabled.";}
 
-	if (!context.hasUI) {return "Workflow approval requires an interactive confirmation. Run /agents workflows approve in Pi with UI enabled.";}
-
-	const store = await readApprovalStore(agentDirectory);
-	const previous = store.projects[directory] ?? {};
+	const workflowDirectory = join(directory, ".agents", "workflows");
 
 	const message = [
-		`Review the complete workflow file set in ${directory}:`,
-		...formatFileSet(files, previous),
+		`Trust the workflow folder for this project: ${workflowDirectory}`,
 		"",
-		"Approving permits the extension to evaluate these modules and execute any code they import. This code is not sandboxed.",
-		"Only approve files and imports you trust.",
+		"Current supported files:",
+		...(files.length === 0 ? ["  (none found; future files will be trusted)"] : formatFileSet(files)),
+		"",
+		"Trust allows all current and future supported scripts in this folder to be evaluated and run without approval prompts when their contents change or new files are added.",
+		"Scripts can execute arbitrary code, including code they import. This code is not sandboxed.",
+		"Only trust this folder if you trust its current and future contents and dependencies.",
 	].join("\n");
 
-	if (context.ui.confirm === undefined) {return "Workflow approval requires an interactive confirmation. Run /agents workflows approve in Pi with UI enabled.";}
+	if (context.ui.confirm === undefined) {return "Workflow folder trust requires an interactive confirmation. Run /agents workflows approve in Pi with UI enabled.";}
 
-	const confirmed = await context.ui.confirm("Approve project workflows?", message);
+	const confirmed = await context.ui.confirm("Trust project workflow folder?", message);
 
-	if (!confirmed) {return "Project workflow approval was not changed.";}
+	if (!confirmed) {return "Project workflow folder trust was not changed.";}
 
-	// Do not persist consent for bytes or paths other than the exact set shown in the confirmation.
-	const latest = await discoverProjectWorkflowFiles(directory);
+	const store = await readWorkflowTrustStore(agentDirectory);
+	store.projects[directory] = "trusted";
+	await writeWorkflowTrustStore(agentDirectory, store);
 
-	if (JSON.stringify(latest.map(({ relativePath, sha256 }) => [relativePath, sha256])) !==
-		JSON.stringify(files.map(({ relativePath, sha256 }) => [relativePath, sha256]))) {
-		return "Workflow files changed while confirmation was open. Nothing was approved; run /agents workflows to review the current file set.";
-	}
+	return `Trusted project workflow folder ${workflowDirectory}, including future changes. Use /agents workflows block to disable it or reset to clear its trust state.`;
+}
 
-	const approvals: Record<string, string> = {};
+async function blockWorkflows(cwd: string, agentDirectory: string): Promise<string> {
+	const directory = projectPath(cwd);
+	const store = await readWorkflowTrustStore(agentDirectory);
+	store.projects[directory] = "blocked";
+	await writeWorkflowTrustStore(agentDirectory, store);
 
-	for (const file of latest) {approvals[file.relativePath] = file.sha256;}
+	return `Blocked project workflow folder ${join(directory, ".agents", "workflows")}. No workflow modules will be evaluated or run until you approve the folder again or reset its state.`;
+}
 
-	store.projects[directory] = approvals;
-	await writeApprovalStore(agentDirectory, store);
+async function resetWorkflowTrust(cwd: string, agentDirectory: string): Promise<string> {
+	const directory = projectPath(cwd);
+	const store = await readWorkflowTrustStore(agentDirectory);
+	delete store.projects[directory];
+	await writeWorkflowTrustStore(agentDirectory, store);
 
-	return `Approved ${latest.length} project workflow file${latest.length === 1 ? "" : "s"} for ${directory}. Use /agents workflows to inspect approved definitions.`;
+	return `Reset project workflow trust for ${join(directory, ".agents", "workflows")}. Approval is required before any workflow module can be evaluated or run.`;
 }
 
 /**
- * Return completion candidates for the `/agents workflows` subcommand's `list`, `approve`, and `run` actions.
+ * Return completion candidates for the `/agents workflows` subcommand's `list`, `approve`, `block`, `reset`, and `run` actions.
  *
  * @param prefix Current command argument prefix, including the `workflows` command name.
  * @returns Matching completion items, or `null` when the prefix has no matches.
  */
 export function getProjectWorkflowCompletions(prefix: string): Array<{ value: string; label: string }> | null {
 	const tail = prefix.slice("workflows".length).trimStart();
-	const options = ["list", "approve", "run"];
+	const options = ["list", "approve", "block", "reset", "run"];
 	const matches = options.filter((option) => option.startsWith(tail));
 
 	return matches.length === 0 ? null : matches.map((option) => ({ value: `workflows ${option}`, label: option }));
 }
 
 /**
- * Handle the listing or approval action for `/agents workflows`.
+ * Handle workflow trust management and listing through `/agents workflows`.
  *
- * Empty arguments default to `list`; other accepted input is `list` or `approve`.
+ * Empty arguments default to `list`. `approve` trusts the project workflow folder, `block` denies it, and `reset` clears its trust state.
  *
  * @param args Subcommand arguments following `workflows`.
- * @param context Project directory and UI capabilities for listing or approval.
- * @returns A user-facing description of the discovered or approved workflow files.
- * @throws {Error} If the requested action is unsupported or approval cannot complete.
+ * @param context Project directory and UI capabilities for workflow folder approval.
+ * @returns A user-facing description of the folder trust state or available workflow definitions.
+ * @throws {Error} If the requested action is unsupported or trust management fails.
  */
 export async function handleProjectWorkflows(args: string, context: ProjectWorkflowContext): Promise<string> {
 	const action = args.trim() || "list";
 
-	if (action !== "list" && action !== "approve") {throw new Error("Usage: /agents workflows [list|approve]");}
+	if (action !== "list" && action !== "approve" && action !== "block" && action !== "reset") {
+		throw new Error("Usage: /agents workflows [list|approve|block|reset]");
+	}
 
 	const agentDirectory = getAgentDir();
 
-	return action === "approve"
-		? approveWorkflows(context, agentDirectory)
-		: inspectWorkflows(context.cwd, agentDirectory);
+	if (action === "approve") {return approveWorkflows(context, agentDirectory);}
+
+	if (action === "block") {return blockWorkflows(context.cwd, agentDirectory);}
+
+	if (action === "reset") {return resetWorkflowTrust(context.cwd, agentDirectory);}
+
+	return inspectWorkflows(context.cwd, agentDirectory);
 }

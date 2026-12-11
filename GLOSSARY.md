@@ -92,8 +92,11 @@ An optional managed-agent capability for composing calls to tools in that agent'
 **Workflow definition**:
 A project-local executable JS/TS module that declares a named workflow and its orchestration function.
 
+**Workflow folder trust**:
+A user's persistent consent for the extension to evaluate and run current and future supported scripts in one project's `.agents/workflows/` folder, including code they import. Trust can be blocked or reset.
+
 **Workflow approval**:
-A user's consent for the extension to load a specific set of workflow files from a project folder, tied to the approved file contents.
+The interactive confirmation that grants workflow folder trust.
 
 **Workflow subagent call**:
 A one-shot, preset-backed private subagent request owned by one workflow run. Its optional label describes the call and distinguishes memoized attempts; it is not an address or follow-up handle.

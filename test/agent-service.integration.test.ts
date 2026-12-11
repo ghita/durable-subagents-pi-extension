@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -676,10 +675,9 @@ describe("AgentService durable lifecycle", () => {
 		].join("\n");
 
 		await writeFile(join(workflowDirectory, "isolation.js"), source, "utf8");
-		const digest = createHash("sha256").update(source).digest("hex");
-		await writeFile(join(agentDirectory, "project-workflow-approvals.json"), JSON.stringify({
+		await writeFile(join(agentDirectory, "project-workflow-trust.json"), JSON.stringify({
 			version: 1,
-			projects: { [projectDirectory]: { ".agents/workflows/isolation.js": digest } },
+			projects: { [projectDirectory]: "trusted" },
 		}), "utf8");
 
 		const host = {
@@ -868,10 +866,9 @@ describe("AgentService durable lifecycle", () => {
 		].join("\n");
 
 		await writeFile(join(workflowDirectory, "private-auth.js"), source, "utf8");
-		const digest = createHash("sha256").update(source).digest("hex");
-		await writeFile(join(agentDirectory, "project-workflow-approvals.json"), JSON.stringify({
+		await writeFile(join(agentDirectory, "project-workflow-trust.json"), JSON.stringify({
 			version: 1,
-			projects: { [projectDirectory]: { ".agents/workflows/private-auth.js": digest } },
+			projects: { [projectDirectory]: "trusted" },
 		}), "utf8");
 
 		const host = {

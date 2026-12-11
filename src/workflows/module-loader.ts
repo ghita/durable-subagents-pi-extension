@@ -186,7 +186,7 @@ function contentAddressedUrl(path: string, baseUrl: string, snapshot: WorkflowSn
 	return url.href;
 }
 
-/** Validate that the current path still represents the approved bytes; evaluation uses the retained buffer. */
+/** Validate that a deferred import still points to the exact bytes captured for this run. */
 function assertCurrentSnapshotSource(path: string, snapshot: WorkflowSnapshot, source: WorkflowSourceFile): void {
 	assertWorkflowPath(path, snapshot.projectDirectory, true);
 
@@ -195,7 +195,7 @@ function assertCurrentSnapshotSource(path: string, snapshot: WorkflowSnapshot, s
 	const current = readFileSync(path);
 
 	if (createHash("sha256").update(current).digest("hex") !== source.sha256) {
-		throw new Error(`Workflow contents changed after approval; approve the new file set before importing: ${path}`);
+		throw new Error(`Workflow contents changed after this run's source snapshot was captured; start a new run to load the updated file: ${path}`);
 	}
 
 	assertWorkflowPath(path, snapshot.projectDirectory, true);
@@ -210,7 +210,7 @@ function snapshotSourceUrl(path: string, baseUrl: string, snapshot: WorkflowSnap
 function registerPersistentHooks(state: WorkflowLoaderState): void {
 	if (state.hooksRegistered) {return;}
 
-	// Keep the hook and approved source snapshots for the process lifetime: workflow code may
+	// Keep the hook and per-run source snapshots for the process lifetime: workflow code may
 	// schedule dynamic imports that run after the initial module import has completed.
 	state.hooksRegistered = true;
 
@@ -238,12 +238,12 @@ function registerPersistentHooks(state: WorkflowLoaderState): void {
 						}
 
 						if (isWorkflowScript(candidatePath)) {
-							throw new Error(`Workflow module is not part of the approved file set: ${candidatePath}`);
+							throw new Error(`Workflow module is not part of this run's source snapshot: ${candidatePath}`);
 						}
 					}
 
 					if (knownWorkflowPath(state, candidatePath) && isWorkflowScript(candidatePath)) {
-						throw new Error(`Workflow import has no matching approved snapshot: ${candidatePath}`);
+						throw new Error(`Workflow import has no matching run snapshot: ${candidatePath}`);
 					}
 				}
 
@@ -265,12 +265,12 @@ function registerPersistentHooks(state: WorkflowLoaderState): void {
 					}
 
 					if (isWorkflowScript(resolvedPath)) {
-						throw new Error(`Workflow module is not part of the approved file set: ${resolvedPath}`);
+						throw new Error(`Workflow module is not part of this run's source snapshot: ${resolvedPath}`);
 					}
 				}
 
 				if (knownWorkflowPath(state, resolvedPath) && isWorkflowScript(resolvedPath)) {
-					throw new Error(`Workflow import has no matching approved snapshot: ${resolvedPath}`);
+					throw new Error(`Workflow import has no matching run snapshot: ${resolvedPath}`);
 				}
 
 				return resolved;
@@ -295,7 +295,7 @@ function registerPersistentHooks(state: WorkflowLoaderState): void {
 					const source = snapshot.byPath.get(normalizedPath(path));
 
 					if (source === undefined) {
-						if (isWorkflowScript(path)) {throw new Error(`Workflow module is not part of the approved file set: ${path}`);}
+						if (isWorkflowScript(path)) {throw new Error(`Workflow module is not part of this run's source snapshot: ${path}`);}
 
 						return nextLoad(url, context);
 					}
@@ -304,7 +304,7 @@ function registerPersistentHooks(state: WorkflowLoaderState): void {
 					const parsed = new URL(url);
 
 					if (parsed.searchParams.get(CONTENT_QUERY) !== source.sha256) {
-						throw new Error(`Workflow module URL does not match the approved content: ${path}`);
+						throw new Error(`Workflow module URL does not match its captured source: ${path}`);
 					}
 
 					// Use Node's format determination, but never its source bytes for a workflow module.
@@ -314,7 +314,7 @@ function registerPersistentHooks(state: WorkflowLoaderState): void {
 				}
 
 				if (knownWorkflowPath(state, path) && isWorkflowScript(path)) {
-					throw new Error(`Workflow import has no matching approved snapshot: ${path}`);
+					throw new Error(`Workflow import has no matching run snapshot: ${path}`);
 				}
 
 				return nextLoad(url, context);
@@ -327,10 +327,10 @@ function registerPersistentHooks(state: WorkflowLoaderState): void {
 }
 
 /**
- * Import the exact source buffers returned by workflow discovery under a content-addressed approval snapshot.
+ * Import the exact source buffers returned by workflow discovery under a content-addressed per-run snapshot.
  *
  * A persistent synchronous Node loader hook preserves file URLs and relative imports while keeping deferred imports inside
- * that snapshot's approved file set. Individual module import failures are returned on their corresponding result entries;
+ * that run's discovered source set. Individual module import failures are returned on their corresponding result entries;
  * failure to register the loader hook rejects the operation.
  *
  * @param files Discovered workflow source files whose bytes and hashes have already been captured.

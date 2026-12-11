@@ -4,7 +4,7 @@ import type { AgentToolUpdateCallback } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { ManagedReportRecord, PrivateAgentRequest } from "@ghita-m/pi-durable-subagents";
-import { loadApprovedProjectWorkflowDefinitions } from './project-workflows.ts';
+import { loadTrustedProjectWorkflowDefinitions } from './project-workflows.ts';
 import type { WorkflowAgentOptions, WorkflowContext } from './project-workflows.ts';
 
 export interface WorkflowAgentRuntime {
@@ -99,14 +99,14 @@ function validateJsonInput(value: unknown, label: string): JsonValue {
 }
 
 /**
- * Run one named project workflow after verifying that the complete current workflow file set is approved.
+ * Run one named project workflow after verifying that its project folder is trusted.
  *
  * Workflow inputs and returned values must be JSON-compatible. The execution context exposes cancellation-aware private-agent
  * and parallel-call helpers; outstanding private agents are cancelled when the workflow ends or fails.
  *
  * @param options Project location, workflow name and arguments, agent runtime host, and optional abort signal.
  * @returns The workflow name and its JSON result, or `undefined` when the workflow returns no value.
- * @throws {Error} If the workflow name is missing, approval fails, the workflow is unknown, or execution fails/cancels.
+ * @throws {Error} If the workflow name is missing, folder trust fails, the workflow is unknown, or execution fails/cancels.
  */
 export async function runProjectWorkflow(
 	options: {
@@ -127,14 +127,14 @@ export async function runProjectWorkflow(
 	if (signal.aborted) {throw abortError(signal);}
 
 	const args = validateJsonInput(options.args === undefined ? {} : options.args, "Workflow arguments");
-	const workflows = await loadApprovedProjectWorkflowDefinitions(cwd, agentDirectory);
+	const workflows = await loadTrustedProjectWorkflowDefinitions(cwd, agentDirectory);
 
 	if (signal.aborted) {throw abortError(signal);}
 
 	const definition = workflows.find((candidate) => candidate.name === workflowName);
 
 	if (definition === undefined) {
-		throw new Error(`No approved project workflow named "${workflowName}" was found. Run /agents workflows list to inspect available workflows.`);
+		throw new Error(`No trusted project workflow named "${workflowName}" was found. Run /agents workflows list to inspect available workflows.`);
 	}
 
 	const outcomes = new Map<string, Promise<string | null>>();
@@ -357,10 +357,10 @@ export function formatWorkflowResult(outcome: WorkflowRunOutcome): string {
  *
  * @param rawArguments Workflow name followed by optional JSON arguments.
  * @param context Current project directory and optional cancellation signal.
- * @param agentDirectory User agent directory containing workflow approvals.
+ * @param agentDirectory User agent directory containing workflow trust state.
  * @param host Private-agent runtime used by the workflow execution context.
  * @returns A user-facing message describing the completed workflow result.
- * @throws {Error} If parsing, approval, lookup, or workflow execution fails.
+ * @throws {Error} If parsing, folder trust, lookup, or workflow execution fails.
  */
 export async function runWorkflowCommand(
 	rawArguments: string,
@@ -400,7 +400,7 @@ type ProjectWorkflowToolResult = {
 
 const ProjectWorkflowToolParameters = Type.Object({
 	action: Type.Literal("run"),
-	name: Type.String({ description: "The exact name of the approved workflow to run." }),
+	name: Type.String({ description: "The exact name of a workflow in the trusted project folder to run." }),
 	args: Type.Optional(Type.Any({ description: "JSON-compatible workflow arguments; defaults to an empty object." })),
 });
 
@@ -430,7 +430,7 @@ export type ProjectWorkflowToolRunner<TContext extends ProjectWorkflowToolContex
 ) => Promise<WorkflowRunOutcome>;
 
 /**
- * Register the `agent_workflow` tool for running an approved project-local workflow to completion.
+ * Register the `agent_workflow` tool for running a trusted project-local workflow to completion.
  *
  * The tool validates its arguments, delegates execution to `runner`, and converts failures into tool error results rather than
  * throwing them through the Pi tool boundary.
@@ -445,8 +445,8 @@ export function registerProjectWorkflowTool<TContext extends ProjectWorkflowTool
 	pi.registerTool({
 		name: "agent_workflow",
 		label: "Agent Workflow",
-		promptSnippet: "Run an approved project-local workflow synchronously and return its completed JSON result.",
-		description: "Run one approved project-local JavaScript/TypeScript workflow and wait for its completed result. Use action=run with the workflow name and optional JSON arguments. Workflow modules are trusted executable project code and must be approved with /agents workflows approve first.",
+		promptSnippet: "Run a project-local workflow from a trusted folder synchronously and return its completed JSON result.",
+		description: "Run one project-local JavaScript/TypeScript workflow from a trusted folder and wait for its completed result. Use action=run with the workflow name and optional JSON arguments. Workflow modules are trusted executable project code; trust the folder with /agents workflows approve first.",
 		parameters: ProjectWorkflowToolParameters,
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 		execute: async (_toolCallId, rawArguments, signal, _onUpdate, context) => {

@@ -57,7 +57,7 @@ afterEach(async () => {
 
 describe("project-local workflow discovery and approval", () => {
 	it("completes workflow subcommands under /agents", () => {
-		expect(getProjectWorkflowCompletions("workflows ")?.map((item) => item.label)).toEqual(["list", "approve", "run"]);
+		expect(getProjectWorkflowCompletions("workflows ")?.map((item) => item.label)).toEqual(["list", "approve", "block", "reset", "run"]);
 		expect(getProjectWorkflowCompletions("workflows app")?.map((item) => item.value)).toEqual(["workflows approve"]);
 	});
 
@@ -94,7 +94,7 @@ describe("project-local workflow discovery and approval", () => {
 		expect(files.every((file) => /^[a-f0-9]{64}$/.test(file.sha256))).toBe(true);
 	});
 
-	it("shows the file set and never evaluates unapproved modules, then persists explicit approval", async () => {
+	it("requires folder trust, explains its scope, and persists trust without evaluating files", async () => {
 		const projectDirectory = await temporaryDirectory("pi-workflow-approval-");
 		const agentDirectory = join(projectDirectory, "user-agent-config");
 		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
@@ -110,35 +110,82 @@ describe("project-local workflow discovery and approval", () => {
 		const denied = extension(projectDirectory, agentDirectory, false);
 		const initial = await denied.run();
 		expect(initial).toContain(".agents/workflows/hello.js");
-		expect(initial).toContain("needs approval");
+		expect(initial).toContain("Trust state: untrusted");
 		expect(initial).toContain("No workflow module was evaluated");
 		await expect(readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 		const declined = await denied.run("approve");
-		expect(declined).toContain("approval was not changed");
+		expect(declined).toContain("trust was not changed");
 		await expect(readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 
 		const approved = extension(projectDirectory, agentDirectory, true);
 		const approvalResult = await approved.run("approve");
-		expect(approvalResult).toContain("Approved 1 project workflow file");
+		expect(approvalResult).toContain("Trusted project workflow folder");
 		expect(approved.confirmations[0]?.message).toContain(".agents/workflows/hello.js");
-		expect(approved.confirmations[0]?.message).toContain("execute any code they import");
-		// Confirming persists consent but does not eagerly evaluate project code.
+		expect(approved.confirmations[0]?.message).toContain("future supported scripts");
+		expect(approved.confirmations[0]?.message).toContain("code they import");
+		// Confirming persists folder trust but does not eagerly evaluate project code.
 		await expect(readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-		const approvalDocument = JSON.parse(await readFile(join(agentDirectory, "project-workflow-approvals.json"), "utf8"));
-		expect(approvalDocument.projects[projectDirectory][".agents/workflows/hello.js"]).toMatch(/^[a-f0-9]{64}$/);
+		const approvalDocument = JSON.parse(await readFile(join(agentDirectory, "project-workflow-trust.json"), "utf8"));
+		expect(approvalDocument.version).toBe(1);
+		expect(approvalDocument.projects[projectDirectory]).toBe("trusted");
 
 		const listing = await approved.run();
-		expect(listing).toContain("Available approved workflow definitions");
+		expect(listing).toContain("Trust state: trusted");
+		expect(listing).toContain("Available trusted workflow definitions");
 		expect(listing).toContain("hello — A greeting workflow");
 		expect(await readFile(marker, "utf8")).toBe("evaluated");
 
-		// A changed file is not evaluated again until its new contents are approved.
-		await writeFile(marker, "not-run-again", "utf8");
+		// Changed contents remain trusted; listing loads the new bytes without another confirmation.
+		await writeFile(marker, "before-change", "utf8");
 		await writeFile(modulePath, `${await readFile(modulePath, "utf8")}\n// changed\n`, "utf8");
 		const changedListing = await approved.run();
-		expect(changedListing).toContain("needs approval (new or changed)");
-		expect(changedListing).toContain("No workflow module was evaluated");
-		expect(await readFile(marker, "utf8")).toBe("not-run-again");
+		expect(changedListing).toContain("Available trusted workflow definitions");
+		expect(await readFile(marker, "utf8")).toBe("evaluated");
+	});
+
+	it("blocks trusted workflow folders and resets them to untrusted", async () => {
+		const projectDirectory = await temporaryDirectory("pi-workflow-block-reset-");
+		const agentDirectory = join(projectDirectory, "agent");
+		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+		await mkdir(workflowDirectory, { recursive: true });
+		const marker = join(projectDirectory, "evaluated.txt");
+		await writeFile(join(workflowDirectory, "hello.js"), [
+			`import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "evaluated");`,
+			"export default defineWorkflow({ name: 'hello', description: 'hello', run: () => 'hello' });",
+		].join("\n"), "utf8");
+
+		const commands = extension(projectDirectory, agentDirectory, true);
+		expect(await commands.run("approve")).toContain("Trusted project workflow folder");
+		expect(await commands.run("block")).toContain("Blocked project workflow folder");
+
+		const blockedListing = await commands.run();
+		expect(blockedListing).toContain("Trust state: blocked");
+		expect(blockedListing).toContain("No workflow module was evaluated");
+		await expect(readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+		expect(await commands.run("reset")).toContain("Reset project workflow trust");
+		const resetListing = await commands.run();
+		expect(resetListing).toContain("Trust state: untrusted");
+		expect(resetListing).toContain("No workflow module was evaluated");
+		await expect(readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+		await commands.run("approve");
+		const trustedListing = await commands.run();
+		expect(trustedListing).toContain("Trust state: trusted");
+		expect(await readFile(marker, "utf8")).toBe("evaluated");
+	});
+
+	it("can trust an empty workflow folder for future scripts", async () => {
+		const projectDirectory = await temporaryDirectory("pi-workflow-empty-folder-");
+		const agentDirectory = join(projectDirectory, "agent");
+		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+		await mkdir(workflowDirectory, { recursive: true });
+		const commands = extension(projectDirectory, agentDirectory, true);
+
+		expect(await commands.run("approve")).toContain("Trusted project workflow folder");
+		expect(await commands.run()).toContain("Trust state: trusted");
+		await writeFile(join(workflowDirectory, "later.js"), "export default defineWorkflow({ name: 'later', description: 'later', run: () => 1 });", "utf8");
+		expect(await commands.run()).toContain("later — later");
 	});
 
 	it("evaluates the verified source snapshot rather than bytes swapped into the path", async () => {
@@ -197,7 +244,7 @@ describe("project-local workflow discovery and approval", () => {
 		await expect(readFile(swappedMarker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 	});
 
-	it("keeps deferred ESM and CommonJS imports behind the approved snapshot gate", async () => {
+	it("keeps deferred ESM and CommonJS imports behind the per-run snapshot gate", async () => {
 		const projectDirectory = await temporaryDirectory("pi-workflow-deferred-import-");
 		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
 		await mkdir(workflowDirectory, { recursive: true });
@@ -273,11 +320,11 @@ describe("project-local workflow discovery and approval", () => {
 		await first.run("approve");
 		const second = extension(secondProject, agentDirectory, true);
 		const listing = await second.run();
-		expect(listing).toContain("needs approval");
+		expect(listing).toContain("Trust state: untrusted");
 		expect(listing).toContain("No workflow module was evaluated");
 	});
 
-	it("loads approved TypeScript workflow modules and inspects their typed definitions", async () => {
+	it("loads trusted TypeScript workflow modules and inspects their typed definitions", async () => {
 		const projectDirectory = await temporaryDirectory("pi-workflow-typescript-");
 		const agentDirectory = join(projectDirectory, "agent");
 		const workflowDirectory = join(projectDirectory, ".agents", "workflows", "nested");
@@ -292,11 +339,11 @@ describe("project-local workflow discovery and approval", () => {
 		].join("\n"), "utf8");
 
 		const commands = extension(projectDirectory, agentDirectory, true);
-		expect(await commands.run("approve")).toContain("Approved 1 project workflow file");
+		expect(await commands.run("approve")).toContain("Trusted project workflow folder");
 		expect(await commands.run()).toContain("typed — A typed workflow");
 	});
 
-	it("reloads a changed CommonJS workflow after the new contents are approved", async () => {
+	it("reloads changed CommonJS workflow contents without asking for approval again", async () => {
 		const projectDirectory = await temporaryDirectory("pi-workflow-cjs-reapproval-");
 		const agentDirectory = join(projectDirectory, "agent");
 		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
@@ -320,7 +367,6 @@ describe("project-local workflow discovery and approval", () => {
 			notifications.push(await handleProjectWorkflows("list", context));
 			const firstListing = notifications.at(-1);
 			await writeFile(${JSON.stringify(workflowPath)}, "module.exports = defineWorkflow({ name: 'commonjs', description: 'CommonJS version two', run: () => undefined });", "utf8");
-			notifications.push(await handleProjectWorkflows("approve", context));
 			notifications.push(await handleProjectWorkflows("list", context));
 			console.log(JSON.stringify({ firstListing, secondListing: notifications.at(-1) }));
 		`;
@@ -331,21 +377,26 @@ describe("project-local workflow discovery and approval", () => {
 		expect(listings.secondListing).toContain("CommonJS version two");
 	});
 
-	it("blocks all module evaluation when a newly discovered file is unapproved", async () => {
+	it("loads newly added workflow files under persistent folder trust", async () => {
 		const projectDirectory = await temporaryDirectory("pi-workflow-new-file-");
 		const agentDirectory = join(projectDirectory, "agent");
 		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
 		await mkdir(workflowDirectory, { recursive: true });
-		const marker = join(projectDirectory, "evaluated.txt");
+		const firstMarker = join(projectDirectory, "first-evaluated.txt");
+		const newMarker = join(projectDirectory, "new-evaluated.txt");
 		await writeFile(join(workflowDirectory, "first.js"),
-			`import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "first");`, "utf8");
+			`import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(firstMarker)}, "first");`, "utf8");
 		const commands = extension(projectDirectory, agentDirectory, true);
 		await commands.run("approve");
-		await writeFile(join(workflowDirectory, "new.ts"), "export default defineWorkflow({ name: 'new', description: 'new', run: () => 1 });", "utf8");
+		await writeFile(join(workflowDirectory, "new.js"), [
+			`import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(newMarker)}, "new");`,
+			"export default defineWorkflow({ name: 'new', description: 'new', run: () => 1 });",
+		].join("\n"), "utf8");
+
 		const result = await commands.run();
-		expect(result).toContain("first.js — approved; content unchanged");
-		expect(result).toContain("new.ts — needs approval");
-		expect(result).toContain("No workflow module was evaluated");
-		await expect(readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+		expect(result).toContain("Trust state: trusted");
+		expect(result).toContain("new — new");
+		expect(await readFile(firstMarker, "utf8")).toBe("first");
+		expect(await readFile(newMarker, "utf8")).toBe("new");
 	});
 });

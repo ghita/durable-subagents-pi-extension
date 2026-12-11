@@ -73,7 +73,7 @@ export function formatHelp(presets: PresetCatalog): string {
 		"/agents help | presets | install | list | status <name> | spawn <name> [--preset <id>] -- <task>",
 		"/agents send <name> <message> | stop <name> | stop --all | stats",
 		"/agents footer alwaysOn|activity",
-		"/agents workflows [list|approve]",
+		"/agents workflows [list|approve|block|reset]",
 		`Cached presets: ${ids.length === 0 ? "(none)" : ids.join(", ")}`,
 		"Unconfigured agents receive read/write/edit/bash. Read-only behavior is only a prompt instruction, not a security boundary.",
 		"Durable agents require a persisted Pi session and use Pi's model registry and configured provider authentication.",

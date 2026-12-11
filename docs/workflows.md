@@ -4,18 +4,22 @@ This extension discovers JavaScript and TypeScript workflow modules recursively 
 
 ## Discover and approve
 
-Use `/agents workflows` to inspect workflows and `/agents workflows approve` to approve the complete current file set:
+Use `/agents workflows` to inspect the workflow folder and its trust state:
 
 ```text
 /agents workflows
 /agents workflows approve
+/agents workflows block
+/agents workflows reset
 ```
 
-These commands show the discovered file set and whether each file's current bytes are approved. If any file is new or changed, no workflow module is evaluated. Approval shows the complete current set in a confirmation dialog; declining leaves approvals unchanged. If a file changes while confirmation is open, nothing is approved and the file set must be reviewed again.
+An untrusted folder is listed without evaluating its modules. `approve` asks for interactive confirmation and then trusts the project's entire `.agents/workflows/` folder, including supported scripts added or changed in the future. Changes do not trigger another approval prompt. An empty folder can be trusted in advance.
 
-Approvals are stored in the user's Pi agent directory (`getAgentDir()/project-workflow-approvals.json`), not in project files or a managed-agent session. The approval is scoped to the resolved project folder and the SHA-256 digest of each exact workflow file. Unchanged files remain approved when a file is added or changed; however, no module from the current set is loaded until every discovered file has been approved. Confirming the new set approves its new and changed content.
+`block` persistently prevents workflow modules in that project folder from being evaluated or run. `reset` removes the folder's saved trust/block state and returns it to untrusted; approval is required again before evaluation. `approve` can explicitly restore trust after a block. These actions are scoped to the resolved project folder and stored in the user's Pi agent directory (`getAgentDir()/project-workflow-trust.json`), not in project files or a managed-agent session. The former hash-based `project-workflow-approvals.json` file is not read or migrated; existing folders must be explicitly trusted once under this policy.
 
-Approval is consent to evaluate the listed modules and execute code they import. Imported code is not sandboxed. Modules can perform top-level side effects, and imports can execute additional project or package code. Approve only files and dependencies you trust.
+Folder trust is consent to evaluate current and future workflow scripts and execute code they import. Imported code is not sandboxed. Scripts can perform top-level side effects, and imports can execute additional project or package code. Trust only folders whose current and future contents and dependencies you trust. The module loader still checks paths, refuses symlinks, and evaluates a per-run source snapshot; those integrity checks do not trigger approval prompts.
+
+Because trust is stored separately from prior per-file approvals, folders begin untrusted under this policy and need one explicit confirmation.
 
 ## Define and run a workflow
 
@@ -51,7 +55,7 @@ export const inspect = defineWorkflow<{ path: string }, { summary: string | null
 });
 ```
 
-Every definition needs a non-empty name, a non-empty description, and a `run` function. Listing evaluates only a fully approved file set and reports the definitions it finds; it does not call `run`.
+Every definition needs a non-empty name, a non-empty description, and a `run` function. Listing evaluates definitions only when the project workflow folder is trusted; it does not call their `run` functions.
 
 Run a workflow with JSON arguments using the blocking command or the main-agent tool:
 

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -72,10 +71,9 @@ describe("Pi extension integration", () => {
 		].join("\n");
 
 		await writeFile(join(workflowDirectory, "integration.js"), workflowSource, "utf8");
-		const workflowDigest = createHash("sha256").update(workflowSource).digest("hex");
-		await writeFile(join(agentDirectory, "project-workflow-approvals.json"), JSON.stringify({
+		await writeFile(join(agentDirectory, "project-workflow-trust.json"), JSON.stringify({
 			version: 1,
-			projects: { [directory]: { ".agents/workflows/integration.js": workflowDigest } },
+			projects: { [directory]: "trusted" },
 		}), "utf8");
 
 		const faux = fauxProvider({

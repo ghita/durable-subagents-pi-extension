@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -30,10 +29,9 @@ async function approveWorkflow(projectDirectory: string, agentDirectory: string,
 	await mkdir(workflowDirectory, { recursive: true });
 	await mkdir(agentDirectory, { recursive: true });
 	await writeFile(join(workflowDirectory, filename), source, "utf8");
-	const digest = createHash("sha256").update(source).digest("hex");
-	await writeFile(join(agentDirectory, "project-workflow-approvals.json"), JSON.stringify({
+	await writeFile(join(agentDirectory, "project-workflow-trust.json"), JSON.stringify({
 		version: 1,
-		projects: { [projectDirectory]: { [`.agents/workflows/${filename}`]: digest } },
+		projects: { [projectDirectory]: "trusted" },
 	}), "utf8");
 }
 
@@ -143,6 +141,20 @@ afterEach(async () => {
 });
 
 describe("blocking project workflow execution", () => {
+	it("refuses agent_workflow execution when the project folder is blocked", async () => {
+		const projectDirectory = await temporaryDirectory();
+		const agentDirectory = join(projectDirectory, "agent");
+		await approveWorkflow(projectDirectory, agentDirectory, "blocked.js", "export default defineWorkflow({ name: 'blocked', description: 'blocked', run: () => 'should not run' });");
+		await writeFile(join(agentDirectory, "project-workflow-trust.json"), JSON.stringify({
+			version: 1,
+			projects: { [projectDirectory]: "blocked" },
+		}), "utf8");
+		const mock = fakeAgentRuntime();
+
+		await expect(runApproved(projectDirectory, agentDirectory, mock.runtime, "blocked")).rejects.toThrow(/Project workflows are blocked/);
+		expect(mock.calls).toEqual([]);
+	});
+
 	it("runs independent private calls concurrently and memoizes identical calls by prompt, preset, and label", async () => {
 		const projectDirectory = await temporaryDirectory();
 		const agentDirectory = join(projectDirectory, "agent");
@@ -381,7 +393,7 @@ describe("blocking project workflow execution", () => {
 		expect(mock.cancelled[0]).toMatchObject({ reporterTaskId: 1, requestOwner: "workflow" });
 	});
 
-	it("parses JSON command arguments and runs only an approved workflow", async () => {
+	it("parses JSON command arguments and runs only a trusted workflow", async () => {
 		expect(parseWorkflowRunArguments('"review a path" {"path":"src/file.ts"}')).toEqual({
 			workflowName: "review a path",
 			args: { path: "src/file.ts" },
@@ -398,7 +410,7 @@ describe("blocking project workflow execution", () => {
 		await expect(runApproved(projectDirectory, agentDirectory, mock.runtime, "approved", { path: "src" }))
 			.resolves.toEqual({ workflowName: "approved", result: { path: "src" } });
 		await expect(runApproved(projectDirectory, agentDirectory, mock.runtime, "not-approved"))
-			.rejects.toThrow(/No approved project workflow/);
+			.rejects.toThrow(/No trusted project workflow/);
 
 	});
 });
