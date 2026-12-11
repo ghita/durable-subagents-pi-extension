@@ -11,7 +11,9 @@ import { installPackagedPresets, loadPackagedPresets, loadPresetCatalog } from "
 import { openManagedSessionRuntime, requireSessionFile } from './runtime.ts';
 import type { ManagedSessionRuntime } from './runtime.ts';
 import { durableDatabaseExists } from "./storage-path.ts";
-import { getProjectWorkflowCompletions, handleProjectWorkflows } from "./project-workflows.ts";
+import { getProjectWorkflowCompletions, handleProjectWorkflows, registerProjectWorkflows } from "./project-workflows.ts";
+import { registerProjectWorkflowTool, runProjectWorkflow, runWorkflowCommand } from "./workflow-execution.ts";
+import type { WorkflowAgentRuntime } from "./workflow-execution.ts";
 
 export interface DurableSubagentsContext {
 	mode: ExtensionContext["mode"];
@@ -38,7 +40,7 @@ export interface DurableSubagentsTool {
 	description: string;
 	parameters: unknown;
 	annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
-	execute(toolCallId: string, args: { action: string; name?: string; presetId?: string; message?: string }, signal: AbortSignal | undefined, onUpdate: AgentToolUpdateCallback | undefined, context: DurableSubagentsContext): Promise<DurableSubagentsToolResult>;
+	execute(toolCallId: string, args: { action: string; name?: string; presetId?: string; message?: string; args?: unknown }, signal: AbortSignal | undefined, onUpdate: AgentToolUpdateCallback | undefined, context: DurableSubagentsContext): Promise<DurableSubagentsToolResult>;
 }
 
 export interface DurableSubagentsPi {
@@ -76,7 +78,7 @@ const SubagentParameters = Type.Object({
 
 export interface DurableManagedSessionRuntime {
 	sessionFile: string;
-	service: Pick<ManagedSessionRuntime["service"], "list"> & Partial<Pick<ManagedSessionRuntime["service"], "footerSummaries" | "status" | "stats" | "stopAll" | "stop" | "send" | "spawn" | "updateInherited">>;
+	service: Pick<ManagedSessionRuntime["service"], "list"> & Partial<Pick<ManagedSessionRuntime["service"], "footerSummaries" | "status" | "stats" | "stopAll" | "stop" | "send" | "spawn" | "updateInherited" | "spawnPrivate" | "cancelPrivate" | "waitForPrivateReport">>;
 	herdrMonitor?: ManagedSessionRuntime["herdrMonitor"];
 	reportDisplayError(error: Error): void;
 	close(): Promise<void>;
@@ -233,6 +235,22 @@ async function observeAgent(runtime: DurableManagedSessionRuntime, name: string,
 	}
 }
 
+function workflowAgentRuntime(service: DurableManagedSessionRuntime["service"]): WorkflowAgentRuntime {
+	const spawnPrivate = service.spawnPrivate?.bind(service);
+	const cancelPrivate = service.cancelPrivate?.bind(service);
+	const waitForPrivateReport = service.waitForPrivateReport?.bind(service);
+
+	if (spawnPrivate === undefined || cancelPrivate === undefined || waitForPrivateReport === undefined) {
+		throw new Error("Private workflow subagents are unavailable in this runtime.");
+	}
+
+	return {
+		spawnPrivate: (prompt, options) => spawnPrivate(options.presetId, prompt),
+		cancelPrivate: (request) => cancelPrivate(request),
+		waitForReport: (request) => waitForPrivateReport(request),
+	};
+}
+
 async function runToolAction(
 	runtime: DurableManagedSessionRuntime,
 	args: { action: string; name?: string; presetId?: string; message?: string },
@@ -315,6 +333,26 @@ export default async function durableSubagents(
 	pi: DurableSubagentsPi,
 	dependencies: DurableSubagentsDependencies = defaultDependencies,
 ): Promise<void> {
+	const workflowAgentDirectory = getAgentDir();
+	registerProjectWorkflows(pi, async (args, context) => {
+		const runtime = await getRuntime(pi, context, dependencies);
+
+		return runWorkflowCommand(args, context, workflowAgentDirectory, {
+			agentRuntime: workflowAgentRuntime(runtime.service),
+		});
+	});
+	registerProjectWorkflowTool(pi, async (workflowName, args, signal, context) => {
+		const runtime = await getRuntime(pi, context, dependencies);
+
+		return runProjectWorkflow({
+			cwd: context.cwd,
+			agentDirectory: workflowAgentDirectory,
+			host: { agentRuntime: workflowAgentRuntime(runtime.service) },
+			workflowName,
+			args: args === undefined ? {} : args,
+			signal,
+		});
+	});
 	// Loading at extension initialization makes the preset view stable until Pi reloads this extension.
 	const agentDir = getAgentDir();
 	const presetCatalog = await loadPresetCatalog(agentDir);
@@ -354,7 +392,19 @@ export default async function durableSubagents(
 			await notifyCommand(context, async () => {
 				const command = parseAgentsCommand(args);
 
-				if (command.action === "workflows") {return handleProjectWorkflows(command.args, context);}
+				if (command.action === "workflows") {
+					const workflowArgs = command.args.trimStart();
+
+					if (workflowArgs === "run" || workflowArgs.startsWith("run ")) {
+						const runtime = await getRuntime(pi, context, dependencies);
+
+						return runWorkflowCommand(workflowArgs.slice(3).trim(), context, workflowAgentDirectory, {
+							agentRuntime: workflowAgentRuntime(runtime.service),
+						});
+					}
+
+					return handleProjectWorkflows(command.args, context);
+				}
 
 				if (command.action === "help") {return `${formatHelp(presetCatalog)}
 /agents herdr panes [K] - show or set the current tab's agent-display budget (default 3; 0 disables displays).`;}

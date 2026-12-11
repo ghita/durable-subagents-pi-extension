@@ -33,6 +33,8 @@ export interface ManagedReportRecord extends JsonObject {
 	text: string;
 	/** Optional trace context propagated from the agent execution. */
 	traceContext: Record<string, string> | null;
+	/** Whether this request is private to workflow orchestration instead of ordinary host delivery. */
+	requestOwner: "workflow" | null;
 	/** Whether the host has recorded this report in its own session. */
 	delivered: boolean;
 }

@@ -1,4 +1,5 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -16,6 +17,7 @@ import { InMemoryTelemetryContext } from '@earendil-works/pi-telemetry';
 import type { TelemetryContext } from '@earendil-works/pi-telemetry';
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentService } from "../src/agent-service.ts";
+import { runProjectWorkflow } from "../src/workflow-execution.ts";
 import type { AgentPreset, PresetCatalog } from "../src/presets.ts";
 import { PiManagedAgentsDoc, SubagentsDoc } from "../src/agent-state.ts";
 import { SubagentTasksExtension } from "../src/tasks.ts";
@@ -619,15 +621,83 @@ describe("AgentService durable lifecycle", () => {
 		]);
 	}, 10_000);
 
-	it("makes requested names unique against idle registered agents", async () => {
-		const { service, harness } = await setup(["one", "two"]);
-		const first = await service.spawn("worker", undefined, "First task.");
-		await harness.waitForTask(first.reporterTaskId, BACKGROUND_CONTEXT);
-		const second = await service.spawn("worker", undefined, "Second task.");
-		await harness.waitForTask(second.reporterTaskId, BACKGROUND_CONTEXT);
+	it("makes concurrent ordinary spawn names unique against idle registered agents", async () => {
+		const { service, harness } = await setup(["one", "two", "three"]);
 
-		expect(second.name).toBe("worker-2");
-		expect((await service.list()).map((agent) => agent.name)).toEqual(["worker", "worker-2"]);
+		const [first, second] = await Promise.all([
+			service.spawn("worker", undefined, "First task."),
+			service.spawn("worker", undefined, "Second task."),
+		]);
+
+		await Promise.all([
+			harness.waitForTask(first.reporterTaskId, BACKGROUND_CONTEXT),
+			harness.waitForTask(second.reporterTaskId, BACKGROUND_CONTEXT),
+		]);
+
+		expect(new Set([first.name, second.name])).toEqual(new Set(["worker", "worker-2"]));
+		const third = await service.spawn("worker", undefined, "Third task.");
+		await harness.waitForTask(third.reporterTaskId, BACKGROUND_CONTEXT);
+		expect(third.name).toBe("worker-3");
+		expect((await service.list()).map((agent) => agent.name)).toEqual(["worker", "worker-2", "worker-3"]);
+	});
+
+	it("keeps a workflow subagent private when its label matches an ordinary managed-agent name", async () => {
+		const preset: AgentPreset = {
+			id: "workflow-isolation",
+			description: "Preset for private workflow requests.",
+			instructions: "Return a brief useful report.",
+			thinking: "off",
+		};
+
+		const presets: PresetCatalog = {
+			entries: new Map([[preset.id, { preset }]]),
+			valid: new Map([[preset.id, preset]]),
+		};
+
+		const { service, harness, directory } = await setup([
+			"Initial ordinary report.",
+			"Private workflow report.",
+			"Ordinary follow-up report.",
+		], 100_000, presets);
+
+		const ordinary = await service.spawn("workflow-label", preset.id, "Initial ordinary task.");
+		await harness.waitForTask(ordinary.reporterTaskId, BACKGROUND_CONTEXT);
+		const projectDirectory = join(directory, "project");
+		const agentDirectory = join(directory, "pi-agent");
+		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+		await mkdir(workflowDirectory, { recursive: true });
+		await mkdir(agentDirectory, { recursive: true });
+
+		const source = [
+			"export default defineWorkflow({",
+			"  name: 'isolation', description: 'Use an ordinary name as a descriptive label.',",
+			"  run(_input, ctx) { return ctx.agent('Private workflow task.', { presetId: 'workflow-isolation', label: 'workflow-label' }); },",
+			"});",
+		].join("\n");
+
+		await writeFile(join(workflowDirectory, "isolation.js"), source, "utf8");
+		const digest = createHash("sha256").update(source).digest("hex");
+		await writeFile(join(agentDirectory, "project-workflow-approvals.json"), JSON.stringify({
+			version: 1,
+			projects: { [projectDirectory]: { ".agents/workflows/isolation.js": digest } },
+		}), "utf8");
+
+		const host = {
+			agentRuntime: {
+				spawnPrivate: (prompt: string, options: { presetId: string }) => service.spawnPrivate(options.presetId, prompt),
+				cancelPrivate: (request: Parameters<typeof service.cancelPrivate>[0]) => service.cancelPrivate(request),
+				waitForReport: (request: Parameters<typeof service.waitForPrivateReport>[0]) => service.waitForPrivateReport(request),
+			},
+		};
+
+		const workflowOutcome = await runProjectWorkflow({ cwd: projectDirectory, agentDirectory, host, workflowName: "isolation" });
+		expect(workflowOutcome.result).toBe("Private workflow report.");
+		expect((await service.list()).map(({ name }) => name)).toEqual(["workflow-label"]);
+		expect(await service.status("workflow-label")).toMatchObject({ incomingCount: 1, outgoingCount: 0 });
+
+		const followUp = await service.send("workflow-label", "Ordinary follow-up task.");
+		await expect(service.waitForReport(followUp)).resolves.toMatchObject({ text: "Ordinary follow-up report." });
+		expect(await service.status("workflow-label")).toMatchObject({ incomingCount: 2 });
 	});
 
 	it("defaults missing persisted message counters to zero", async () => {
@@ -767,6 +837,62 @@ describe("AgentService durable lifecycle", () => {
 
 		await expect(service.spawn("no-login", undefined, "Try this preset.")).rejects.toThrow(/unavailable with Pi's configured provider authentication/);
 		await expect(service.list()).resolves.toEqual([]);
+	});
+
+	it("surfaces preset authentication failures before private workflow request acceptance", async () => {
+		const preset: AgentPreset = {
+			id: "private-auth",
+			description: "Private workflow preset with unavailable authentication.",
+			instructions: "Return a brief useful report.",
+			model: { provider: "faux", modelId: "faux-pinned" },
+		};
+
+		const presets: PresetCatalog = {
+			entries: new Map([[preset.id, { preset }]]),
+			valid: new Map([[preset.id, preset]]),
+		};
+
+		const { service, harness, root, modelRegistry, directory } = await setup([], 100_000, presets);
+		vi.spyOn(modelRegistry, "hasConfiguredAuth").mockReturnValue(false);
+		const projectDirectory = join(directory, "private-workflow-project");
+		const agentDirectory = join(directory, "pi-agent");
+		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+		await mkdir(workflowDirectory, { recursive: true });
+		await mkdir(agentDirectory, { recursive: true });
+
+		const source = [
+			"export default defineWorkflow({",
+			"  name: 'private-auth-check', description: 'Surface preset setup errors.',",
+			"  run(_input, ctx) { return ctx.agent('Check private preset auth.', { presetId: 'private-auth', label: 'auth check' }); },",
+			"});",
+		].join("\n");
+
+		await writeFile(join(workflowDirectory, "private-auth.js"), source, "utf8");
+		const digest = createHash("sha256").update(source).digest("hex");
+		await writeFile(join(agentDirectory, "project-workflow-approvals.json"), JSON.stringify({
+			version: 1,
+			projects: { [projectDirectory]: { ".agents/workflows/private-auth.js": digest } },
+		}), "utf8");
+
+		const host = {
+			agentRuntime: {
+				spawnPrivate: (prompt: string, options: { presetId: string }) => service.spawnPrivate(options.presetId, prompt),
+				cancelPrivate: (request: Parameters<typeof service.cancelPrivate>[0]) => service.cancelPrivate(request),
+				waitForReport: (request: Parameters<typeof service.waitForPrivateReport>[0]) => service.waitForPrivateReport(request),
+			},
+		};
+
+		await expect(runProjectWorkflow({
+			cwd: projectDirectory,
+			agentDirectory,
+			host,
+			workflowName: "private-auth-check",
+		})).rejects.toMatchObject({
+			code: "workflow_agent_spawn_failure",
+			message: expect.stringContaining("unavailable with Pi's configured provider authentication"),
+		});
+		expect(await service.list()).toEqual([]);
+		await expect(harness.snapshot(SubagentsDoc, root.id, BACKGROUND_CONTEXT)).resolves.toMatchObject({ agents: {} });
 	});
 
 	it("enables Code Mode while restricting its callable tools to a preset allowlist", async () => {

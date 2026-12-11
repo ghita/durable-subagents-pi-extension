@@ -26,7 +26,9 @@ try {
 }
 ```
 
-For a request-scoped wait, keep the acknowledgement returned by `spawn()` or `send()` and pass it to `runtime.service.waitForReport(acceptedRequest)`. This waits for and returns only that request's report, even when several requests are outstanding. It returns `undefined` if the request ends without producing a report (for example, when aborted). Waiting does not mark the report delivered: hosts must still deliver it and call `markReportDelivered(report.id)` when their delivery is acknowledged. The existing `spawn()` and `send()` methods continue to return asynchronous acceptance acknowledgements.
+For a request-scoped wait, keep the acknowledgement returned by `spawn()` or `send()` and pass it to `runtime.service.waitForReport(acceptedRequest)`. This waits for and returns only that request's report, even when several requests are outstanding. It returns `undefined` if the request ends without producing a report (for example, when aborted). Waiting does not mark an ordinary managed-agent report delivered: hosts must still deliver it and call `markReportDelivered(report.id)` when their delivery is acknowledged. The existing `spawn()` and `send()` methods continue to return asynchronous acceptance acknowledgements.
+
+`spawnPrivate({ message, config })` creates a one-shot child conversation that is not registered as a managed agent. Its `PrivateAgentRequest` handle can be passed to `waitForReport()` and `cancelPrivate()`; its report is excluded from `pendingReports()` and carries request ownership metadata, so it cannot fall back to ordinary host-chat delivery. It has no name-based lookup or follow-up API.
 
 The runtime selects Durable `CodingTools` by default. Code Mode and extensions passed to `openManagedAgentRuntime({ extensions })` are registered but not enabled for an agent unless that agent's native Durable `config.extensions` selects them. Runtime-owned telemetry instrumentation uses the optional `telemetry` context; exporter configuration and shutdown remain host-owned.
 

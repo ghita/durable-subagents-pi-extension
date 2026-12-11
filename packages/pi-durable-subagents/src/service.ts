@@ -7,6 +7,7 @@ import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { ManagedAgentsDoc } from './state.ts';
 import type { ManagedAgentRecord, ManagedAgentsState, ManagedReportRecord } from './state.ts';
 import { AgentAnchor, AgentReporter } from "./tasks.ts";
+import type { ReporterInput } from "./tasks.ts";
 import { uniqueAgentName, validateAgentName } from "./names.ts";
 import { cappedContentAttributes, inTelemetrySpan } from "./telemetry.ts";
 
@@ -128,8 +129,26 @@ export interface SpawnAgentRequest {
 	instructions?: string;
 }
 
-/** An accepted request returned by spawn() or send(), usable with waitForReport(). */
-export type ManagedAgentRequest = SpawnResult | MessageResult;
+/** A private one-shot request handle returned by spawnPrivate(). */
+export interface PrivateAgentRequest {
+	/** Durable child conversation owned by this request, not by the managed-agent registry. */
+	conversationId: ConversationId;
+	/** Background task responsible for this private request. */
+	reporterTaskId: TaskId<null>;
+	/** Identifies request-scoped ownership and prevents host-chat report delivery. */
+	requestOwner: "workflow";
+}
+
+/** Input for creating a private one-shot child conversation. */
+export interface PrivateSpawnAgentRequest {
+	/** Non-empty task instruction sent to the private agent. */
+	message: string;
+	/** Native Durable conversation configuration. Extra extensions must be registered at open and selected here. */
+	config?: AgentChange;
+}
+
+/** An accepted request returned by spawn(), spawnPrivate(), or send(), usable with waitForReport(). */
+export type ManagedAgentRequest = SpawnResult | MessageResult | PrivateAgentRequest;
 
 /** Dependencies and host-owned resources required by {@link ManagedAgentService}. */
 export interface ManagedAgentServiceOptions {
@@ -178,6 +197,11 @@ function isRequestWithId(value: unknown): value is { requestId: string } {
 function isReporterInput(value: unknown): value is { reportId: string } {
 	return value !== null && typeof value === "object" && !Array.isArray(value)
 		&& "reportId" in value && typeof value.reportId === "string";
+}
+
+function isPrivateReporterInput(value: { reportId: string }): value is { reportId: string; requestOwner: "workflow"; conversationId: ConversationId } {
+	return "requestOwner" in value && value.requestOwner === "workflow"
+		&& "conversationId" in value && typeof value.conversationId === "number";
 }
 
 function isModelGetter(models: HarnessOptions["models"]): models is () => Models {
@@ -288,6 +312,20 @@ export class ManagedAgentService {
 	 * @throws If the task is empty, the requested name is invalid, or no Durable-native model is configured.
 	 */
 	async spawn(request: SpawnAgentRequest): Promise<SpawnResult> {
+		return this.#spawn(request, false);
+	}
+
+	/**
+	 * Create a private one-shot child conversation that is absent from ordinary managed-agent APIs.
+	 * Its report is available only through waitForReport() and is excluded from pendingReports().
+	 */
+	async spawnPrivate(request: PrivateSpawnAgentRequest): Promise<PrivateAgentRequest> {
+		const spawned = await this.#spawn({ ...request, name: `workflow-${randomUUID()}` }, true);
+
+		return { conversationId: spawned.conversationId, reporterTaskId: spawned.reporterTaskId, requestOwner: "workflow" };
+	}
+
+	async #spawn(request: SpawnAgentRequest, privateRequest: boolean): Promise<SpawnResult> {
 		if (request.message.trim() === "") {throw new Error("spawn needs a non-empty task message.");}
 
 		const requestedName = validateAgentName(request.name);
@@ -303,14 +341,14 @@ export class ManagedAgentService {
 
 		return inTelemetrySpan(this.#telemetry, {
 			name: "durable_subagents.request",
-			attributes: { "managed_agent.operation": "spawn", "managed_agent.name": requestedName,
+			attributes: { "managed_agent.operation": privateRequest ? "spawn_private" : "spawn", "managed_agent.name": requestedName,
 				...cappedContentAttributes("managed_agent.task.text", request.message) },
 		}, (span) => {
 			const context = span === undefined ? BACKGROUND_CONTEXT : withTelemetry(span, BACKGROUND_CONTEXT);
 
 			return this.root.commit(async (tx) => {
 				const state = ensureStateContract(await tx.doc(ManagedAgentsDoc, this.root.id));
-				const name = uniqueAgentName(requestedName, new Set(Object.keys(state.agents)));
+				const name = privateRequest ? requestedName : uniqueAgentName(requestedName, new Set(Object.keys(state.agents)));
 				const anchorTaskId = await tx.createTask(AgentAnchor, null, { ownership: { kind: "conversation" }, background: true });
 				const child = await tx.createConversation({ ownership: { kind: "task", taskId: anchorTaskId } });
 
@@ -337,14 +375,21 @@ export class ManagedAgentService {
 					});
 				}
 
-				const reporterInput = { agentName: name, conversationId: child.id, message: nativeMessageFor(name, request.message),
-					taskText: request.message, requestId: `managed-agent:${operationId}`, reportId: operationId };
+				const reporterInput: ReporterInput = {
+					agentName: name, conversationId: child.id, message: nativeMessageFor(name, request.message),
+					taskText: request.message, requestId: `managed-agent:${operationId}`, reportId: operationId,
+				};
+
+				if (privateRequest) {reporterInput.requestOwner = "workflow";}
 
 				const reporterTaskId = await tx.createTask(AgentReporter, reporterInput, { ownership: { kind: "conversation" }, background: true });
-				state.agents[name] = {
-					conversationId: child.id, incomingCount: 1, outgoingCount: 0, latestTask: request.message, fresh: true,
-					reporterTaskIds: [reporterTaskId], workReporterTaskIds: [reporterTaskId], workKey: operationId, workStart: null,
-				};
+
+				if (!privateRequest) {
+					state.agents[name] = {
+						conversationId: child.id, incomingCount: 1, outgoingCount: 0, latestTask: request.message, fresh: true,
+						reporterTaskIds: [reporterTaskId], workReporterTaskIds: [reporterTaskId], workKey: operationId, workStart: null,
+					};
+				}
 
 				return { name, conversationId: child.id, reporterTaskId };
 			}, context);
@@ -570,6 +615,24 @@ export class ManagedAgentService {
 		}, BACKGROUND_CONTEXT);
 	}
 
+	/** Cancel only the child conversation and reporter belonging to one private request. */
+	async cancelPrivate(request: PrivateAgentRequest): Promise<void> {
+		const task = await this.harness.getTask(request.reporterTaskId, BACKGROUND_CONTEXT);
+
+		if (task === undefined || !isReporterInput(task.input) || !isPrivateReporterInput(task.input)
+			|| task.input.conversationId !== request.conversationId) {
+			throw new Error(`Task ${request.reporterTaskId} is not a private workflow request.`);
+		}
+
+		if (task.state.status !== "terminal") {
+			await this.harness.abortTask(request.reporterTaskId, BACKGROUND_CONTEXT);
+			await this.harness.waitForTask(request.reporterTaskId, BACKGROUND_CONTEXT);
+		}
+
+		const child = await this.harness.conversation(request.conversationId, BACKGROUND_CONTEXT);
+		await child?.abort(BACKGROUND_CONTEXT);
+	}
+
 	/** Abort outstanding work and the child conversation for the named agent. */
 	async stop(name: string): Promise<void> {
 		const agentName = validateAgentName(name); const state = await this.#state();
@@ -627,7 +690,7 @@ export class ManagedAgentService {
 	async pendingReports(): Promise<Array<ManagedReportRecord>> {
 		const state = await this.#state();
 
- return Object.values(state.reports).filter((report) => report.delivered !== true);
+		return Object.values(state.reports).filter((report) => report.delivered !== true && report.requestOwner !== "workflow");
 	}
 
 	/** Return total managed-agent usage and per-agent rows, sorted by cost. */

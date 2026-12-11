@@ -14,13 +14,30 @@ const WORKFLOW_FILE_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".mts", 
 interface ProjectWorkflowContext {
 	cwd: string;
 	hasUI: boolean;
-	ui: { confirm?(title: string, message: string): Promise<boolean> };
+	ui: {
+		notify(message: string, level?: "info" | "warning" | "error"): void;
+		confirm?(title: string, message: string): Promise<boolean>;
+	};
+}
+
+export interface WorkflowAgentOptions {
+	presetId: string;
+	label?: string;
+}
+
+export interface WorkflowContext {
+	/** The signal for the current workflow invocation. */
+	signal: AbortSignal;
+	/** Run one private preset-backed subagent and return its request-scoped report. */
+	agent(prompt: string, options: WorkflowAgentOptions): Promise<string | null>;
+	/** Run calls concurrently; ordinary per-call failures are returned as null. */
+	parallel<T>(calls: ReadonlyArray<() => T | Promise<T>>): Promise<Array<T | null>>;
 }
 
 export interface WorkflowDefinition<TInput = unknown, TResult = unknown> {
 	name: string;
 	description: string;
-	run: (input?: TInput) => TResult | Promise<TResult>;
+	run: (input: TInput | undefined, context: WorkflowContext) => TResult | Promise<TResult>;
 }
 
 /** Define a named project-local workflow. Definitions are inspected, not run, by this extension. */
@@ -36,6 +53,22 @@ function isFunction<T>(value: T): boolean {
 	const tag = Object.prototype.toString.call(value);
 
 	return tag === "[object Function]" || tag === "[object AsyncFunction]" || tag === "[object GeneratorFunction]" || tag === "[object AsyncGeneratorFunction]";
+}
+
+function isWorkflowDefinition(value: unknown): value is WorkflowDefinition {
+	if (!isObject(value)) {return false;}
+
+	const brand = Object.getOwnPropertyDescriptor(value, WORKFLOW_BRAND);
+
+	if (brand?.value !== true) {return false;}
+
+	if (!("name" in value) || !isString(value.name)) {return false;}
+
+	if (!("description" in value) || !isString(value.description)) {return false;}
+
+	if (!("run" in value) || !isFunction(value.run)) {return false;}
+
+	return true;
 }
 
 export function defineWorkflow<TInput = unknown, TResult = unknown>(
@@ -327,11 +360,7 @@ function listDefinitions(values: ReadonlyArray<unknown>, file: string): Array<Wo
 	const definitions: Array<WorkflowListEntry> = [];
 
 	for (const value of values) {
-		if (!isObject(value) || !Object.getOwnPropertySymbols(value).includes(WORKFLOW_BRAND)) {continue;}
-
-		if (!("name" in value) || !("description" in value)) {continue;}
-
-		if (!isString(value.name) || !isString(value.description)) {continue;}
+		if (!isWorkflowDefinition(value)) {continue;}
 
 		definitions.push({ file, name: value.name, description: value.description.trim() });
 	}
@@ -371,6 +400,56 @@ async function loadApprovedDefinitions(
 
 function projectPath(cwd: string): string {
 	return resolve(cwd);
+}
+
+/** Load definitions for execution only after every current workflow file has exact-content approval. */
+export async function loadApprovedProjectWorkflowDefinitions(
+	cwd: string,
+	agentDirectory: string,
+): Promise<Array<WorkflowDefinition>> {
+	const directory = projectPath(cwd);
+	const files = await discoverProjectWorkflowFiles(directory);
+
+	if (files.length === 0) {return [];}
+
+	const approvals = (await readApprovalStore(agentDirectory)).projects[directory] ?? {};
+	const unapproved = files.filter((file) => !isApproved(file, approvals));
+
+	if (unapproved.length > 0) {
+		throw new Error(`Project workflow files need approval: ${unapproved.map((file) => file.relativePath).join(", ")}. Run /agents workflows approve to review the complete file set.`);
+	}
+
+	// oxlint-disable-next-line anti-slop/require-safety-comment-for-type-assertion -- Workflow modules receive this runtime global during import.
+	(globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow }).defineWorkflow = defineWorkflow;
+	const imported = await importWorkflowModuleSnapshots(files, directory);
+	const definitions: Array<WorkflowDefinition> = [];
+	const errors: Array<string> = [];
+	const names = new Set<string>();
+
+	for (const module of imported) {
+		if (module.error !== undefined) {
+			errors.push(`${module.file}: ${module.error}`);
+			continue;
+		}
+
+		for (const value of Object.values(module.namespace ?? {})) {
+			if (!isWorkflowDefinition(value)) {continue;}
+
+			const definition = value;
+
+			if (names.has(definition.name)) {
+				errors.push(`${module.file}: duplicate workflow name "${definition.name}"`);
+				continue;
+			}
+
+			names.add(definition.name);
+			definitions.push(definition);
+		}
+	}
+
+	if (errors.length > 0) {throw new Error(`Could not load approved project workflows:\n${errors.join("\n")}`);}
+
+	return definitions.sort((left, right) => left.name.localeCompare(right.name));
 }
 
 async function inspectWorkflows(cwd: string, agentDirectory: string): Promise<string> {
@@ -460,10 +539,58 @@ async function approveWorkflows(context: ProjectWorkflowContext, agentDirectory:
 
 export function getProjectWorkflowCompletions(prefix: string): Array<{ value: string; label: string }> | null {
 	const tail = prefix.slice("workflows".length).trimStart();
-	const options = ["list", "approve"];
+	const options = ["list", "approve", "run"];
 	const matches = options.filter((option) => option.startsWith(tail));
 
 	return matches.length === 0 ? null : matches.map((option) => ({ value: `workflows ${option}`, label: option }));
+}
+
+type ProjectWorkflowCommandRegistrar<TContext extends ProjectWorkflowContext> = {
+	registerCommand(name: string, options: {
+		description?: string;
+		getArgumentCompletions?: (argumentPrefix: string) => Array<{ value: string; label: string }> | null | Promise<Array<{ value: string; label: string }> | null>;
+		handler(args: string, context: TContext): Promise<void>;
+	}): void;
+};
+
+/** Register `/workflows` as an alias with synchronous run support. */
+export function registerProjectWorkflows<TContext extends ProjectWorkflowContext>(
+	pi: ProjectWorkflowCommandRegistrar<TContext>,
+	runWorkflow?: (args: string, context: TContext) => Promise<string>,
+): void {
+	// oxlint-disable-next-line anti-slop/require-safety-comment-for-type-assertion -- Workflow modules receive this runtime global during import.
+	(globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow }).defineWorkflow = defineWorkflow;
+	pi.registerCommand("workflows", {
+		description: "Discover, approve, inspect, and run project-local JavaScript/TypeScript workflows.",
+		handler: async (args, context) => {
+			try {
+				const input = args.trim();
+				const action = input === "" ? "list" : input.match(/^\S+/)?.[0] ?? "list";
+
+				if (action === "run") {
+					if (runWorkflow === undefined) {throw new Error("Project workflow execution is unavailable.");}
+
+					context.ui.notify(await runWorkflow(input.slice(action.length).trim(), context), "info");
+
+					return;
+				}
+
+				if ((action !== "list" && action !== "approve") || input !== action) {
+					context.ui.notify("Usage: /workflows [list|approve|run <name> [JSON arguments]]", "error");
+
+					return;
+				}
+
+				const message = action === "approve"
+					? await approveWorkflows(context, getAgentDir())
+					: await inspectWorkflows(context.cwd, getAgentDir());
+
+				context.ui.notify(message, "info");
+			} catch (error) {
+				context.ui.notify(error instanceof Error ? error.message : String(error), "error");
+			}
+		},
+	});
 }
 
 /** Handle workflow discovery and approval through `/agents workflows`. */

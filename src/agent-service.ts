@@ -6,7 +6,7 @@ import { CodingTools } from "@earendil-works/pi-durable/tools";
 import type { Extension } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { ManagedAgentService } from '@ghita-m/pi-durable-subagents';
-import type { AgentFooterSummary as RuntimeAgentFooterSummary, AgentSummary as RuntimeAgentSummary, ManagedAgentActivitySummary, MessageResult, SpawnResult, StatsRow, UsageTotals } from '@ghita-m/pi-durable-subagents';
+import type { AgentFooterSummary as RuntimeAgentFooterSummary, AgentSummary as RuntimeAgentSummary, ManagedAgentActivitySummary, ManagedAgentRequest, ManagedReportRecord, MessageResult, PrivateAgentRequest, SpawnResult, StatsRow, UsageTotals } from '@ghita-m/pi-durable-subagents';
 import { getPresetOrFallback } from './presets.ts';
 import type { AgentPreset, PresetCatalog } from './presets.ts';
 import { PiManagedAgentsDoc, SubagentsDoc } from './agent-state.ts';
@@ -138,7 +138,38 @@ export class AgentService {
 	}
 
 	async spawn(requestedName: string | undefined, requestedPresetId: string | undefined, message: string): Promise<SpawnResult> {
-		const { preset, presetId, baseName } = choosePreset(this.presets, requestedName, requestedPresetId);
+		const selected = choosePreset(this.presets, requestedName, requestedPresetId);
+
+		return this.#spawnSelected(selected, message);
+	}
+
+	/** Spawn one private child that has no ordinary managed-agent name or lookup entry. */
+	async spawnPrivate(presetId: string, message: string): Promise<PrivateAgentRequest> {
+		const entry = this.presets.entries.get(presetId);
+
+		if (entry === undefined || entry.preset === undefined) {
+			throw Object.assign(new TypeError(entry?.error === undefined
+				? `Preset "${presetId}" was not found.`
+				: `Preset "${presetId}" is invalid: ${entry.error}`), { code: "workflow_invalid_arguments" });
+		}
+
+		const selected = choosePreset(this.presets, undefined, presetId);
+		const config = this.#agentConfiguration(selected.preset);
+
+		return this.#runtime.spawnPrivate({ message, config });
+	}
+
+	cancelPrivate(request: PrivateAgentRequest): Promise<void> { return this.#runtime.cancelPrivate(request); }
+
+	async waitForPrivateReport(request: PrivateAgentRequest): Promise<ManagedReportRecord | undefined> {
+		const report = await this.#runtime.waitForReport(request);
+
+		if (report !== undefined) {await this.#runtime.markReportDelivered(report.id);}
+
+		return report;
+	}
+
+	#agentConfiguration(preset: AgentPreset | undefined): AgentChange {
 		const model = preset?.model ?? this.#parentModel;
 		const thinkingLevel = preset?.thinking ?? this.#parentThinking;
 		validateModelReference(this.#modelRegistry, model, preset?.model === undefined ? "Inherited" : `Preset "${preset.id}"`);
@@ -155,15 +186,17 @@ export class AgentService {
 			extensions = [CodingTools, this.#codemodeExtension];
 		}
 
-		const config: AgentChange = preset === undefined
+		return preset === undefined
 			? tools === undefined
 				? { extensions, model, thinkingLevel }
 				: { extensions, model, thinkingLevel, tools, modelTools: tools }
 			: tools === undefined
 				? { extensions, model, thinkingLevel, instructions: preset.instructions }
 				: { extensions, model, thinkingLevel, instructions: preset.instructions, tools, modelTools: tools };
+	}
 
-		const spawned = await this.#runtime.spawn({ name: baseName, message, config });
+	async #spawnSelected({ preset, presetId, baseName }: PresetSelection, message: string): Promise<SpawnResult> {
+		const spawned = await this.#runtime.spawn({ name: baseName, message, config: this.#agentConfiguration(preset) });
 		await this.root.commit(async (tx) => {
 			const state = ensurePiState(await tx.doc(PiManagedAgentsDoc, this.root.id));
 			state.agents[spawned.name] = { ...blankMetadata(presetId, preset?.model === undefined, preset?.thinking === undefined) };
@@ -192,6 +225,7 @@ export class AgentService {
 	activityAgents(): Promise<Array<ManagedAgentActivitySummary>> { return this.#runtime.activityAgents(); }
 	herdrDisplayAgents(): Promise<Array<HerdrDisplayAgent>> { return this.activityAgents(); }
 	pendingReports() { return this.#runtime.pendingReports(); }
+	waitForReport(request: ManagedAgentRequest): Promise<ManagedReportRecord | undefined> { return this.#runtime.waitForReport(request); }
 	markReportDelivered(reportId: string) { return this.#runtime.markReportDelivered(reportId); }
 	stats() { return this.#runtime.stats(); }
 	stop(name: string) { return this.#runtime.stop(name); }

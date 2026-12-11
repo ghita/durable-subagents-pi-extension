@@ -95,8 +95,8 @@ A project-local executable JS/TS module that declares a named workflow and its o
 **Workflow approval**:
 A user's consent for the extension to load a specific set of workflow files from a project folder, tied to the approved file contents.
 
-**Workflow agent binding**:
-A workflow's use of a named managed agent with a specific preset ID; later calls reuse that managed agent.
+**Workflow subagent call**:
+A one-shot, preset-backed private subagent request owned by one workflow run. Its optional label describes the call and distinguishes memoized attempts; it is not an address or follow-up handle.
 
 **Workflow run**:
 One execution of a workflow within a Pi session, with a run ID and minimal lifecycle state.

@@ -6,6 +6,9 @@ export default defineConfig({
   env: cloudflare.env,
   ignorePatterns: [
     ...cloudflare.ignorePatterns,
+    "examples/**",
+    // Project-local workflows are user-owned and are not repository source lint targets.
+    ".agents/workflows/**",
     "**/dist/**",
     "**/docs/api/**",
     "coverage/**",

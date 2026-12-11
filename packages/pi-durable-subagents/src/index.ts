@@ -7,7 +7,7 @@ export { ManagedAgentService, aggregateUsage, orderStatsRows } from "./service.t
 export type {
 	AgentFooterSummary, AgentSummary, ManagedAgentActivitySummary, ManagedAgentRequest, ManagedAgentServiceOptions,
 	ManagedAgentStats,
-	MessageResult, SpawnAgentRequest, SpawnResult, StatsRow, UsageTotals,
+	MessageResult, PrivateAgentRequest, PrivateSpawnAgentRequest, SpawnAgentRequest, SpawnResult, StatsRow, UsageTotals,
 } from "./service.ts";
 
 export { ManagedAgentsDoc } from "./state.ts";

@@ -57,7 +57,7 @@ afterEach(async () => {
 
 describe("project-local workflow discovery and approval", () => {
 	it("completes workflow subcommands under /agents", () => {
-		expect(getProjectWorkflowCompletions("workflows ")?.map((item) => item.label)).toEqual(["list", "approve"]);
+		expect(getProjectWorkflowCompletions("workflows ")?.map((item) => item.label)).toEqual(["list", "approve", "run"]);
 		expect(getProjectWorkflowCompletions("workflows app")?.map((item) => item.value)).toEqual(["workflows approve"]);
 	});
 

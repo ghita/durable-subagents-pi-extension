@@ -17,7 +17,7 @@ import { SubagentsDoc } from "./agent-state.ts";
 import { createPiModelBridge, modelReference } from "./model-bridge.ts";
 import { loadPresetCatalog } from "./presets.ts";
 import { requireSessionFile, resolveDurableDatabasePath } from "./storage-path.ts";
-import { deliverPiReportWithTelemetry, hasPiReportEntry } from './report-delivery.ts';
+import { deliverPendingReports, deliverPiReportWithTelemetry, hasPiReportEntry } from './report-delivery.ts';
 import { createOptInTelemetry } from './telemetry.ts';
 import type { OptInTelemetry } from './telemetry.ts';
 
@@ -184,21 +184,24 @@ export async function openManagedSessionRuntime(
 
 					if (isClosed) {return;}
 
-					const reports = await service.pendingReports();
+					await deliverPendingReports(
+						() => service.pendingReports(),
+						async (report) => {
+							await deliverPiReportWithTelemetry(report, optInTelemetry?.context, {
+								getEntries: () => context.sessionManager.getEntries(),
+								sendMessage: (message, options) => pi.sendMessage(message, options),
+								waitForRecorded: async (reportId) => {
+									while (!isClosed) {
+										if (hasPiReportEntry(context.sessionManager.getEntries(), reportId)) {return true;}
 
-					for (const report of reports) {await deliverPiReportWithTelemetry(report, optInTelemetry?.context, {
-						getEntries: () => context.sessionManager.getEntries(),
-						sendMessage: (message, options) => pi.sendMessage(message, options),
-						waitForRecorded: async (reportId) => {
-							while (!isClosed) {
-								if (hasPiReportEntry(context.sessionManager.getEntries(), reportId)) {return true;}
+										await new Promise<void>((resolve) => { setTimeout(resolve, 50); });
+									}
 
-								await new Promise<void>((resolve) => { setTimeout(resolve, 50); });
-							}
-
-							return false;
+									return false;
+								},
+							}, (reportId) => service.markReportDelivered(reportId));
 						},
-					}, (reportId) => service.markReportDelivered(reportId));}
+					);
 				} catch (error) {
 					if (!isClosed) {context.ui.notify(`Managed-agent report delivery failed: ${error instanceof Error ? error.message : String(error)}`, "error");}
 				}

@@ -38,6 +38,23 @@ export interface ManagedReport {
 	traceContext?: Record<string, string> | null;
 }
 
+/** Deliver only reports still pending when their turn in the serialized drain arrives. */
+export async function deliverPendingReports(
+	readPending: () => Promise<ReadonlyArray<ManagedReport>>,
+	deliver: (report: ManagedReport) => Promise<void>,
+): Promise<void> {
+	const snapshot = await readPending();
+
+	for (const report of snapshot) {
+		// Earlier deliveries may block while a request-scoped consumer acknowledges a later report.
+		const current = await readPending();
+
+		if (!current.some(({ id }) => id === report.id)) {continue;}
+
+		await deliver(report);
+	}
+}
+
 const PiReportDetailsSchema = Type.Object({ reportId: Type.Unknown() });
 
 export function hasPiReportEntry(entries: ReadonlyArray<ReportEntryLike>, reportId: string): boolean {

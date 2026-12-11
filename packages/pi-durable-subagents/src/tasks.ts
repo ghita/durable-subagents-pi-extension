@@ -20,6 +20,8 @@ export interface ReporterInput {
 	requestId: string;
 	/** Stable identifier for the report produced by this request. */
 	reportId: string;
+	/** Request ownership controls whether a report is delivered to ordinary host chat. */
+	requestOwner?: "workflow";
 }
 
 /** Persisted phase state for {@link AgentReporter}. */
@@ -234,7 +236,7 @@ export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 	initial: () => ({ phase: "deliver" }),
 	phases: {
 		deliver: async (task, runtime, context) => {
-			const { agentName, conversationId, message, taskText, requestId, reportId } = task.input;
+			const { agentName, conversationId, message, taskText, requestId, reportId, requestOwner } = task.input;
 			await inTelemetrySpan(
 				context.telemetry,
 				{
@@ -344,6 +346,7 @@ export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 									id: reportId,
 									agentName,
 									text: reportText,
+									requestOwner: requestOwner ?? null,
 									delivered: false,
 									traceContext: traceContext ?? null,
 								};

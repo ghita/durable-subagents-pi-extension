@@ -24,6 +24,11 @@ function hasReportId(input: JsonValue | undefined): input is { reportId: string 
 		&& "reportId" in input && typeof input.reportId === "string";
 }
 
+function hasAgentName(input: JsonValue | undefined): input is { agentName: string } {
+	return input !== null && typeof input === "object" && !Array.isArray(input)
+		&& "agentName" in input && typeof input.agentName === "string";
+}
+
 function modelSetup(responses: Array<string> = []) {
 	const faux = fauxProvider({ tokensPerSecond: 100_000, tokenSize: { min: 1, max: 1 }, models: [{ id: "runtime-model" }] });
 	faux.setResponses(responses.map((response) => fauxAssistantMessage(response)));
@@ -126,6 +131,56 @@ describe("independent Durable managed-agent runtime package", () => {
 			await runtime.service.markReportDelivered(reports[0]!.id);
 			expect((await runtime.service.pendingReports()).map(({ id }) => id)).not.toContain(reports[0]!.id);
 			expect(await runtime.service.status(first.name)).toMatchObject({ outgoingCount: 1 });
+		} finally { await runtime.close(); }
+	});
+
+	it("keeps private one-shot requests out of managed-agent lookup and ordinary report delivery", async () => {
+		const runtime = await openManagedAgentRuntime(openOptions(await openNodeSqliteStorage(join(await directory(), "private-requests.sqlite")),
+			modelSetup(["Private workflow report.", "Ordinary managed report."])));
+
+		try {
+			const ordinary = await runtime.service.spawn({ name: "same-as-workflow-label", message: "Ordinary work." });
+			const privateRequest = await runtime.service.spawnPrivate({ message: "Private work." });
+			const privateTask = await runtime.harness.getTask(privateRequest.reporterTaskId, BACKGROUND_CONTEXT);
+
+			if (privateTask === undefined || !hasAgentName(privateTask.input)) {throw new Error("Private request reporter input was unavailable.");}
+
+			const privateName = privateTask.input.agentName;
+
+			await Promise.all([
+				runtime.service.waitForReport(ordinary),
+				runtime.service.waitForReport(privateRequest),
+			]);
+
+			expect(await runtime.service.list()).toHaveLength(1);
+			expect(await runtime.service.status("same-as-workflow-label")).toMatchObject({ name: "same-as-workflow-label" });
+			await expect(runtime.service.status(privateName)).rejects.toThrow(/No managed agent/);
+			await expect(runtime.service.send(privateName, "No ordinary follow-up.")).rejects.toThrow(/No managed agent/);
+			const ordinarilyPending = await runtime.service.pendingReports();
+			expect(ordinarilyPending).toHaveLength(1);
+			expect(ordinarilyPending[0]?.agentName).toBe("same-as-workflow-label");
+			expect(ordinarilyPending[0]?.requestOwner).not.toBe("workflow");
+			const state = await runtime.harness.snapshot(ManagedAgentsDoc, runtime.root.id, BACKGROUND_CONTEXT);
+			expect(state?.agents).toHaveProperty("same-as-workflow-label");
+			expect(Object.keys(state?.agents ?? {})).not.toContain(privateName);
+			expect(Object.values(state?.reports ?? {})).toEqual(expect.arrayContaining([
+				expect.objectContaining({ agentName: privateName, requestOwner: "workflow", delivered: false }),
+			]));
+		} finally { await runtime.close(); }
+	});
+
+	it("cancels only the private request handle without stopping ordinary managed work", async () => {
+		const runtime = await openManagedAgentRuntime(openOptions(await openNodeSqliteStorage(join(await directory(), "cancel-private.sqlite")),
+			modelSetup(["Private response that should be cancelled.", "Ordinary response survives."])));
+
+		try {
+			const ordinary = await runtime.service.spawn({ name: "ordinary-survivor", message: "Keep working." });
+			const privateRequest = await runtime.service.spawnPrivate({ message: "Cancel this one-shot request." });
+			await runtime.service.cancelPrivate(privateRequest);
+
+			await expect(runtime.service.waitForReport(privateRequest)).resolves.toBeUndefined();
+			await expect(runtime.service.waitForReport(ordinary)).resolves.toMatchObject({ agentName: "ordinary-survivor", requestOwner: null });
+			expect((await runtime.service.list()).map(({ name }) => name)).toEqual(["ordinary-survivor"]);
 		} finally { await runtime.close(); }
 	});
 
