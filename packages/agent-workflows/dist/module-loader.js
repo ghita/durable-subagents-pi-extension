@@ -23,7 +23,7 @@ function isNodeError(error) {
 }
 function loaderState() {
     if (persistentLoaderState === undefined) {
-        persistentLoaderState = { hooksRegistered: false, snapshots: new Map(), latestByWorkflowRoot: new Map() };
+        persistentLoaderState = { hooksRegistered: false, snapshots: new Map() };
     }
     return persistentLoaderState;
 }
@@ -108,17 +108,6 @@ function snapshotIdFromUrl(url) {
         return undefined;
     }
 }
-function latestSnapshotForPath(state, path) {
-    let match;
-    for (const id of state.latestByWorkflowRoot.values()) {
-        const snapshot = state.snapshots.get(id);
-        if (snapshot !== undefined && isInside(snapshot.workflowDirectory, resolve(path)) &&
-            (match === undefined || snapshot.workflowDirectory.length > match.workflowDirectory.length)) {
-            match = snapshot;
-        }
-    }
-    return match;
-}
 function knownWorkflowPath(state, path) {
     const absolutePath = resolve(path);
     const pathRoot = parse(absolutePath).root;
@@ -146,7 +135,11 @@ function snapshotForParent(state, parentURL) {
         return state.snapshots.get(id);
     }
     try {
-        return latestSnapshotForPath(state, fileURLToPath(new URL(parentURL)));
+        const parentPath = normalizedPath(fileURLToPath(new URL(parentURL)));
+        const snapshots = [...state.snapshots.values()].filter((snapshot) => snapshot.byPath.has(parentPath));
+        // CommonJS parent URLs omit the query that identifies their source snapshot. Only bind one when
+        // the path belongs to exactly one captured version; a newer listing must not steal an old import.
+        return snapshots.length === 1 ? snapshots[0] : undefined;
     }
     catch {
         return undefined;
@@ -190,7 +183,7 @@ function registerPersistentHooks(state) {
                 const candidate = workflowCandidate(specifier, context.parentURL);
                 if (candidate !== undefined) {
                     const candidatePath = resolve(candidate);
-                    const relevantSnapshot = snapshot ?? latestSnapshotForPath(state, candidatePath);
+                    const relevantSnapshot = snapshot;
                     if (relevantSnapshot !== undefined && isInside(relevantSnapshot.workflowDirectory, candidatePath)) {
                         assertNoSymlinkAncestors(candidatePath, relevantSnapshot.projectDirectory);
                         const source = relevantSnapshot.byPath.get(normalizedPath(candidatePath));
@@ -213,7 +206,7 @@ function registerPersistentHooks(state) {
                     return resolved;
                 }
                 const resolvedPath = fileURLToPath(new URL(resolved.url));
-                const relevantSnapshot = snapshot ?? latestSnapshotForPath(state, resolvedPath);
+                const relevantSnapshot = snapshot;
                 if (relevantSnapshot !== undefined && isInside(relevantSnapshot.workflowDirectory, resolve(resolvedPath))) {
                     const source = relevantSnapshot.byPath.get(normalizedPath(resolvedPath));
                     if (source !== undefined) {
@@ -244,7 +237,7 @@ function registerPersistentHooks(state) {
                     return nextLoad(url, context);
                 }
                 const explicitId = snapshotIdFromUrl(url);
-                const snapshot = explicitId === undefined ? latestSnapshotForPath(state, path) : state.snapshots.get(explicitId);
+                const snapshot = explicitId === undefined ? undefined : state.snapshots.get(explicitId);
                 if (snapshot !== undefined && isInside(snapshot.workflowDirectory, resolve(path))) {
                     const source = snapshot.byPath.get(normalizedPath(path));
                     if (source === undefined) {
@@ -301,7 +294,6 @@ export async function importWorkflowModuleSnapshots(files, projectDirectory) {
     const snapshot = { id, projectDirectory: directory, workflowDirectory, byPath, initialImporting: true };
     const state = loaderState();
     state.snapshots.set(id, snapshot);
-    state.latestByWorkflowRoot.set(normalizedPath(workflowDirectory), id);
     registerPersistentHooks(state);
     const imported = [];
     try {

@@ -306,6 +306,43 @@ describe("project-local workflow discovery and approval", () => {
 		});
 	});
 
+	it("rejects a deferred CommonJS import when a newer listing makes its source snapshot ambiguous", async () => {
+		const projectDirectory = await temporaryDirectory("pi-workflow-commonjs-snapshot-race-");
+		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+		await mkdir(workflowDirectory, { recursive: true });
+		const helperPath = join(workflowDirectory, "helper.cjs");
+		await writeFile(join(workflowDirectory, "deferred.cjs"), [
+			"globalThis.__workflowHelperVersions ??= [];",
+			"globalThis.__deferredWorkflowImport = () => import('./helper.cjs').then(",
+			"  ({ default: value }) => ({ status: 'loaded', value }),",
+			"  () => ({ status: 'blocked' }),",
+			");",
+			"module.exports = {};",
+		].join(String.fromCharCode(10)), "utf8");
+		await writeFile(helperPath, "globalThis.__workflowHelperVersions.push('old'); module.exports = 'old';", "utf8");
+
+		const loaderUrl = pathToFileURL(resolve("packages/agent-workflows/src/module-loader.ts")).href;
+		const projectWorkflowsUrl = pathToFileURL(resolve("packages/agent-workflows/src/project-workflows.ts")).href;
+
+		const script = `
+			import { writeFile } from "node:fs/promises";
+			import { importWorkflowModuleSnapshots } from ${JSON.stringify(loaderUrl)};
+			import { discoverProjectWorkflowFiles } from ${JSON.stringify(projectWorkflowsUrl)};
+			const projectDirectory = ${JSON.stringify(projectDirectory)};
+			const initialFiles = await discoverProjectWorkflowFiles(projectDirectory);
+			await importWorkflowModuleSnapshots(initialFiles, projectDirectory);
+			const deferredImportFromOriginalRun = globalThis.__deferredWorkflowImport;
+			await writeFile(${JSON.stringify(helperPath)}, "globalThis.__workflowHelperVersions.push('new'); module.exports = 'new';", "utf8");
+			const newerListingFiles = await discoverProjectWorkflowFiles(projectDirectory);
+			await importWorkflowModuleSnapshots(newerListingFiles, projectDirectory);
+			const deferredResult = await deferredImportFromOriginalRun();
+			console.log(JSON.stringify({ deferredResult, helperVersions: globalThis.__workflowHelperVersions }));
+		`;
+
+		const output = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { encoding: "utf8" });
+		expect(JSON.parse(output)).toEqual({ deferredResult: { status: "blocked" }, helperVersions: ["old", "new"] });
+	});
+
 	it("scopes saved approval to the exact project folder", async () => {
 		const firstProject = await temporaryDirectory("pi-workflow-scope-a-");
 		const secondProject = await temporaryDirectory("pi-workflow-scope-b-");
