@@ -4,15 +4,14 @@ This extension discovers JavaScript and TypeScript workflow modules recursively 
 
 ## Discover and approve
 
-Use these Pi commands:
+Use `/agents workflows` to inspect workflows and `/agents workflows approve` to approve the complete current file set:
 
 ```text
-/workflows
-/workflows list
-/workflows approve
+/agents workflows
+/agents workflows approve
 ```
 
-`/workflows` is an alias for `/agents workflows`. Both command forms show the discovered file set and whether each file's current bytes are approved. If any file is new or changed, no workflow module is evaluated. `/workflows approve` (or `/agents workflows approve`) shows the complete current set in a confirmation dialog; declining leaves approvals unchanged. If a file changes while confirmation is open, nothing is approved and the file set must be reviewed again.
+These commands show the discovered file set and whether each file's current bytes are approved. If any file is new or changed, no workflow module is evaluated. Approval shows the complete current set in a confirmation dialog; declining leaves approvals unchanged. If a file changes while confirmation is open, nothing is approved and the file set must be reviewed again.
 
 Approvals are stored in the user's Pi agent directory (`getAgentDir()/project-workflow-approvals.json`), not in project files or a managed-agent session. The approval is scoped to the resolved project folder and the SHA-256 digest of each exact workflow file. Unchanged files remain approved when a file is added or changed; however, no module from the current set is loaded until every discovered file has been approved. Confirming the new set approves its new and changed content.
 
@@ -57,12 +56,10 @@ Every definition needs a non-empty name, a non-empty description, and a `run` fu
 Run a workflow with JSON arguments using the blocking command or the main-agent tool:
 
 ```text
-/workflows run inspect {"path":"src"}
+/agents workflows run inspect {"path":"src"}
 ```
 
-`/agents workflows run` is also available as an alias.
-
-The `project_workflow` tool uses `action: "run"`, a workflow `name`, and optional JSON-compatible `args`. Both forms wait for completion and return the workflow result once. Arguments default to `{}`. Results must be strict JSON values (`null`, booleans, finite numbers, strings, arrays, or plain objects), or `undefined` for no result. `ctx.signal` is aborted when the invocation is cancelled.
+The `agent_workflow` tool uses `action: "run"`, a workflow `name`, and optional JSON-compatible `args`. Both forms wait for completion and return the workflow result once. Arguments default to `{}`. Results must be strict JSON values (`null`, booleans, finite numbers, strings, arrays, or plain objects), or `undefined` for no result. `ctx.signal` is aborted when the invocation is cancelled.
 
 `ctx.agent(prompt, { presetId, label? })` creates a private, preset-backed one-shot subagent and waits for that request's text report. `presetId` is required. `label` is an optional descriptive identity, not an address or a follow-up handle. Every distinct call gets independent work; a workflow call never reuses or changes an ordinary managed agent, even when its label matches that agent's name. Private workflow subagents and their reports do not appear in ordinary agent listing, lookup, `send`, or chat steering.
 

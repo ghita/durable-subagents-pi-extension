@@ -11,9 +11,14 @@ import { installPackagedPresets, loadPackagedPresets, loadPresetCatalog } from "
 import { openManagedSessionRuntime, requireSessionFile } from './runtime.ts';
 import type { ManagedSessionRuntime } from './runtime.ts';
 import { durableDatabaseExists } from "./storage-path.ts";
-import { getProjectWorkflowCompletions, handleProjectWorkflows, registerProjectWorkflows } from "./project-workflows.ts";
-import { registerProjectWorkflowTool, runProjectWorkflow, runWorkflowCommand } from "./workflow-execution.ts";
-import type { WorkflowAgentRuntime } from "./workflow-execution.ts";
+import {
+	getProjectWorkflowCompletions,
+	handleProjectWorkflows,
+	registerProjectWorkflowTool,
+	runProjectWorkflow,
+	runWorkflowCommand,
+} from "./workflows/index.ts";
+import type { WorkflowAgentRuntime } from "./workflows/index.ts";
 
 export interface DurableSubagentsContext {
 	mode: ExtensionContext["mode"];
@@ -246,7 +251,7 @@ function workflowAgentRuntime(service: DurableManagedSessionRuntime["service"]):
 
 	return {
 		spawnPrivate: (prompt, options) => spawnPrivate(options.presetId, prompt),
-		cancelPrivate: (request) => cancelPrivate(request),
+		cancelPrivate,
 		waitForReport: (request) => waitForPrivateReport(request),
 	};
 }
@@ -334,13 +339,6 @@ export default async function durableSubagents(
 	dependencies: DurableSubagentsDependencies = defaultDependencies,
 ): Promise<void> {
 	const workflowAgentDirectory = getAgentDir();
-	registerProjectWorkflows(pi, async (args, context) => {
-		const runtime = await getRuntime(pi, context, dependencies);
-
-		return runWorkflowCommand(args, context, workflowAgentDirectory, {
-			agentRuntime: workflowAgentRuntime(runtime.service),
-		});
-	});
 	registerProjectWorkflowTool(pi, async (workflowName, args, signal, context) => {
 		const runtime = await getRuntime(pi, context, dependencies);
 
@@ -395,7 +393,7 @@ export default async function durableSubagents(
 				if (command.action === "workflows") {
 					const workflowArgs = command.args.trimStart();
 
-					if (workflowArgs === "run" || workflowArgs.startsWith("run ")) {
+					if (/^run(?:\s|$)/.test(workflowArgs)) {
 						const runtime = await getRuntime(pi, context, dependencies);
 
 						return runWorkflowCommand(workflowArgs.slice(3).trim(), context, workflowAgentDirectory, {

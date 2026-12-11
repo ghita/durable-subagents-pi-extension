@@ -2,8 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { importWorkflowModuleSnapshots } from './workflow-module-loader.ts';
-import type { WorkflowSourceFile } from './workflow-module-loader.ts';
+import { importWorkflowModuleSnapshots } from './module-loader.ts';
+import type { WorkflowSourceFile } from './module-loader.ts';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
 
 const APPROVALS_FILENAME = "project-workflow-approvals.json";
@@ -71,6 +71,16 @@ function isWorkflowDefinition(value: unknown): value is WorkflowDefinition {
 	return true;
 }
 
+/**
+ * Validate and freeze a project-local workflow definition.
+ *
+ * The branding added here lets the extension distinguish definitions created through this API from arbitrary exports.
+ * The workflow's `run` function is stored but not invoked.
+ *
+ * @param definition Workflow name, description, and implementation.
+ * @returns The validated, immutable workflow definition.
+ * @throws {TypeError} If the definition is missing a non-empty name or description, or a run function.
+ */
 export function defineWorkflow<TInput = unknown, TResult = unknown>(
 	definition: WorkflowDefinition<TInput, TResult>,
 ): WorkflowDefinition<TInput, TResult> {
@@ -184,7 +194,15 @@ function isInside(parent: string, child: string): boolean {
 	return path === "" || (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`));
 }
 
-/** Discover only regular JS/TS files, explicitly refusing symlinked roots, directories and files. */
+/**
+ * Discover regular JavaScript and TypeScript workflow files beneath `<cwd>/.agents/workflows`.
+ *
+ * Declaration files and unsupported extensions are skipped. Symlinked roots, directories, and files are not followed.
+ * A missing workflow directory produces an empty list.
+ *
+ * @param cwd Project directory to search.
+ * @returns Discovered source files with project-relative paths and content hashes.
+ */
 export async function discoverProjectWorkflowFiles(cwd: string): Promise<Array<DiscoveredWorkflowFile>> {
 	const projectDirectory = resolve(cwd);
 	const agentsDirectory = join(projectDirectory, ".agents");
@@ -402,7 +420,17 @@ function projectPath(cwd: string): string {
 	return resolve(cwd);
 }
 
-/** Load definitions for execution only after every current workflow file has exact-content approval. */
+/**
+ * Import and return workflow definitions after the project's complete current file set is approved.
+ *
+ * Approval is checked against each discovered file's content hash before any workflow module is evaluated. If there are
+ * no workflow files, an empty list is returned; if any file is unapproved or a module fails to load, this function throws.
+ *
+ * @param cwd Project directory whose workflows should be loaded.
+ * @param agentDirectory User agent directory containing the workflow approval store.
+ * @returns The validated workflow definitions exported by the approved modules.
+ * @throws {Error} If approval is missing or workflow modules cannot be loaded.
+ */
 export async function loadApprovedProjectWorkflowDefinitions(
 	cwd: string,
 	agentDirectory: string,
@@ -537,6 +565,12 @@ async function approveWorkflows(context: ProjectWorkflowContext, agentDirectory:
 	return `Approved ${latest.length} project workflow file${latest.length === 1 ? "" : "s"} for ${directory}. Use /agents workflows to inspect approved definitions.`;
 }
 
+/**
+ * Return completion candidates for the `/agents workflows` subcommand's `list`, `approve`, and `run` actions.
+ *
+ * @param prefix Current command argument prefix, including the `workflows` command name.
+ * @returns Matching completion items, or `null` when the prefix has no matches.
+ */
 export function getProjectWorkflowCompletions(prefix: string): Array<{ value: string; label: string }> | null {
 	const tail = prefix.slice("workflows".length).trimStart();
 	const options = ["list", "approve", "run"];
@@ -545,55 +579,16 @@ export function getProjectWorkflowCompletions(prefix: string): Array<{ value: st
 	return matches.length === 0 ? null : matches.map((option) => ({ value: `workflows ${option}`, label: option }));
 }
 
-type ProjectWorkflowCommandRegistrar<TContext extends ProjectWorkflowContext> = {
-	registerCommand(name: string, options: {
-		description?: string;
-		getArgumentCompletions?: (argumentPrefix: string) => Array<{ value: string; label: string }> | null | Promise<Array<{ value: string; label: string }> | null>;
-		handler(args: string, context: TContext): Promise<void>;
-	}): void;
-};
-
-/** Register `/workflows` as an alias with synchronous run support. */
-export function registerProjectWorkflows<TContext extends ProjectWorkflowContext>(
-	pi: ProjectWorkflowCommandRegistrar<TContext>,
-	runWorkflow?: (args: string, context: TContext) => Promise<string>,
-): void {
-	// oxlint-disable-next-line anti-slop/require-safety-comment-for-type-assertion -- Workflow modules receive this runtime global during import.
-	(globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow }).defineWorkflow = defineWorkflow;
-	pi.registerCommand("workflows", {
-		description: "Discover, approve, inspect, and run project-local JavaScript/TypeScript workflows.",
-		handler: async (args, context) => {
-			try {
-				const input = args.trim();
-				const action = input === "" ? "list" : input.match(/^\S+/)?.[0] ?? "list";
-
-				if (action === "run") {
-					if (runWorkflow === undefined) {throw new Error("Project workflow execution is unavailable.");}
-
-					context.ui.notify(await runWorkflow(input.slice(action.length).trim(), context), "info");
-
-					return;
-				}
-
-				if ((action !== "list" && action !== "approve") || input !== action) {
-					context.ui.notify("Usage: /workflows [list|approve|run <name> [JSON arguments]]", "error");
-
-					return;
-				}
-
-				const message = action === "approve"
-					? await approveWorkflows(context, getAgentDir())
-					: await inspectWorkflows(context.cwd, getAgentDir());
-
-				context.ui.notify(message, "info");
-			} catch (error) {
-				context.ui.notify(error instanceof Error ? error.message : String(error), "error");
-			}
-		},
-	});
-}
-
-/** Handle workflow discovery and approval through `/agents workflows`. */
+/**
+ * Handle the listing or approval action for `/agents workflows`.
+ *
+ * Empty arguments default to `list`; other accepted input is `list` or `approve`.
+ *
+ * @param args Subcommand arguments following `workflows`.
+ * @param context Project directory and UI capabilities for listing or approval.
+ * @returns A user-facing description of the discovered or approved workflow files.
+ * @throws {Error} If the requested action is unsupported or approval cannot complete.
+ */
 export async function handleProjectWorkflows(args: string, context: ProjectWorkflowContext): Promise<string> {
 	const action = args.trim() || "list";
 

@@ -98,7 +98,16 @@ function validateJsonInput(value: unknown, label: string): JsonValue {
 	return copyJson(value);
 }
 
-/** Execute one fully approved project workflow and return its strict-JSON result, if any. */
+/**
+ * Run one named project workflow after verifying that the complete current workflow file set is approved.
+ *
+ * Workflow inputs and returned values must be JSON-compatible. The execution context exposes cancellation-aware private-agent
+ * and parallel-call helpers; outstanding private agents are cancelled when the workflow ends or fails.
+ *
+ * @param options Project location, workflow name and arguments, agent runtime host, and optional abort signal.
+ * @returns The workflow name and its JSON result, or `undefined` when the workflow returns no value.
+ * @throws {Error} If the workflow name is missing, approval fails, the workflow is unknown, or execution fails/cancels.
+ */
 export async function runProjectWorkflow(
 	options: {
 		cwd: string;
@@ -266,11 +275,19 @@ export interface ParsedWorkflowRun {
 	args: JsonValue;
 }
 
-/** Parse `/workflows run <name> [JSON arguments]`; names may be single- or double-quoted. */
+/**
+ * Parse the name and optional JSON arguments following `/agents workflows run`.
+ *
+ * Workflow names may be unquoted single tokens or single-/double-quoted strings. Omitting JSON arguments defaults them to `{}`.
+ *
+ * @param source Text following the `run` subcommand.
+ * @returns The parsed workflow name and JSON-compatible arguments.
+ * @throws {Error} If the name is missing, quoting is malformed, or the arguments are invalid JSON.
+ */
 export function parseWorkflowRunArguments(source: string): ParsedWorkflowRun {
 	const input = source.trimStart();
 
-	if (input === "") {throw new Error("Usage: /workflows run <name> [JSON arguments]");}
+	if (input === "") {throw new Error("Usage: /agents workflows run <name> [JSON arguments]");}
 
 	let index = 0;
 	let name = "";
@@ -323,12 +340,28 @@ export function parseWorkflowRunArguments(source: string): ParsedWorkflowRun {
 	return { workflowName: name, args: validateJsonInput(parsed, "Workflow arguments") };
 }
 
+/**
+ * Format a completed workflow outcome for display in a command or tool response.
+ *
+ * @param outcome Workflow name and optional JSON result.
+ * @returns A completion message, including serialized JSON when a result is present.
+ */
 export function formatWorkflowResult(outcome: WorkflowRunOutcome): string {
 	if (outcome.result === undefined) {return `Workflow "${outcome.workflowName}" completed without a result.`;}
 
 	return `Workflow "${outcome.workflowName}" completed:\n${JSON.stringify(outcome.result)}`;
 }
 
+/**
+ * Parse and execute `/agents workflows run`, returning its formatted completion message.
+ *
+ * @param rawArguments Workflow name followed by optional JSON arguments.
+ * @param context Current project directory and optional cancellation signal.
+ * @param agentDirectory User agent directory containing workflow approvals.
+ * @param host Private-agent runtime used by the workflow execution context.
+ * @returns A user-facing message describing the completed workflow result.
+ * @throws {Error} If parsing, approval, lookup, or workflow execution fails.
+ */
 export async function runWorkflowCommand(
 	rawArguments: string,
 	context: { cwd: string; signal?: AbortSignal },
@@ -396,14 +429,22 @@ export type ProjectWorkflowToolRunner<TContext extends ProjectWorkflowToolContex
 	context: TContext,
 ) => Promise<WorkflowRunOutcome>;
 
-/** Register the synchronous main-agent tool for running an approved project workflow. */
+/**
+ * Register the `agent_workflow` tool for running an approved project-local workflow to completion.
+ *
+ * The tool validates its arguments, delegates execution to `runner`, and converts failures into tool error results rather than
+ * throwing them through the Pi tool boundary.
+ *
+ * @param pi Tool registrar supplied by the Pi extension host.
+ * @param runner Callback that executes the selected workflow in the current project context.
+ */
 export function registerProjectWorkflowTool<TContext extends ProjectWorkflowToolContext>(
 	pi: ProjectWorkflowToolRegistrar<TContext>,
 	runner: ProjectWorkflowToolRunner<TContext>,
 ): void {
 	pi.registerTool({
-		name: "project_workflow",
-		label: "Project Workflow",
+		name: "agent_workflow",
+		label: "Agent Workflow",
 		promptSnippet: "Run an approved project-local workflow synchronously and return its completed JSON result.",
 		description: "Run one approved project-local JavaScript/TypeScript workflow and wait for its completed result. Use action=run with the workflow name and optional JSON arguments. Workflow modules are trusted executable project code and must be approved with /agents workflows approve first.",
 		parameters: ProjectWorkflowToolParameters,

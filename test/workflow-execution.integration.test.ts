@@ -5,9 +5,15 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { join } from "node:path";
 import type { ManagedReportRecord, PrivateAgentRequest } from "@ghita-m/pi-durable-subagents";
 import { afterEach, describe, expect, it } from "vitest";
-import type { WorkflowAgentOptions } from "../src/project-workflows.ts";
-import { parseWorkflowRunArguments, runProjectWorkflow } from "../src/workflow-execution.ts";
-import type { ProjectWorkflowHost, WorkflowAgentRuntime } from "../src/workflow-execution.ts";
+import {
+	parseWorkflowRunArguments,
+	runProjectWorkflow,
+} from "../src/workflows/index.ts";
+import type {
+	ProjectWorkflowHost,
+	WorkflowAgentOptions,
+	WorkflowAgentRuntime,
+} from "../src/workflows/index.ts";
 
 const directories: Array<string> = [];
 const priorAgentDirectory = process.env.PI_CODING_AGENT_DIR;

@@ -146,7 +146,10 @@ describe("Pi extension integration", () => {
 		await durableSubagents(pi);
 		await handlers.get("session_start")?.[0]?.({ type: "session_start", reason: "startup" }, context);
 		expect(commands.has("agents")).toBe(true);
+		expect(commands.has("workflows")).toBe(false);
 		expect(tools.has("durable_subagent")).toBe(true);
+		expect(tools.has("agent_workflow")).toBe(true);
+		expect(tools.has("project_workflow")).toBe(false);
 		const databaseDirectory = join(directory, "durable-subagents-extension");
 		const databasePath = join(databaseDirectory, "transcript.durable.sqlite");
 		expect(existsSync(databaseDirectory)).toBe(false);
@@ -244,13 +247,13 @@ describe("Pi extension integration", () => {
 			fauxAssistantMessage("The reused left workflow report."),
 			fauxAssistantMessage("The reused right workflow report."),
 		]);
-		await commands.get("workflows")!.handler('run workflow-integration {"topic":"blocking command"}', commandContext);
+		await commands.get("agents")!.handler('workflows run\tworkflow-integration {"topic":"blocking command"}', commandContext);
 		expect(notifications.at(-1)).toContain('"topic":"blocking command"');
 		expect(notifications.at(-1)).toContain("The left workflow report.");
 		expect(notifications.at(-1)).toContain("The right workflow report.");
 		await new Promise<void>((resolve) => { setTimeout(resolve, 200); });
 		expect(messages).toHaveLength(2);
-		const workflowTool = tools.get("project_workflow")!;
+		const workflowTool = tools.get("agent_workflow")!;
 
 		const workflowToolResult = await workflowTool.execute(
 			"workflow-tool-1",

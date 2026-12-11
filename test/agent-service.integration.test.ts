@@ -17,7 +17,7 @@ import { InMemoryTelemetryContext } from '@earendil-works/pi-telemetry';
 import type { TelemetryContext } from '@earendil-works/pi-telemetry';
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentService } from "../src/agent-service.ts";
-import { runProjectWorkflow } from "../src/workflow-execution.ts";
+import { runProjectWorkflow } from "../src/workflows/index.ts";
 import type { AgentPreset, PresetCatalog } from "../src/presets.ts";
 import { PiManagedAgentsDoc, SubagentsDoc } from "../src/agent-state.ts";
 import { SubagentTasksExtension } from "../src/tasks.ts";
