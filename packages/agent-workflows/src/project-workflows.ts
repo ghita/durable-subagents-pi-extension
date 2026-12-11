@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { importWorkflowModuleSnapshots } from "./module-loader.ts";
+import { importWorkflowModuleSnapshots, runInWorkflowSnapshot } from "./module-loader.ts";
 import { runProjectWorkflow } from "./execution.ts";
 import type { WorkflowRunOutcome } from "./execution.ts";
 
@@ -242,6 +242,23 @@ function objectEntries<T extends object>(value: T): Array<[string, unknown]> {
 	return Object.entries(value).map(([key, entry]) => [key, entry]);
 }
 
+function bindDefinitionToSnapshot<TInput = unknown, TResult = unknown>(
+	definition: WorkflowDefinition<TInput, TResult>,
+	snapshotId: string,
+): WorkflowDefinition<TInput, TResult> {
+	const originalRun = definition.run;
+
+	const run = function (
+		this: WorkflowDefinition<TInput, TResult>,
+		input: TInput | undefined,
+		context: WorkflowContext,
+	): TResult | Promise<TResult> {
+		return runInWorkflowSnapshot(snapshotId, () => originalRun.call(this, input, context));
+	};
+
+	return Object.freeze({ ...definition, run });
+}
+
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: JSON.parse output is untrusted persisted state validated by this parser.
 function parseWorkflowTrustStore(value: unknown): WorkflowTrustStore {
 	if (!isObject(value) || Array.isArray(value)) {throw new Error("Project workflow trust file has an invalid format.");}
@@ -310,7 +327,7 @@ async function evaluateDefinitions(files: ReadonlyArray<WorkflowFileInfo>, proje
 			if (names.has(value.name)) {errors.push(`${module.file}: duplicate workflow name "${value.name}"`); continue;}
 
 			names.add(value.name);
-			definitions.push(value);
+			definitions.push(bindDefinitionToSnapshot(value, module.snapshotId));
 			entries.push({ file: module.file, name: value.name, description: value.description.trim() });
 		}
 	}

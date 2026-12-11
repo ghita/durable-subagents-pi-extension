@@ -306,41 +306,85 @@ describe("project-local workflow discovery and approval", () => {
 		});
 	});
 
-	it("rejects a deferred CommonJS import when a newer listing makes its source snapshot ambiguous", async () => {
+	it("keeps deferred CJS imports in the old run snapshot and binds a fresh run to updated helpers", async () => {
 		const projectDirectory = await temporaryDirectory("pi-workflow-commonjs-snapshot-race-");
+		const agentDirectory = join(projectDirectory, "agent");
 		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
 		await mkdir(workflowDirectory, { recursive: true });
+		await mkdir(agentDirectory, { recursive: true });
 		const helperPath = join(workflowDirectory, "helper.cjs");
 		await writeFile(join(workflowDirectory, "deferred.cjs"), [
-			"globalThis.__workflowHelperVersions ??= [];",
-			"globalThis.__deferredWorkflowImport = () => import('./helper.cjs').then(",
-			"  ({ default: value }) => ({ status: 'loaded', value }),",
-			"  () => ({ status: 'blocked' }),",
-			");",
-			"module.exports = {};",
+			"const { createRequire } = require('node:module');",
+			"const requireWorkflow = createRequire(__filename);",
+			"let releaseTopLevel;",
+			"const topLevelGate = new Promise((resolve) => { releaseTopLevel = resolve; });",
+			"globalThis.__releaseTopLevelCjs = () => releaseTopLevel();",
+			"globalThis.__topLevelCjsResult = topLevelGate.then(() => {",
+			"  try { return { status: 'loaded', value: requireWorkflow('./helper.cjs') }; }",
+			"  catch { return { status: 'blocked' }; }",
+			"});",
+			"exports.workflow = defineWorkflow({",
+			"  name: 'snapshot-race',",
+			"  description: 'Pin deferred CJS imports to this run.',",
+			"  async run(input) {",
+			"    if (!input?.defer) { return requireWorkflow('./helper.cjs'); }",
+			"    let release;",
+			"    const gate = new Promise((resolve) => { release = resolve; });",
+			"    globalThis.__releaseDeferredCjs = () => release();",
+			"    globalThis.__deferredCjsResult = gate.then(() => {",
+			"      try { return { status: 'loaded', value: requireWorkflow('./helper.cjs') }; }",
+			"      catch { return { status: 'blocked' }; }",
+			"    });",
+			"    return 'run-started';",
+			"  },",
+			"});",
 		].join(String.fromCharCode(10)), "utf8");
-		await writeFile(helperPath, "globalThis.__workflowHelperVersions.push('old'); module.exports = 'old';", "utf8");
-
-		const loaderUrl = pathToFileURL(resolve("packages/agent-workflows/src/module-loader.ts")).href;
-		const projectWorkflowsUrl = pathToFileURL(resolve("packages/agent-workflows/src/project-workflows.ts")).href;
+		await writeFile(helperPath, "globalThis.__workflowHelperVersions ??= []; globalThis.__workflowHelperVersions.push('old'); module.exports = 'old';", "utf8");
+		await writeFile(join(agentDirectory, "project-workflow-trust.json"), JSON.stringify({
+			version: 1,
+			projects: { [projectDirectory]: "trusted" },
+		}), "utf8");
 
 		const script = `
 			import { writeFile } from "node:fs/promises";
-			import { importWorkflowModuleSnapshots } from ${JSON.stringify(loaderUrl)};
-			import { discoverProjectWorkflowFiles } from ${JSON.stringify(projectWorkflowsUrl)};
-			const projectDirectory = ${JSON.stringify(projectDirectory)};
-			const initialFiles = await discoverProjectWorkflowFiles(projectDirectory);
-			await importWorkflowModuleSnapshots(initialFiles, projectDirectory);
-			const deferredImportFromOriginalRun = globalThis.__deferredWorkflowImport;
+			import { createWorkflowManager } from "@ghita-m/agent-workflows";
+			const manager = createWorkflowManager({
+				projectDirectory: ${JSON.stringify(projectDirectory)},
+				approvalDirectory: ${JSON.stringify(agentDirectory)},
+				confirm: async () => true,
+				backend: { async start() { throw new Error('Unexpected backend call.'); } },
+			});
+			const oldRun = await manager.run("snapshot-race", { defer: true });
+			const releaseOldImport = globalThis.__releaseDeferredCjs;
+			const oldDeferredResult = globalThis.__deferredCjsResult;
+			const releaseOldTopLevelImport = globalThis.__releaseTopLevelCjs;
+			const oldTopLevelResult = globalThis.__topLevelCjsResult;
 			await writeFile(${JSON.stringify(helperPath)}, "globalThis.__workflowHelperVersions.push('new'); module.exports = 'new';", "utf8");
-			const newerListingFiles = await discoverProjectWorkflowFiles(projectDirectory);
-			await importWorkflowModuleSnapshots(newerListingFiles, projectDirectory);
-			const deferredResult = await deferredImportFromOriginalRun();
-			console.log(JSON.stringify({ deferredResult, helperVersions: globalThis.__workflowHelperVersions }));
+			const newerListing = await manager.list();
+			releaseOldImport();
+			releaseOldTopLevelImport();
+			const oldImportResult = await oldDeferredResult;
+			const oldTopLevelImportResult = await oldTopLevelResult;
+			const freshRun = await manager.run("snapshot-race");
+			console.log(JSON.stringify({
+				oldRun: oldRun.result,
+				newerListing: newerListing.workflows.map(({ name }) => name),
+				oldImportResult,
+				oldTopLevelImportResult,
+				freshRun: freshRun.result,
+				helperVersions: globalThis.__workflowHelperVersions,
+			}));
 		`;
 
 		const output = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { encoding: "utf8" });
-		expect(JSON.parse(output)).toEqual({ deferredResult: { status: "blocked" }, helperVersions: ["old", "new"] });
+		expect(JSON.parse(output)).toEqual({
+			oldRun: "run-started",
+			newerListing: ["snapshot-race"],
+			oldImportResult: { status: "blocked" },
+			oldTopLevelImportResult: { status: "blocked" },
+			freshRun: "new",
+			helperVersions: ["old", "new", "new"],
+		});
 	});
 
 	it("scopes saved approval to the exact project folder", async () => {

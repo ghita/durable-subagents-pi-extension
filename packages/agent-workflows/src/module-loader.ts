@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
@@ -18,6 +19,7 @@ export interface WorkflowSourceFile {
 
 export interface ImportedWorkflowModule {
 	file: string;
+	snapshotId: string;
 	namespace?: object;
 	error?: string;
 }
@@ -33,6 +35,7 @@ interface WorkflowSnapshot {
 interface WorkflowLoaderState {
 	hooksRegistered: boolean;
 	snapshots: Map<string, WorkflowSnapshot>;
+	snapshotContext: AsyncLocalStorage<string>;
 }
 
 function isObject(value: unknown): value is object {
@@ -45,10 +48,15 @@ function isNodeError(error: unknown): error is NodeJS.ErrnoException {
 
 function loaderState(): WorkflowLoaderState {
 	if (persistentLoaderState === undefined) {
-		persistentLoaderState = { hooksRegistered: false, snapshots: new Map() };
+		persistentLoaderState = { hooksRegistered: false, snapshots: new Map(), snapshotContext: new AsyncLocalStorage<string>() };
 	}
 
 	return persistentLoaderState;
+}
+
+/** Run workflow code with an async context that pins CJS deferred imports to its source snapshot. */
+export function runInWorkflowSnapshot<T>(snapshotId: string, operation: () => T): T {
+	return loaderState().snapshotContext.run(snapshotId, operation);
 }
 
 function isInside(parent: string, child: string): boolean {
@@ -158,12 +166,28 @@ function snapshotForParent(state: WorkflowLoaderState, parentURL: string | undef
 
 	if (id !== undefined) {return state.snapshots.get(id);}
 
+	const inheritedId = state.snapshotContext.getStore();
+	const inheritedSnapshot = inheritedId === undefined ? undefined : state.snapshots.get(inheritedId);
+
+	if (inheritedSnapshot !== undefined) {
+		try {
+			const parentPath = normalizedPath(fileURLToPath(new URL(parentURL)));
+
+			if (inheritedSnapshot.byPath.has(parentPath)) {return inheritedSnapshot;}
+		} catch {return undefined;}
+	}
+
 	try {
 		const parentPath = normalizedPath(fileURLToPath(new URL(parentURL)));
 		const snapshots = [...state.snapshots.values()].filter((snapshot) => snapshot.byPath.has(parentPath));
+		const importing = snapshots.filter((snapshot) => snapshot.initialImporting);
 
-		// CommonJS parent URLs omit the query that identifies their source snapshot. Only bind one when
-		// the path belongs to exactly one captured version; a newer listing must not steal an old import.
+		// CommonJS parent URLs omit the query that identifies their source snapshot. Prefer the
+		// snapshot currently being imported, otherwise bind only a uniquely owned parent path.
+		if (importing.length === 1) {return importing[0];}
+
+		if (importing.length > 1) {return undefined;}
+
 		return snapshots.length === 1 ? snapshots[0] : undefined;
 	} catch {return undefined;}
 }
@@ -365,13 +389,13 @@ export async function importWorkflowModuleSnapshots(
 			try {
 				assertWorkflowPath(file.path, directory, true);
 				const url = contentAddressedUrl(file.path, pathToFileURL(file.path).href, snapshot, file);
-				const namespaceValue: unknown = await import(url);
+				const namespaceValue: unknown = await state.snapshotContext.run(snapshot.id, () => import(url));
 
 				if (!isObject(namespaceValue)) {throw new Error(`Workflow module returned an invalid namespace: ${file.relativePath}`);}
 
-				imported.push({ file: file.relativePath, namespace: namespaceValue });
+				imported.push({ file: file.relativePath, snapshotId: snapshot.id, namespace: namespaceValue });
 			} catch (error) {
-				imported.push({ file: file.relativePath, error: error instanceof Error ? error.message : String(error) });
+				imported.push({ file: file.relativePath, snapshotId: snapshot.id, error: error instanceof Error ? error.message : String(error) });
 			}
 		}
 

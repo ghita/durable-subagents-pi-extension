@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { importWorkflowModuleSnapshots } from "./module-loader.js";
+import { importWorkflowModuleSnapshots, runInWorkflowSnapshot } from "./module-loader.js";
 import { runProjectWorkflow } from "./execution.js";
 const WORKFLOW_TRUST_FILENAME = "project-workflow-trust.json";
 const WORKFLOW_TRUST_SCHEMA_VERSION = 1;
@@ -179,6 +179,13 @@ export async function discoverProjectWorkflowFiles(cwd) {
 function objectEntries(value) {
     return Object.entries(value).map(([key, entry]) => [key, entry]);
 }
+function bindDefinitionToSnapshot(definition, snapshotId) {
+    const originalRun = definition.run;
+    const run = function (input, context) {
+        return runInWorkflowSnapshot(snapshotId, () => originalRun.call(this, input, context));
+    };
+    return Object.freeze({ ...definition, run });
+}
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: JSON.parse output is untrusted persisted state validated by this parser.
 function parseWorkflowTrustStore(value) {
     if (!isObject(value) || Array.isArray(value)) {
@@ -245,7 +252,7 @@ async function evaluateDefinitions(files, projectDirectory) {
                 continue;
             }
             names.add(value.name);
-            definitions.push(value);
+            definitions.push(bindDefinitionToSnapshot(value, module.snapshotId));
             entries.push({ file: module.file, name: value.name, description: value.description.trim() });
         }
     }

@@ -6,9 +6,12 @@ export interface WorkflowSourceFile {
 }
 export interface ImportedWorkflowModule {
     file: string;
+    snapshotId: string;
     namespace?: object;
     error?: string;
 }
+/** Run workflow code with an async context that pins CJS deferred imports to its source snapshot. */
+export declare function runInWorkflowSnapshot<T>(snapshotId: string, operation: () => T): T;
 /**
  * Import the exact source buffers returned by workflow discovery under a content-addressed per-run snapshot.
  *
