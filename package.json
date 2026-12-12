@@ -49,6 +49,7 @@
     ]
   },
   "scripts": {
+    "build": "npm run build:runtime && npm run build:workflows && tsc --noEmit",
     "build:runtime": "npm --workspace packages/pi-durable-subagents run build",
     "build:workflows": "npm --workspace packages/agent-workflows run build",
     "test": "npm run build:runtime && npm run build:workflows && vitest run",
