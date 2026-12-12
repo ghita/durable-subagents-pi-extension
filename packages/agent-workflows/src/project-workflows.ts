@@ -242,6 +242,13 @@ function objectEntries<T extends object>(value: T): Array<[string, unknown]> {
 	return Object.entries(value).map(([key, entry]) => [key, entry]);
 }
 
+/**
+ * Bind workflow execution to the source snapshot used to load its module.
+ *
+ * AsyncLocalStorage carries the snapshot context through asynchronous work started by `run`,
+ * so deferred workflow imports resolve against the same captured sources. The wrapper also
+ * preserves the original receiver and freezes a copy of the definition with the wrapped `run`.
+ */
 function bindDefinitionToSnapshot<TInput = unknown, TResult = unknown>(
 	definition: WorkflowDefinition<TInput, TResult>,
 	snapshotId: string,

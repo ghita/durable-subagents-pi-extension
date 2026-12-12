@@ -11,6 +11,7 @@ Use `/agents workflows` to inspect the workflow folder and its trust state:
 /agents workflows approve
 /agents workflows block
 /agents workflows reset
+/agents workflows help
 ```
 
 An untrusted folder is listed without evaluating its modules. `approve` asks for interactive confirmation and then trusts the project's entire `.agents/workflows/` folder, including supported scripts added or changed in the future. Changes do not trigger another approval prompt. An empty folder can be trusted in advance.
@@ -69,7 +70,21 @@ Run a workflow with JSON arguments using the blocking command or the main-agent 
 /agents workflows run inspect {"path":"src"}
 ```
 
-The `agent_workflow` tool uses `action: "run"`, a workflow `name`, and optional JSON-compatible `args`. Both forms wait for completion and return the workflow result once. Arguments default to `{}`. Results must be strict JSON values (`null`, booleans, finite numbers, strings, arrays, or plain objects), or `undefined` for no result. `ctx.signal` is aborted when the invocation is cancelled.
+The `agent_workflow` tool uses `action: "run"`, a workflow `name`, and optional JSON-compatible `args`:
+
+```json
+{
+  "action": "run",
+  "name": "inspect",
+  "args": { "path": "src" }
+}
+```
+
+`args` is passed as the `input` parameter to `run(input, ctx)`. If omitted, it defaults to `{}`. It can be any JSON-compatible value; TypeScript generic annotations on `defineWorkflow<TInput, TResult>` describe the expected types but do not validate application-specific fields at runtime. Validate required fields in `run` and report a useful error when they are missing or malformed.
+
+A workflow may return synchronously or return a promise. Its result must be JSON-compatible: `null`, a boolean, a finite number, a string, an array, or a plain object recursively containing those values. Top-level `undefined` is also allowed and means there is no result. Values such as `Date`, `Map`, `bigint`, functions, class instances, cyclic objects, nested `undefined`, `NaN`, and infinities are rejected. Both the command and tool wait for the workflow to finish and return its result once. `ctx.signal` is aborted when the invocation is cancelled.
+
+To get this guide's location from the `agent_workflow` tool, call it with `{"action":"help"}`. The response provides the path to this file so an agent can read the full authoring guide.
 
 `ctx.agent(prompt, { presetId, label? })` creates a private, preset-backed one-shot subagent and waits for that request's text report. `presetId` is required. `label` is an optional descriptive identity, not an address or a follow-up handle. Every distinct call gets independent work; a workflow call never reuses or changes an ordinary managed agent, even when its label matches that agent's name. Private workflow subagents and their reports do not appear in ordinary agent listing, lookup, `send`, or chat steering.
 

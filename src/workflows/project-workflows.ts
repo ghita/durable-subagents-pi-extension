@@ -1,4 +1,5 @@
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { getWorkflowHelp } from "./execution.ts";
 import { createWorkflowManager, defineWorkflow } from "@ghita-m/agent-workflows";
 import type { WorkflowContext, WorkflowAgentOptions, WorkflowDefinition, WorkflowListEntry } from "@ghita-m/agent-workflows";
 
@@ -84,7 +85,7 @@ async function approveWorkflows(context: ProjectWorkflowContext, approvalDirecto
 /** Return completions for the workflow folder control commands. */
 export function getProjectWorkflowCompletions(prefix: string): Array<{ value: string; label: string }> | null {
 	const tail = prefix.slice("workflows".length).trimStart();
-	const options = ["list", "approve", "block", "reset", "run"];
+	const options = ["list", "approve", "block", "reset", "run", "help"];
 	const matches = options.filter((option) => option.startsWith(tail));
 
 	return matches.length === 0 ? null : matches.map((option) => ({ value: `workflows ${option}`, label: option }));
@@ -98,8 +99,10 @@ export async function handleProjectWorkflows(
 ): Promise<string> {
 	const action = args.trim() || "list";
 
+	if (action === "help") {return getWorkflowHelp();}
+
 	if (action !== "list" && action !== "approve" && action !== "block" && action !== "reset") {
-		throw new Error("Usage: /agents workflows [list|approve|block|reset]");
+		throw new Error("Usage: /agents workflows [list|approve|block|reset|help]");
 	}
 
 	const manager = projectManager(context, approvalDirectory);

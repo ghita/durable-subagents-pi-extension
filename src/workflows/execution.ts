@@ -2,6 +2,7 @@ import { copyJson, isJsonValue } from "@earendil-works/chord/json";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
+import { fileURLToPath } from "node:url";
 import { createWorkflowManager } from "@ghita-m/agent-workflows";
 import type { WorkflowBackend, WorkflowRunOutcome } from "@ghita-m/agent-workflows";
 import type { AgentToolUpdateCallback } from "@earendil-works/pi-coding-agent";
@@ -33,6 +34,16 @@ export async function runProjectWorkflow(options: {
 export interface ParsedWorkflowRun {
 	workflowName: string;
 	args: JsonValue;
+}
+
+/** Resolve the installed extension's workflow authoring guide file. */
+export function getWorkflowGuidePath(): string {
+	return fileURLToPath(new URL("../../docs/workflows.md", import.meta.url));
+}
+
+/** Return concise instructions and the guide path for workflow-tool callers. */
+export function getWorkflowHelp(): string {
+	return `Project workflow authoring guide: ${getWorkflowGuidePath()}\nRead this file for workflow scripts, run arguments/results, context APIs, trust, and invocation.`;
 }
 
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Validate tool and command arguments before passing them to a workflow.
@@ -108,17 +119,22 @@ export async function runWorkflowCommand(
 	return formatWorkflowResult(outcome);
 }
 
-type ProjectWorkflowToolArguments = { action: string; name?: string; presetId?: string; message?: string; args?: unknown };
+type ProjectWorkflowToolArguments = { action: "run"; name: string; args?: unknown } | { action: "help" };
 
 type ProjectWorkflowToolContext = { cwd: string };
 
 type ProjectWorkflowToolResult = { content?: Array<{ type: "text"; text: string }>; details?: unknown; isError?: boolean };
 
-const ProjectWorkflowToolParameters = Type.Object({
-	action: Type.Literal("run"),
-	name: Type.String({ description: "The exact name of a workflow in the trusted project folder to run." }),
-	args: Type.Optional(Type.Any({ description: "JSON-compatible workflow arguments; defaults to an empty object." })),
-});
+const ProjectWorkflowToolParameters = Type.Union([
+	Type.Object({
+		action: Type.Literal("run"),
+		name: Type.String({ description: "The exact name of a workflow in the trusted project folder to run." }),
+		args: Type.Optional(Type.Any({ description: "JSON-compatible workflow arguments passed as the workflow input; defaults to an empty object." })),
+	}),
+	Type.Object({
+		action: Type.Literal("help"),
+	}),
+]);
 
 interface ProjectWorkflowToolRegistrar<TContext extends ProjectWorkflowToolContext> {
 	registerTool(tool: {
@@ -153,13 +169,21 @@ export function registerProjectWorkflowTool<TContext extends ProjectWorkflowTool
 	pi.registerTool({
 		name: "agent_workflow",
 		label: "Agent Workflow",
-		promptSnippet: "Run a project-local workflow from a trusted folder synchronously and return its completed JSON result.",
-		description: "Run one project-local JavaScript/TypeScript workflow from a trusted folder and wait for its completed result. Use action=run with the workflow name and optional JSON arguments. Workflow modules are trusted executable project code; trust the folder with /agents workflows approve first.",
+		promptSnippet: "Run a trusted project workflow, or use action=help to find the workflow authoring guide.",
+		description: "Run one project-local JavaScript/TypeScript workflow, or use action=help to get the extension's workflow authoring guide path. For action=run, provide the exact workflow name and optional JSON arguments. Workflow modules are trusted executable project code; trust the folder with /agents workflows approve first.",
 		parameters: ProjectWorkflowToolParameters,
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 		execute: async (_toolCallId, rawArguments, signal, _onUpdate, context) => {
 			try {
 				const args = Value.Parse(ProjectWorkflowToolParameters, rawArguments);
+
+				if (args.action === "help") {
+					return {
+						content: [{ type: "text" as const, text: getWorkflowHelp() }],
+						details: { helpPath: getWorkflowGuidePath() },
+					};
+				}
+
 				const workflowArguments = args.args === undefined ? {} : validatedJson(args.args, "Workflow arguments");
 				const result = await runner(args.name, workflowArguments, signal, context);
 

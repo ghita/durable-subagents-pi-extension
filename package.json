@@ -23,7 +23,10 @@
     "CHANGELOG.md",
     "docs/agents/agent-files.md",
     "docs/herdr.md",
+    "docs/workflows.md",
     "docs/images",
+    "examples/workflows/compare-reports.ts",
+    "packages/agent-workflows/README.md",
     "README.md",
     "GLOSSARY.md",
     "LICENSE"

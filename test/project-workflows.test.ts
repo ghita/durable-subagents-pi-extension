@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
-import { defineWorkflow, getProjectWorkflowCompletions, handleProjectWorkflows } from "../src/workflows/index.ts";
+import { defineWorkflow, getProjectWorkflowCompletions, getWorkflowGuidePath, handleProjectWorkflows } from "../src/workflows/index.ts";
 import { discoverProjectWorkflowFiles } from "../packages/agent-workflows/src/project-workflows.ts";
 
 /* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/require-safety-comment-for-type-assertion, quality/no-chained-type-assertions, typescript/no-unsafe-type-assertion, typescript/no-unsafe-type-assertion */
@@ -58,8 +58,18 @@ afterEach(async () => {
 
 describe("project-local workflow discovery and approval", () => {
 	it("completes workflow subcommands under /agents", () => {
-		expect(getProjectWorkflowCompletions("workflows ")?.map((item) => item.label)).toEqual(["list", "approve", "block", "reset", "run"]);
+		expect(getProjectWorkflowCompletions("workflows ")?.map((item) => item.label)).toEqual(["list", "approve", "block", "reset", "run", "help"]);
 		expect(getProjectWorkflowCompletions("workflows app")?.map((item) => item.value)).toEqual(["workflows approve"]);
+	});
+
+	it("points workflow help at the extension authoring guide", async () => {
+		const projectDirectory = await temporaryDirectory("pi-workflow-help-");
+		const agentDirectory = join(projectDirectory, "agent");
+		const commands = extension(projectDirectory, agentDirectory);
+		const result = await commands.run("help");
+
+		expect(result).toContain(getWorkflowGuidePath());
+		expect(await readFile(getWorkflowGuidePath(), "utf8")).toContain("`args` is passed as the `input` parameter");
 	});
 
 	it("validates and brands definitions through defineWorkflow", () => {
