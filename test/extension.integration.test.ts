@@ -251,7 +251,19 @@ describe("Pi extension integration", () => {
 		expect(notifications.at(-1)).toContain("The right workflow report.");
 		await new Promise<void>((resolve) => { setTimeout(resolve, 200); });
 		expect(messages).toHaveLength(2);
+
 		const workflowTool = tools.get("agent_workflow")!;
+
+		const workflowHelpResult = await workflowTool.execute(
+			"workflow-tool-help",
+			{ action: "help" },
+			undefined,
+			undefined,
+			context,
+		);
+
+		expect(workflowHelpResult.content?.[0]?.text).toContain("workflows.md");
+		expect(workflowHelpResult.details).toMatchObject({ helpPath: expect.stringContaining("workflows.md") });
 
 		const workflowToolResult = await workflowTool.execute(
 			"workflow-tool-1",

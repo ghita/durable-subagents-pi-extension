@@ -17,6 +17,7 @@ import type { TelemetryContext } from '@earendil-works/pi-telemetry';
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentService } from "../src/agent-service.ts";
 import { runProjectWorkflow } from "../src/workflows/index.ts";
+import { createDurableWorkflowBackend } from "../src/workflows/durable-adapter.ts";
 import type { AgentPreset, PresetCatalog } from "../src/presets.ts";
 import { PiManagedAgentsDoc, SubagentsDoc } from "../src/agent-state.ts";
 import { SubagentTasksExtension } from "../src/tasks.ts";
@@ -680,13 +681,7 @@ describe("AgentService durable lifecycle", () => {
 			projects: { [projectDirectory]: "trusted" },
 		}), "utf8");
 
-		const host = {
-			agentRuntime: {
-				spawnPrivate: (prompt: string, options: { presetId: string }) => service.spawnPrivate(options.presetId, prompt),
-				cancelPrivate: (request: Parameters<typeof service.cancelPrivate>[0]) => service.cancelPrivate(request),
-				waitForReport: (request: Parameters<typeof service.waitForPrivateReport>[0]) => service.waitForPrivateReport(request),
-			},
-		};
+		const host = { backend: createDurableWorkflowBackend(service) };
 
 		const workflowOutcome = await runProjectWorkflow({ cwd: projectDirectory, agentDirectory, host, workflowName: "isolation" });
 		expect(workflowOutcome.result).toBe("Private workflow report.");
@@ -871,13 +866,7 @@ describe("AgentService durable lifecycle", () => {
 			projects: { [projectDirectory]: "trusted" },
 		}), "utf8");
 
-		const host = {
-			agentRuntime: {
-				spawnPrivate: (prompt: string, options: { presetId: string }) => service.spawnPrivate(options.presetId, prompt),
-				cancelPrivate: (request: Parameters<typeof service.cancelPrivate>[0]) => service.cancelPrivate(request),
-				waitForReport: (request: Parameters<typeof service.waitForPrivateReport>[0]) => service.waitForPrivateReport(request),
-			},
-		};
+		const host = { backend: createDurableWorkflowBackend(service) };
 
 		await expect(runProjectWorkflow({
 			cwd: projectDirectory,
@@ -885,7 +874,8 @@ describe("AgentService durable lifecycle", () => {
 			host,
 			workflowName: "private-auth-check",
 		})).rejects.toMatchObject({
-			code: "workflow_agent_spawn_failure",
+			code: "workflow_backend_start_failure",
+			cause: { code: "workflow_agent_spawn_failure" },
 			message: expect.stringContaining("unavailable with Pi's configured provider authentication"),
 		});
 		expect(await service.list()).toEqual([]);
