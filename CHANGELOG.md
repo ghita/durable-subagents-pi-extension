@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.1] - 2026-12-12
+
+### Added
+
+- Show live progress for project workflow runs started from `/agents workflows run` and the `agent_workflow` tool.
+
 ## [0.6.0] - 2026-12-12
 
 ### Added

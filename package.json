@@ -1,6 +1,6 @@
 {
   "name": "pi-durable-subagents-extension",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "workspaces": [
     "packages/pi-durable-subagents",
     "packages/agent-workflows"
