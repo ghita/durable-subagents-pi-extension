@@ -99,7 +99,7 @@ Or spawn and manage an agent directly:
 
 Pi's agent tool supports `spawn`, `send`, `list`, `status`, `stop`, `stop-all`, and `stats`. It shares the same registry, presets, history, and service as `/agents`.
 
-## Project-local workflows
+## Project-local workflows — beta, initial support
 
 Project-local workflows let you turn a repeatable, multi-agent task into a JavaScript or TypeScript function under `.agents/workflows/`. Discover workflows with `/agents workflows`, then run one with `/agents workflows run <name> [JSON arguments]` or ask the main Pi agent to call the `agent_workflow` tool. A workflow coordinates private, one-shot agents: it can fan out work in parallel, collect their reports, and return a combined result to the main agent.
 
