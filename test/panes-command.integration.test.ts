@@ -46,7 +46,7 @@ async function extension() {
 
 	const context: DurableSubagentsContext = {
 		mode: "print", hasUI: true, cwd: process.cwd(),
-		ui: { notify, setFooter: () => undefined },
+		ui: { notify, setFooter: () => undefined, setStatus: () => undefined },
 		sessionManager: {
 			getSessionFile: () => sessionFile,
 			getEntries: () => [],

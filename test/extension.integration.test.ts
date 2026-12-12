@@ -104,7 +104,8 @@ describe("Pi extension integration", () => {
 		const tools = new Map<string, DurableSubagentsTool>();
 		const handlers = new Map<string, Array<Parameters<DurableSubagentsPi["on"]>[1]>>();
 		const setFooter = vi.fn();
-		const ui = { notify: (message: string) => { notifications.push(message); }, setFooter };
+		const setStatus = vi.fn();
+		const ui = { notify: (message: string) => { notifications.push(message); }, setFooter, setStatus };
 
 		const sessionManager = SessionManager.open(sessionFile, undefined, process.cwd());
 
@@ -246,7 +247,11 @@ describe("Pi extension integration", () => {
 			fauxAssistantMessage("The reused left workflow report."),
 			fauxAssistantMessage("The reused right workflow report."),
 		]);
+		setStatus.mockClear();
 		await commands.get("agents")!.handler('workflows run\tworkflow-integration {"topic":"blocking command"}', commandContext);
+		expect(setStatus).toHaveBeenCalledWith("durable-subagents-workflow", expect.stringContaining("Workflow workflow-integration"));
+		expect(setStatus).toHaveBeenLastCalledWith("durable-subagents-workflow", undefined);
+		expect(notifications).toContain('Workflow "workflow-integration" started; progress is shown in the footer.');
 		expect(notifications.at(-1)).toContain('"topic":"blocking command"');
 		expect(notifications.at(-1)).toContain("The left workflow report.");
 		expect(notifications.at(-1)).toContain("The right workflow report.");
