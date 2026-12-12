@@ -101,7 +101,28 @@ Pi's agent tool supports `spawn`, `send`, `list`, `status`, `stop`, `stop-all`, 
 
 ## Project-local workflows
 
-Discover, approve, inspect, and run JS/TS workflow definitions recursively under `.agents/workflows/` with `/agents workflows`. Run a workflow from a trusted folder synchronously with `/agents workflows run <name> [JSON arguments]` or the `agent_workflow` main-agent tool. Trust a project’s `.agents/workflows/` folder once to allow current and future scripts to run; use `/agents workflows block` to disable it or `/agents workflows reset` to clear its trust state. Trust is stored in user-local Pi configuration, scoped to the project folder. Approval allows module imports to execute too; project workflow code is not sandboxed. The implementation is published separately as [`@ghita-m/agent-workflows`](packages/agent-workflows/README.md), so other Node.js hosts can provide their own confirmation and agent backend without Pi or Durable. See the [project-local workflows guide](docs/workflows.md) for the `defineWorkflow` API and details.
+Project-local workflows let you turn a repeatable, multi-agent task into a JavaScript or TypeScript function under `.agents/workflows/`. Discover workflows with `/agents workflows`, then run one with `/agents workflows run <name> [JSON arguments]` or ask the main Pi agent to call the `agent_workflow` tool. A workflow coordinates private, one-shot agents: it can fan out work in parallel, collect their reports, and return a combined result to the main agent.
+
+For example, `compare-reports` asks Review and Scout agents the same question in parallel, then gives both reports to a comparison agent:
+
+```mermaid
+flowchart LR
+    Main[Main Pi agent] -->|invoke workflow| Workflow[Workflow orchestrator]
+    Workflow -->|parallel request| Review[Review agent]
+    Workflow -->|parallel request| Scout[Scout agent]
+    Review -->|report| Workflow
+    Scout -->|report| Workflow
+    Workflow -->|combine reports| Compare[Comparison agent]
+    Compare -->|report| Workflow
+    Workflow -->|combined result| Main
+```
+
+```text
+/agents workflows
+/agents workflows run compare-reports {"question":"Compare the main approaches in this project."}
+```
+
+Trust the project's `.agents/workflows/` folder with `/agents workflows approve` before running its code. Trust is scoped to the project folder and stored in user-local Pi configuration; it covers current and future scripts. **Workflow code and its imports are not sandboxed.** Use `/agents workflows block` to disable a folder or `/agents workflows reset` to clear its trust state. The implementation is also published as [`@ghita-m/agent-workflows`](packages/agent-workflows/README.md), allowing other Node.js hosts to supply their own confirmation and agent backend without Pi or Durable. See the [project-local workflows guide](docs/workflows.md) for the `defineWorkflow` API, `ctx.parallel`, and more detail; the [example workflow](examples/workflows/compare-reports.ts) shows this fan-out-and-combine pattern.
 
 ## Commands
 

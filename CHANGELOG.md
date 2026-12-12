@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.6.0] - 2026-12-12
+
+### Added
+
+- Add project-local `/agents` workflows with explicit folder approval, safe snapshot-based module loading, and a standalone `@ghita-m/agent-workflows` package.
+- Add awaitable, request-scoped agent reports with explicit faulted outcomes.
+- Add the `project-counts` example workflow and workflow authoring documentation.
+
+### Changed
+
+- Improve report delivery and validate report outcomes after rebasing.
+
+### Developer tooling
+
+- Add clean-install checks for the standalone workflow package and expand release validation and published-package smoke tests.
+- Run CI checks on pushes to `main`.
+
 ## [0.5.0] - 2026-12-05
 
 ### Added
