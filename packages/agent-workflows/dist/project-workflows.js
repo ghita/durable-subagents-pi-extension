@@ -179,6 +179,13 @@ export async function discoverProjectWorkflowFiles(cwd) {
 function objectEntries(value) {
     return Object.entries(value).map(([key, entry]) => [key, entry]);
 }
+/**
+ * Bind workflow execution to the source snapshot used to load its module.
+ *
+ * AsyncLocalStorage carries the snapshot context through asynchronous work started by `run`,
+ * so deferred workflow imports resolve against the same captured sources. The wrapper also
+ * preserves the original receiver and freezes a copy of the definition with the wrapped `run`.
+ */
 function bindDefinitionToSnapshot(definition, snapshotId) {
     const originalRun = definition.run;
     const run = function (input, context) {
