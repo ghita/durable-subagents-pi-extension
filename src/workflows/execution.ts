@@ -173,7 +173,7 @@ export function registerProjectWorkflowTool<TContext extends ProjectWorkflowTool
 		description: "Run one project-local JavaScript/TypeScript workflow, or use action=help to get the extension's workflow authoring guide path. For action=run, provide the exact workflow name and optional JSON arguments. Workflow modules are trusted executable project code; trust the folder with /agents workflows approve first.",
 		parameters: ProjectWorkflowToolParameters,
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-		execute: async (_toolCallId, rawArguments, signal, _onUpdate, context) => {
+		execute: async (_toolCallId, rawArguments, signal, onUpdate, context) => {
 			try {
 				const args = Value.Parse(ProjectWorkflowToolParameters, rawArguments);
 
@@ -185,7 +185,42 @@ export function registerProjectWorkflowTool<TContext extends ProjectWorkflowTool
 				}
 
 				const workflowArguments = args.args === undefined ? {} : validatedJson(args.args, "Workflow arguments");
-				const result = await runner(args.name, workflowArguments, signal, context);
+				const progressFrames = ["|", "/", "-", "\\"];
+				const startedAt = Date.now();
+				let frame = 0;
+				let progressReportingFailed = false;
+
+				const reportProgress = () => {
+					if (onUpdate === undefined || progressReportingFailed) {return;}
+
+					try {
+						onUpdate({
+							content: [{
+								type: "text",
+								text: `Workflow "${args.name}" is running ${progressFrames[frame % progressFrames.length]} (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`,
+							}],
+							details: { workflowName: args.name, completed: false, hasResult: false },
+						});
+						frame += 1;
+					} catch {
+						// Progress is best-effort; do not fail the workflow if the UI update fails.
+						progressReportingFailed = true;
+					}
+				};
+
+				reportProgress();
+
+				const progressTimer = onUpdate === undefined || progressReportingFailed
+					? undefined
+					: setInterval(reportProgress, 200);
+
+				let result: WorkflowRunOutcome;
+
+				try {
+					result = await runner(args.name, workflowArguments, signal, context);
+				} finally {
+					if (progressTimer !== undefined) {clearInterval(progressTimer);}
+				}
 
 				return {
 					content: [{ type: "text" as const, text: formatWorkflowResult(result) }],

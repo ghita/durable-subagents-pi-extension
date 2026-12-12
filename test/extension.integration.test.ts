@@ -61,6 +61,7 @@ describe("Pi extension integration", () => {
 			"export default defineWorkflow({",
 			"  name: 'workflow-integration', description: 'Exercise blocking workflow runs.',",
 			"  async run(input, ctx) {",
+			"    if (input.topic === 'main-agent tool') { await new Promise(resolve => setTimeout(resolve, 450)); }",
 			"    const [left, right] = await ctx.parallel([",
 			"      () => ctx.agent(`Left: ${input.topic}`, { presetId: 'workflow-test', label: 'analyst' }),",
 			"      () => ctx.agent(`Right: ${input.topic}`, { presetId: 'workflow-test', label: 'workflow-right' }),",
@@ -265,14 +266,17 @@ describe("Pi extension integration", () => {
 		expect(workflowHelpResult.content?.[0]?.text).toContain("workflows.md");
 		expect(workflowHelpResult.details).toMatchObject({ helpPath: expect.stringContaining("workflows.md") });
 
+		const workflowProgress: Array<unknown> = [];
+
 		const workflowToolResult = await workflowTool.execute(
 			"workflow-tool-1",
 			{ action: "run", name: "workflow-integration", args: { topic: "main-agent tool" } },
 			undefined,
-			undefined,
+			(update) => { workflowProgress.push(update); },
 			context,
 		);
 
+		expect(workflowProgress.length).toBeGreaterThanOrEqual(3);
 		expect(workflowToolResult.content?.[0]).toMatchObject({
 			type: "text",
 			text: expect.stringContaining("The reused left workflow report."),
