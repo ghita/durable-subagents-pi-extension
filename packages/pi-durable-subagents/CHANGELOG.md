@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0
+## 1.1.0
 
 - Add request-scoped private `spawnPrivate()` and `cancelPrivate()` primitives; private reports remain available through `waitForReport()` but are excluded from ordinary `pendingReports()` delivery.
 - Add `ManagedAgentService.waitForReport()` to await the report for one accepted `spawn()`, `spawnPrivate()`, or `send()` request without changing ordinary `spawn()` and `send()` acknowledgement behavior.
