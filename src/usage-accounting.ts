@@ -1,6 +1,4 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
 import { AssistantEntry } from "@earendil-works/pi-durable";
 import type { ConversationId, Cursor, EntryId, EntryRecord, Harness } from "@earendil-works/pi-durable";
 import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
@@ -22,36 +20,12 @@ interface ManagedAgentReference {
 interface UsageEntryLike {
 	type: string;
 	kind?: unknown;
-	note?: unknown;
+	note?: string;
 }
 
 interface OwningSessionManager {
 	getSessionFile(): string | undefined;
 	getEntries(): ReadonlyArray<UsageEntryLike>;
-}
-
-const PiUsageSchema = Type.Object({
-	input: Type.Number(),
-	output: Type.Number(),
-	cacheRead: Type.Number(),
-	cacheWrite: Type.Number(),
-	cacheWrite1h: Type.Optional(Type.Number()),
-	reasoning: Type.Optional(Type.Number()),
-	imageOutput: Type.Optional(Type.Number()),
-	totalTokens: Type.Number(),
-	cost: Type.Object({
-		input: Type.Number(),
-		output: Type.Number(),
-		cacheRead: Type.Number(),
-		cacheWrite: Type.Number(),
-		total: Type.Number(),
-		totalFromProvider: Type.Optional(Type.Boolean()),
-	}, { additionalProperties: true }),
-}, { additionalProperties: true });
-
-/** A complete usage record is required before passing it to Pi's typed appendUsage API. */
-export function isPiUsage(value: unknown): value is Usage {
-	return Value.Check(PiUsageSchema, value);
 }
 
 /** Parse one completed provider response, using its durable entry ID as a stable deduplication source. */
@@ -61,7 +35,7 @@ export function managedUsageFromMessage(
 	entryId: EntryId,
 	message: AssistantMessage,
 ): ManagedModelUsage | undefined {
-	if (message.provider.length === 0 || message.model.length === 0 || !isPiUsage(message.usage)) {return undefined;}
+	if (message.provider.length === 0 || message.model.length === 0) {return undefined;}
 
 	const model = message.responseModel !== undefined && message.responseModel.length > 0
 		? message.responseModel
@@ -129,18 +103,29 @@ export function appendManagedModelUsage(
 ): number {
 	if (sessionManager.getSessionFile() !== ownerSessionFile) {return 0;}
 
-	let appended = 0;
+	const recordedNotes = sessionManager.getEntries().reduce((notes, entry) => {
+		if (entry.type === "usage" && entry.kind === "durable_subagent" && entry.note !== undefined) {
+			notes.add(entry.note);
+		}
 
-	for (const record of records) {
-		if (sessionManager.getSessionFile() !== ownerSessionFile) {break;}
+		return notes;
+	}, new Set<string>());
 
+	const pending = records.reduce<Array<{ record: ManagedModelUsage; note: string }>>((unique, record) => {
 		const note = managedUsageNote(record);
 
-		const alreadyRecorded = sessionManager.getEntries().some((entry) =>
-			entry.type === "usage" && entry.kind === "durable_subagent" && entry.note === note,
-		);
+		if (!recordedNotes.has(note)) {
+			recordedNotes.add(note);
+			unique.push({ record, note });
+		}
 
-		if (alreadyRecorded) {continue;}
+		return unique;
+	}, []);
+
+	let appended = 0;
+
+	for (const { record, note } of pending) {
+		if (sessionManager.getSessionFile() !== ownerSessionFile) {break;}
 
 		appendUsage({ kind: "durable_subagent", provider: record.provider, model: record.model, usage: record.usage, note });
 		appended += 1;

@@ -4,7 +4,7 @@ import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
 import type { UsageRecord } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { describe, expect, it, vi } from "vitest";
-import { appendManagedModelUsage, isPiUsage, managedUsageFromMessage } from "../src/usage-accounting.ts";
+import { appendManagedModelUsage, managedUsageFromMessage } from "../src/usage-accounting.ts";
 
 const storage = new MemoryStorage();
 const conversationId = await storage.mintId<ConversationId>();
@@ -57,9 +57,34 @@ describe("managed-agent Pi usage accounting", () => {
 		});
 	});
 
-	it("does not account for missing or incomplete usage data", () => {
-		expect(isPiUsage(undefined)).toBe(false);
-		expect(isPiUsage({})).toBe(false);
+	it("reads existing usage notes once and deduplicates candidates within one batch", () => {
+		const analyst = requiredUsageRecord("analyst", analystEntryId, "provider-a", "model-a", 10);
+		const reviewer = requiredUsageRecord("reviewer", reviewerEntryId, "provider-b", "model-b", 20);
+
+		const entries: Array<{ type: string; kind?: unknown; note?: string }> = [
+			{ type: "usage", kind: "durable_subagent", note: `agent=analyst; source=${analyst.sourceId}` },
+		];
+
+		const getEntries = vi.fn(() => entries);
+
+		const sessionManager = {
+			getSessionFile: () => "/sessions/owner.jsonl",
+			getEntries,
+		};
+
+		const appendUsage = vi.fn((record: UsageRecord) => {
+			entries.push({ type: "usage", kind: record.kind, note: record.note });
+		});
+
+		expect(appendManagedModelUsage([analyst, analyst, reviewer, reviewer], "/sessions/owner.jsonl", sessionManager, appendUsage)).toBe(1);
+		expect(getEntries).toHaveBeenCalledTimes(1);
+		expect(appendUsage).toHaveBeenCalledTimes(1);
+		expect(appendUsage).toHaveBeenCalledWith(expect.objectContaining({
+			kind: "durable_subagent",
+			provider: "provider-b",
+			model: "model-b",
+			note: `agent=reviewer; source=${reviewer.sourceId}`,
+		}));
 	});
 
 	it("defers while another session is active, then appends once across duplicate delivery and resume", () => {
@@ -68,7 +93,7 @@ describe("managed-agent Pi usage accounting", () => {
 			requiredUsageRecord("reviewer", reviewerEntryId, "provider-b", "model-b", 20),
 		];
 
-		const entries: Array<{ type: string; kind?: unknown; note?: unknown }> = [];
+		const entries: Array<{ type: string; kind?: unknown; note?: string }> = [];
 
 		const sessionManager = {
 			activeFile: "/sessions/other.jsonl",
