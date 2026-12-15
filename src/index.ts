@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
-import type { AgentToolUpdateCallback, CustomMessageEntry, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { AgentToolUpdateCallback, CustomMessageEntry, ExtensionContext, UsageRecord } from '@earendil-works/pi-coding-agent';
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { AgentFooterController } from "./footer.ts";
 import { getAgentCompletions } from "./autocomplete.ts";
@@ -63,6 +63,7 @@ export interface DurableSubagentsPi {
 		level?: NonNullable<ExtensionContext["thinkingLevel"]>;
 	}, context: DurableSubagentsContext) => Promise<void> | void): (() => void) | void;
 	sendMessage<T = unknown>(message: Pick<CustomMessageEntry<T>, "customType" | "content" | "display" | "details">, options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" }): void;
+	appendUsage(record: UsageRecord): void;
 	getThinkingLevel(): NonNullable<ExtensionContext["thinkingLevel"]>;
 }
 

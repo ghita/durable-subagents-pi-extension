@@ -66,6 +66,7 @@ async function extension() {
 
  return () => undefined; },
 		sendMessage: () => undefined,
+		appendUsage: () => undefined,
 		getThinkingLevel: () => "off",
 	};
 

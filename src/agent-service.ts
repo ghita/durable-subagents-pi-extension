@@ -12,6 +12,8 @@ import type { AgentPreset, PresetCatalog } from './presets.ts';
 import { PiManagedAgentsDoc, SubagentsDoc } from './agent-state.ts';
 import type { PiManagedAgentMetadata, PiManagedAgentsState } from './agent-state.ts';
 import { validateAgentName } from "./names.ts";
+import { collectManagedModelUsage } from "./usage-accounting.ts";
+import type { ManagedModelUsage } from "./usage-accounting.ts";
 
 export interface AgentSummary extends RuntimeAgentSummary { presetId: string | null }
 
@@ -210,6 +212,9 @@ export class AgentService {
 		const metadata = await this.#piState();
 
 		return (await this.#runtime.list()).map((agent) => ({ ...agent, presetId: metadata.agents[agent.name]?.presetId ?? null }));
+	}
+	async completedModelUsage(): Promise<Array<ManagedModelUsage>> {
+		return collectManagedModelUsage(this.harness, await this.#runtime.list());
 	}
 	async status(name: string): Promise<AgentSummary> {
 		const agent = await this.#runtime.status(name);

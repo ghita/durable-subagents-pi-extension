@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
-import type { CustomMessageEntry, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { CustomMessageEntry, ExtensionContext, UsageRecord } from '@earendil-works/pi-coding-agent';
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -20,6 +20,7 @@ import { requireSessionFile, resolveDurableDatabasePath } from "./storage-path.t
 import { deliverPendingReports, deliverPiReportWithTelemetry, hasPiReportEntry } from './report-delivery.ts';
 import { createOptInTelemetry } from './telemetry.ts';
 import type { OptInTelemetry } from './telemetry.ts';
+import { appendManagedModelUsage } from "./usage-accounting.ts";
 
 export { durableDatabasePath, requireSessionFile } from "./storage-path.ts";
 
@@ -35,6 +36,7 @@ export interface ManagedRuntimeContext {
 
 export interface ManagedRuntimePi {
 	sendMessage<T = unknown>(message: Pick<CustomMessageEntry<T>, "customType" | "content" | "display" | "details">, options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" }): void;
+	appendUsage(record: UsageRecord): void;
 	getThinkingLevel(): NonNullable<ExtensionContext["thinkingLevel"]>;
 }
 
@@ -183,6 +185,13 @@ export async function openManagedSessionRuntime(
 					await previous;
 
 					if (isClosed) {return;}
+
+					try {
+						const usageRecords = await service.completedModelUsage();
+						appendManagedModelUsage(usageRecords, sessionFile, context.sessionManager, (record) => pi.appendUsage(record));
+					} catch (error) {
+						reportDisplayError(new Error(`Could not record managed-agent usage: ${error instanceof Error ? error.message : String(error)}`));
+					}
 
 					await deliverPendingReports(
 						() => service.pendingReports(),

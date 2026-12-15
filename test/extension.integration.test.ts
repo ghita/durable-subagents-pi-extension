@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { DurableSubagentsContext, DurableSubagentsPi, DurableSubagentsTool } from "../src/index.ts";
+import type { UsageRecord } from "@earendil-works/pi-coding-agent";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -99,6 +100,7 @@ describe("Pi extension integration", () => {
 
 
 		const messages: Array<{ message: unknown; options: unknown }> = [];
+		const appendedUsages: Array<UsageRecord> = [];
 		const notifications: Array<string> = [];
 		const commands = new Map<string, { description?: string; getArgumentCompletions?: (prefix: string) => Array<{ value: string; label: string }> | null | Promise<Array<{ value: string; label: string }> | null>; handler(args: string, context: DurableSubagentsContext): Promise<void> }>();
 		const tools = new Map<string, DurableSubagentsTool>();
@@ -139,6 +141,10 @@ describe("Pi extension integration", () => {
 			sendMessage: (message, options) => {
 				messages.push({ message, options });
 				sessionManager.appendCustomMessageEntry(message.customType ?? "", message.content, message.display !== false, message.details);
+			},
+			appendUsage: (record) => {
+				appendedUsages.push(record);
+				sessionManager.appendUsage(record.kind, record.provider, record.model, record.usage, record.note);
 			},
 			getThinkingLevel: () => currentThinking,
 		};
@@ -206,6 +212,9 @@ describe("Pi extension integration", () => {
 			content: expect.stringContaining("The delegated answer."),
 			details: { agentName: "analyst" },
 		});
+		expect(appendedUsages).toHaveLength(1);
+		expect(appendedUsages[0]).toMatchObject({ kind: "durable_subagent", provider: "faux", model: "faux-parent", note: expect.stringMatching(/^agent=analyst; source=/) });
+		expect(sessionManager.getEntries().filter((entry) => entry.type === "usage")).toHaveLength(1);
 
 		await commands.get("agents")!.handler("list", commandContext);
 		expect(notifications.join("\n")).toContain("analyst");
@@ -240,6 +249,9 @@ describe("Pi extension integration", () => {
 			content: expect.stringContaining("Follow-up on the updated model."),
 		});
 		expect(streamSimple.mock.calls.some(([usedModel]) => usedModel.id === "faux-next")).toBe(true);
+		expect(appendedUsages).toHaveLength(2);
+		expect(appendedUsages[1]).toMatchObject({ kind: "durable_subagent", provider: "faux", model: "faux-next", note: expect.stringMatching(/^agent=analyst; source=/) });
+		expect(sessionManager.getEntries().filter((entry) => entry.type === "usage")).toHaveLength(2);
 
 		faux.appendResponses([
 			fauxAssistantMessage("The left workflow report."),
@@ -310,6 +322,8 @@ describe("Pi extension integration", () => {
 		expect(messages[2]?.message).toMatchObject({
 			content: expect.stringContaining("Recovered after reopening the existing sidecar."),
 		});
+		expect(appendedUsages).toHaveLength(3);
+		expect(new Set(appendedUsages.map(({ note }) => note)).size).toBe(3);
 		// Even a stale UI throwing while shutdown runs must not poison
 		// runtime shutdown (Durable and telemetry still need their cleanup).
 		const originalNotify = ui.notify;
