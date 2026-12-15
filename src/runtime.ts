@@ -36,7 +36,6 @@ export interface ManagedRuntimeContext {
 
 export interface ManagedRuntimePi {
 	sendMessage<T = unknown>(message: Pick<CustomMessageEntry<T>, "customType" | "content" | "display" | "details">, options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" }): void;
-	appendUsage(record: UsageRecord): void;
 	getThinkingLevel(): NonNullable<ExtensionContext["thinkingLevel"]>;
 }
 
@@ -62,6 +61,25 @@ function selectedModel(context: ManagedRuntimeContext) {
 
 function selectedThinking(pi: ManagedRuntimePi, context: ManagedRuntimeContext) {
 	return (pi.getThinkingLevel() ?? context.thinkingLevel ?? "off");
+}
+
+/** Pi exposes appendUsage on its concrete SessionManager, but omits it from the extension's read-only sessionManager type. */
+type UsageAppendableSessionManager = ManagedRuntimeContext["sessionManager"] & {
+	appendUsage: (kind: UsageRecord["kind"], provider: UsageRecord["provider"], model: UsageRecord["model"], usage: UsageRecord["usage"], note?: string) => void;
+};
+
+function hasUsageAppender(sessionManager: ManagedRuntimeContext["sessionManager"]): sessionManager is UsageAppendableSessionManager {
+	return "appendUsage" in sessionManager;
+}
+
+function appendSessionUsage(context: ManagedRuntimeContext, record: UsageRecord): void {
+	const { sessionManager } = context;
+
+	if (!hasUsageAppender(sessionManager)) {
+		throw new Error("Pi's session manager does not support appending usage records.");
+	}
+
+	sessionManager.appendUsage(record.kind, record.provider, record.model, record.usage, record.note);
 }
 
 export async function openManagedSessionRuntime(
@@ -188,7 +206,7 @@ export async function openManagedSessionRuntime(
 
 					try {
 						const usageRecords = await service.completedModelUsage();
-						appendManagedModelUsage(usageRecords, sessionFile, context.sessionManager, (record) => pi.appendUsage(record));
+						appendManagedModelUsage(usageRecords, sessionFile, context.sessionManager, (record) => appendSessionUsage(context, record));
 					} catch (error) {
 						reportDisplayError(new Error(`Could not record managed-agent usage: ${error instanceof Error ? error.message : String(error)}`));
 					}

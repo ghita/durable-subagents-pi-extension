@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { DurableSubagentsContext, DurableSubagentsPi, DurableSubagentsTool } from "../src/index.ts";
-import type { UsageRecord } from "@earendil-works/pi-coding-agent";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -100,7 +99,6 @@ describe("Pi extension integration", () => {
 
 
 		const messages: Array<{ message: unknown; options: unknown }> = [];
-		const appendedUsages: Array<UsageRecord> = [];
 		const notifications: Array<string> = [];
 		const commands = new Map<string, { description?: string; getArgumentCompletions?: (prefix: string) => Array<{ value: string; label: string }> | null | Promise<Array<{ value: string; label: string }> | null>; handler(args: string, context: DurableSubagentsContext): Promise<void> }>();
 		const tools = new Map<string, DurableSubagentsTool>();
@@ -110,6 +108,7 @@ describe("Pi extension integration", () => {
 		const ui = { notify: (message: string) => { notifications.push(message); }, setFooter, setStatus };
 
 		const sessionManager = SessionManager.open(sessionFile, undefined, process.cwd());
+		const appendUsage = vi.spyOn(sessionManager, "appendUsage");
 
 		let currentThinking: NonNullable<DurableSubagentsContext["thinkingLevel"]> = "off";
 
@@ -141,10 +140,6 @@ describe("Pi extension integration", () => {
 			sendMessage: (message, options) => {
 				messages.push({ message, options });
 				sessionManager.appendCustomMessageEntry(message.customType ?? "", message.content, message.display !== false, message.details);
-			},
-			appendUsage: (record) => {
-				appendedUsages.push(record);
-				sessionManager.appendUsage(record.kind, record.provider, record.model, record.usage, record.note);
 			},
 			getThinkingLevel: () => currentThinking,
 		};
@@ -212,8 +207,9 @@ describe("Pi extension integration", () => {
 			content: expect.stringContaining("The delegated answer."),
 			details: { agentName: "analyst" },
 		});
-		expect(appendedUsages).toHaveLength(1);
-		expect(appendedUsages[0]).toMatchObject({ kind: "durable_subagent", provider: "faux", model: "faux-parent", note: expect.stringMatching(/^agent=analyst; source=/) });
+		expect(appendUsage).toHaveBeenCalledTimes(1);
+		expect(appendUsage.mock.calls[0]?.slice(0, 3)).toEqual(["durable_subagent", "faux", "faux-parent"]);
+		expect(appendUsage.mock.calls[0]?.[4]).toMatch(/^agent=analyst; source=/);
 		expect(sessionManager.getEntries().filter((entry) => entry.type === "usage")).toHaveLength(1);
 
 		await commands.get("agents")!.handler("list", commandContext);
@@ -249,8 +245,9 @@ describe("Pi extension integration", () => {
 			content: expect.stringContaining("Follow-up on the updated model."),
 		});
 		expect(streamSimple.mock.calls.some(([usedModel]) => usedModel.id === "faux-next")).toBe(true);
-		expect(appendedUsages).toHaveLength(2);
-		expect(appendedUsages[1]).toMatchObject({ kind: "durable_subagent", provider: "faux", model: "faux-next", note: expect.stringMatching(/^agent=analyst; source=/) });
+		expect(appendUsage).toHaveBeenCalledTimes(2);
+		expect(appendUsage.mock.calls[1]?.slice(0, 3)).toEqual(["durable_subagent", "faux", "faux-next"]);
+		expect(appendUsage.mock.calls[1]?.[4]).toMatch(/^agent=analyst; source=/);
 		expect(sessionManager.getEntries().filter((entry) => entry.type === "usage")).toHaveLength(2);
 
 		faux.appendResponses([
@@ -322,8 +319,9 @@ describe("Pi extension integration", () => {
 		expect(messages[2]?.message).toMatchObject({
 			content: expect.stringContaining("Recovered after reopening the existing sidecar."),
 		});
-		expect(appendedUsages).toHaveLength(3);
-		expect(new Set(appendedUsages.map(({ note }) => note)).size).toBe(3);
+		expect(appendUsage).toHaveBeenCalledTimes(3);
+		const usageNotes = appendUsage.mock.calls.map(([, , , , note]) => note);
+		expect(new Set(usageNotes).size).toBe(3);
 		// Even a stale UI throwing while shutdown runs must not poison
 		// runtime shutdown (Durable and telemetry still need their cleanup).
 		const originalNotify = ui.notify;
