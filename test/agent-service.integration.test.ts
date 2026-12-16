@@ -913,6 +913,36 @@ describe("AgentService durable lifecycle", () => {
 		expect(agent?.thinkingLevel).toBe("low");
 	});
 
+	it("collects completed response usage separately across agents and configured models", async () => {
+		const pinnedPreset: AgentPreset = {
+			id: "pinned-usage",
+			description: "Uses a separate model for usage accounting.",
+			instructions: "Finish the task.",
+			model: { provider: "faux", modelId: "faux-pinned" },
+		};
+
+		const presets: PresetCatalog = {
+			entries: new Map([[pinnedPreset.id, { preset: pinnedPreset }]]),
+			valid: new Map([[pinnedPreset.id, pinnedPreset]]),
+		};
+
+		const { service, harness } = await setup(["Inherited model completed.", "Pinned model completed."], 100_000, presets);
+		const inherited = await service.spawn("inherited-usage", undefined, "Use the inherited model.");
+		const pinned = await service.spawn("pinned-usage-agent", pinnedPreset.id, "Use the pinned model.");
+		await Promise.all([
+			harness.waitForTask(inherited.reporterTaskId, BACKGROUND_CONTEXT),
+			harness.waitForTask(pinned.reporterTaskId, BACKGROUND_CONTEXT),
+		]);
+
+		const records = await service.completedModelUsage();
+
+		expect(records).toEqual(expect.arrayContaining([
+			expect.objectContaining({ agentName: "inherited-usage", provider: "faux", model: "faux-parent", usage: expect.objectContaining({ totalTokens: expect.any(Number) }) }),
+			expect.objectContaining({ agentName: "pinned-usage-agent", provider: "faux", model: "faux-pinned", usage: expect.objectContaining({ totalTokens: expect.any(Number) }) }),
+		]));
+		expect(new Set(records.map(({ sourceId }) => sourceId)).size).toBe(records.length);
+	});
+
 	it("stats total only managed child usage and sort agents by descending cost", async () => {
 		const { service, harness, root } = await setup(["first", "second"]);
 		const first = await service.spawn("first-agent", undefined, "First task.");

@@ -108,6 +108,7 @@ describe("Pi extension integration", () => {
 		const ui = { notify: (message: string) => { notifications.push(message); }, setFooter, setStatus };
 
 		const sessionManager = SessionManager.open(sessionFile, undefined, process.cwd());
+		const appendUsage = vi.spyOn(sessionManager, "appendUsage");
 
 		let currentThinking: NonNullable<DurableSubagentsContext["thinkingLevel"]> = "off";
 
@@ -156,9 +157,11 @@ describe("Pi extension integration", () => {
 		expect(existsSync(databasePath)).toBe(false);
 		await commands.get("agents")!.handler("help", commandContext);
 		await commands.get("agents")!.handler("presets", commandContext);
+		expect(notifications.at(-1)).toContain("Packaged defaults missing: review, scout. Run /agents install");
+		await commands.get("agents")!.handler("usage", commandContext);
+		expect(notifications.at(-1)).toContain("No model-response usage found");
 		expect(existsSync(databaseDirectory)).toBe(false);
 		expect(existsSync(databasePath)).toBe(false);
-		expect(notifications.at(-1)).toContain("Packaged defaults missing: review, scout. Run /agents install");
 		await commands.get("agents")!.handler("install", commandContext);
 		expect(notifications.at(-1)).toContain("Installed packaged presets: review, scout. Run /reload before using the newly installed presets.");
 		await commands.get("agents")!.handler("install", commandContext);
@@ -206,6 +209,13 @@ describe("Pi extension integration", () => {
 			content: expect.stringContaining("The delegated answer."),
 			details: { agentName: "analyst" },
 		});
+		expect(appendUsage).toHaveBeenCalledTimes(1);
+		expect(appendUsage.mock.calls[0]?.slice(0, 3)).toEqual(["durable_subagent", "faux", "faux-parent"]);
+		expect(appendUsage.mock.calls[0]?.[4]).toMatch(/^agent=analyst; source=/);
+		expect(sessionManager.getEntries().filter((entry) => entry.type === "usage")).toHaveLength(1);
+		await commands.get("agents")!.handler("usage", commandContext);
+		expect(notifications.at(-1)).toContain("AGENT ANALYST ·");
+		expect(notifications.at(-1)).toContain("faux/faux-parent");
 
 		await commands.get("agents")!.handler("list", commandContext);
 		expect(notifications.join("\n")).toContain("analyst");
@@ -240,6 +250,10 @@ describe("Pi extension integration", () => {
 			content: expect.stringContaining("Follow-up on the updated model."),
 		});
 		expect(streamSimple.mock.calls.some(([usedModel]) => usedModel.id === "faux-next")).toBe(true);
+		expect(appendUsage).toHaveBeenCalledTimes(2);
+		expect(appendUsage.mock.calls[1]?.slice(0, 3)).toEqual(["durable_subagent", "faux", "faux-next"]);
+		expect(appendUsage.mock.calls[1]?.[4]).toMatch(/^agent=analyst; source=/);
+		expect(sessionManager.getEntries().filter((entry) => entry.type === "usage")).toHaveLength(2);
 
 		faux.appendResponses([
 			fauxAssistantMessage("The left workflow report."),
@@ -310,6 +324,9 @@ describe("Pi extension integration", () => {
 		expect(messages[2]?.message).toMatchObject({
 			content: expect.stringContaining("Recovered after reopening the existing sidecar."),
 		});
+		expect(appendUsage).toHaveBeenCalledTimes(3);
+		const usageNotes = appendUsage.mock.calls.map(([, , , , note]) => note);
+		expect(new Set(usageNotes).size).toBe(3);
 		// Even a stale UI throwing while shutdown runs must not poison
 		// runtime shutdown (Durable and telemetry still need their cleanup).
 		const originalNotify = ui.notify;

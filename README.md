@@ -97,7 +97,7 @@ Or spawn and manage an agent directly:
 /agents status researcher
 ```
 
-Pi's agent tool supports `spawn`, `send`, `list`, `status`, `stop`, `stop-all`, and `stats`. It shares the same registry, presets, history, and service as `/agents`.
+Pi's agent tool supports `spawn`, `send`, `list`, `status`, `stop`, `stop-all`, `stats`, and `usage`. It shares the same registry, presets, history, and service as `/agents`.
 
 ## Project-local workflows — beta, initial support
 
@@ -137,6 +137,7 @@ Trust the project's `.agents/workflows/` folder with `/agents workflows approve`
 /agents stop <name>
 /agents stop --all
 /agents stats
+/agents usage
 /agents footer alwaysOn|activity
 /agents herdr panes
 /agents herdr panes <K>
@@ -152,7 +153,7 @@ Each managed agent is stored in a SQLite sidecar under a `durable-subagents-exte
 
 Reports are extension-authored custom steering messages, not user commands. When Pi is busy, a report is queued for the next model call after the current tool batch; when Pi is idle, it triggers a turn immediately. Steering can redirect the main agent's current task, but does not interrupt a tool already running. Each report includes a stable ID; the extension acknowledges it only after the entry is visible in Pi's session. Pi's transcript and the Durable sidecar cannot be committed atomically, so a crash or storage divergence at that boundary can still produce at-least-once delivery. Message counters are stored with the managed-agent registry and updated idempotently around stable report/request IDs.
 
-Status and stats read Durable usage records for managed child conversations only. The main Pi conversation is excluded. Usage cost uses the best available provider-reported or model-catalog value, so aggregate costs may mix those sources.
+Status and `/agents stats` read Durable usage records for managed child conversations only; the main Pi conversation is excluded. `/agents usage` instead reports model-response usage from the current Pi transcript, grouped by main agent or managed agent and then provider/model. It includes input, output, reasoning, image-output, cache-read/cache-write (including 1-hour cache writes), total tokens, and the corresponding cost categories. Each scope also shows `CH` (cache-read divided by input + cache-read + cache-write). Compaction, branch-summary, and tool-result usage is shown separately as session maintenance when the transcript records it. Usage cost uses the best available provider-reported or model-catalog value, so aggregate costs may mix those sources.
 
 ### Presets
 

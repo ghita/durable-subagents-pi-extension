@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
-import type { CustomMessageEntry, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { CustomMessageEntry, ExtensionContext, UsageRecord } from '@earendil-works/pi-coding-agent';
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -20,6 +20,7 @@ import { requireSessionFile, resolveDurableDatabasePath } from "./storage-path.t
 import { deliverPendingReports, deliverPiReportWithTelemetry, hasPiReportEntry } from './report-delivery.ts';
 import { createOptInTelemetry } from './telemetry.ts';
 import type { OptInTelemetry } from './telemetry.ts';
+import { appendManagedModelUsage } from "./usage-accounting.ts";
 
 export { durableDatabasePath, requireSessionFile } from "./storage-path.ts";
 
@@ -60,6 +61,25 @@ function selectedModel(context: ManagedRuntimeContext) {
 
 function selectedThinking(pi: ManagedRuntimePi, context: ManagedRuntimeContext) {
 	return (pi.getThinkingLevel() ?? context.thinkingLevel ?? "off");
+}
+
+/** Pi exposes appendUsage on its concrete SessionManager, but omits it from the extension's read-only sessionManager type. */
+type UsageAppendableSessionManager = ManagedRuntimeContext["sessionManager"] & {
+	appendUsage: (kind: UsageRecord["kind"], provider: UsageRecord["provider"], model: UsageRecord["model"], usage: UsageRecord["usage"], note?: string) => void;
+};
+
+function hasUsageAppender(sessionManager: ManagedRuntimeContext["sessionManager"]): sessionManager is UsageAppendableSessionManager {
+	return "appendUsage" in sessionManager;
+}
+
+function appendSessionUsage(context: ManagedRuntimeContext, record: UsageRecord): void {
+	const { sessionManager } = context;
+
+	if (!hasUsageAppender(sessionManager)) {
+		throw new Error("Pi's session manager does not support appending usage records.");
+	}
+
+	sessionManager.appendUsage(record.kind, record.provider, record.model, record.usage, record.note);
 }
 
 export async function openManagedSessionRuntime(
@@ -183,6 +203,13 @@ export async function openManagedSessionRuntime(
 					await previous;
 
 					if (isClosed) {return;}
+
+					try {
+						const usageRecords = await service.completedModelUsage();
+						appendManagedModelUsage(usageRecords, sessionFile, context.sessionManager, (record) => appendSessionUsage(context, record));
+					} catch (error) {
+						reportDisplayError(new Error(`Could not record managed-agent usage: ${error instanceof Error ? error.message : String(error)}`));
+					}
 
 					await deliverPendingReports(
 						() => service.pendingReports(),

@@ -1,4 +1,4 @@
-const ACTIONS = ["help", "presets", "install", "list", "status", "spawn", "send", "stop", "stats", "footer", "workflows"] as const;
+const ACTIONS = ["help", "presets", "install", "list", "status", "spawn", "send", "stop", "stats", "usage", "footer", "workflows"] as const;
 
 function items(values: ReadonlyArray<string>, partial: string, before: string) {
 	const needle = partial.replace(/^['"]/, "").replace(/['"]$/, "").toLocaleLowerCase();

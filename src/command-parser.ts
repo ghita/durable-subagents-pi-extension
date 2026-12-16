@@ -1,5 +1,5 @@
 export type AgentsCommand =
-	| { action: "help" | "presets" | "list" | "stats" | "install" }
+	| { action: "help" | "presets" | "list" | "stats" | "usage" | "install" }
 	| { action: "footer"; alwaysOn: boolean }
 	| { action: "herdr-panes"; limit?: number }
 	| { action: "status"; name: string }
@@ -157,7 +157,7 @@ export function parseAgentsCommand(source: string): AgentsCommand {
 
 	if (action === "workflows") {return { action, args: input.slice("workflows".length).trimStart() };}
 
-	if (action === "help" || action === "presets" || action === "list" || action === "stats" || action === "install") {
+	if (action === "help" || action === "presets" || action === "list" || action === "stats" || action === "usage" || action === "install") {
 		if (tail.length !== 0) {throw new Error(`Unexpected arguments after "${action}".`);}
 
 		return { action };
