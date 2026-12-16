@@ -21,6 +21,7 @@ import { deliverPendingReports, deliverPiReportWithTelemetry, hasPiReportEntry }
 import { createOptInTelemetry } from './telemetry.ts';
 import type { OptInTelemetry } from './telemetry.ts';
 import { appendManagedModelUsage } from "./usage-accounting.ts";
+import { createCoalescingDrain } from "./coalescing-drain.ts";
 
 export { durableDatabasePath, requireSessionFile } from "./storage-path.ts";
 
@@ -194,28 +195,19 @@ export async function openManagedSessionRuntime(
 		}
 
 		let drainTail: Promise<void> = Promise.resolve();
-		let usageDrainTail: Promise<void> = Promise.resolve();
 		let isClosed = false;
 		let refreshInFlight: Promise<void> | undefined;
 
-		const drainUsage = (): Promise<void> => {
-			const previous = usageDrainTail;
+		const drainUsage = createCoalescingDrain(async () => {
+			try {
+				if (isClosed) {return;}
 
-			usageDrainTail = (async () => {
-				try {
-					await previous;
-
-					if (isClosed) {return;}
-
-					const usageRecords = await service.completedModelUsage();
-					appendManagedModelUsage(usageRecords, sessionFile, context.sessionManager, (record) => appendSessionUsage(context, record));
-				} catch (error) {
-					if (!isClosed) {reportDisplayError(new Error(`Could not record agent usage: ${error instanceof Error ? error.message : String(error)}`));}
-				}
-			})();
-
-			return usageDrainTail;
-		};
+				const usageRecords = await service.completedModelUsage();
+				appendManagedModelUsage(usageRecords, sessionFile, context.sessionManager, (record) => appendSessionUsage(context, record));
+			} catch (error) {
+				if (!isClosed) {reportDisplayError(new Error(`Could not record agent usage: ${error instanceof Error ? error.message : String(error)}`));}
+			}
+		});
 
 		const drainReports = (): void => {
 			const previous = drainTail;
@@ -297,7 +289,7 @@ export async function openManagedSessionRuntime(
 
 				try { await herdrMonitor?.close(); } catch (error) { reportDisplayError(error instanceof Error ? error : new Error(String(error))); }
 
-				await Promise.all([drainTail, usageDrainTail]);
+				await Promise.all([drainTail, drainUsage()]);
 
 				try { await managedDurable.close(); } finally { await optInTelemetry?.close(); }
 			},
