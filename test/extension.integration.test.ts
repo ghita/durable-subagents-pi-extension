@@ -269,6 +269,18 @@ describe("Pi extension integration", () => {
 		expect(notifications.at(-1)).toContain('"topic":"blocking command"');
 		expect(notifications.at(-1)).toContain("The left workflow report.");
 		expect(notifications.at(-1)).toContain("The right workflow report.");
+		const firstWorkflowUsageDeadline = Date.now() + 5000;
+
+		while (sessionManager.getEntries().filter((entry) => entry.type === "usage").length < 4 && Date.now() < firstWorkflowUsageDeadline) {
+			await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
+		}
+
+		expect(sessionManager.getEntries().filter((entry) => entry.type === "usage")).toHaveLength(4);
+		await commands.get("agents")!.handler("usage", commandContext);
+		expect(notifications.at(-1)).toContain("WORKFLOW-PRIVATE AGENTS · 2 responses");
+		expect(notifications.at(-1)).toContain("faux/faux-parent");
+		await commands.get("agents")!.handler("stats", commandContext);
+		expect(notifications.at(-1)).toContain("Workflow-private — $");
 		await new Promise<void>((resolve) => { setTimeout(resolve, 200); });
 		expect(messages).toHaveLength(2);
 
@@ -301,6 +313,13 @@ describe("Pi extension integration", () => {
 			text: expect.stringContaining("The reused left workflow report."),
 		});
 		expect(workflowToolResult.details).toMatchObject({ workflowName: "workflow-integration", completed: true, hasResult: true });
+		const secondWorkflowUsageDeadline = Date.now() + 5000;
+
+		while (sessionManager.getEntries().filter((entry) => entry.type === "usage").length < 6 && Date.now() < secondWorkflowUsageDeadline) {
+			await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
+		}
+
+		expect(sessionManager.getEntries().filter((entry) => entry.type === "usage")).toHaveLength(6);
 		await new Promise<void>((resolve) => { setTimeout(resolve, 200); });
 		expect(messages).toHaveLength(2);
 		await commands.get("agents")!.handler("list", commandContext);
@@ -312,8 +331,20 @@ describe("Pi extension integration", () => {
 		await handlers.get("session_shutdown")?.[0]?.({ type: "session_shutdown", reason: "quit" }, context);
 		await handlers.get("session_start")?.[0]?.({ type: "session_start", reason: "resume" }, context);
 		expect(existsSync(databasePath)).toBe(true);
+		const resumedUsageDeadline = Date.now() + 5000;
+
+		while (sessionManager.getEntries().filter((entry) => entry.type === "usage").length < 6 && Date.now() < resumedUsageDeadline) {
+			await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
+		}
+
+		expect(sessionManager.getEntries().filter((entry) => entry.type === "usage")).toHaveLength(6);
 		await commands.get("agents")!.handler("list", commandContext);
 		expect(notifications.at(-1)).toContain("analyst");
+		expect(notifications.at(-1)).not.toContain("workflow-right");
+		await commands.get("agents")!.handler("stats", commandContext);
+		expect(notifications.at(-1)).toContain("Workflow-private — $");
+		await commands.get("agents")!.handler("usage", commandContext);
+		expect(notifications.at(-1)).toContain("WORKFLOW-PRIVATE AGENTS · 4 responses");
 		faux.appendResponses([fauxAssistantMessage("Recovered after reopening the existing sidecar.")]);
 		await commands.get("agents")!.handler("send analyst Continue after resuming.", commandContext);
 		const resumedDeadline = Date.now() + 5000;
@@ -324,9 +355,10 @@ describe("Pi extension integration", () => {
 		expect(messages[2]?.message).toMatchObject({
 			content: expect.stringContaining("Recovered after reopening the existing sidecar."),
 		});
-		expect(appendUsage).toHaveBeenCalledTimes(3);
-		const usageNotes = appendUsage.mock.calls.map(([, , , , note]) => note);
-		expect(new Set(usageNotes).size).toBe(3);
+		const resumedUsageNotes = appendUsage.mock.calls.map(([, , , , note]) => note);
+		expect(appendUsage).toHaveBeenCalledTimes(7);
+		expect(new Set(resumedUsageNotes).size).toBe(7);
+		expect(resumedUsageNotes.filter((note) => note?.startsWith("category=workflow-private; source="))).toHaveLength(4);
 		// Even a stale UI throwing while shutdown runs must not poison
 		// runtime shutdown (Durable and telemetry still need their cleanup).
 		const originalNotify = ui.notify;

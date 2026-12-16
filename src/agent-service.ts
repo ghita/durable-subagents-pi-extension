@@ -5,7 +5,7 @@ import type { AgentChange, Conversation, ConversationId, Harness, ModelRef, Tool
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import type { Extension } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { ManagedAgentService } from '@ghita-m/pi-durable-subagents';
+import { ManagedAgentService, orderStatsRows } from '@ghita-m/pi-durable-subagents';
 import type { AgentFooterSummary as RuntimeAgentFooterSummary, AgentSummary as RuntimeAgentSummary, ManagedAgentActivitySummary, ManagedAgentRequest, ManagedReportRecord, MessageResult, PrivateAgentRequest, SpawnResult, StatsRow, UsageTotals } from '@ghita-m/pi-durable-subagents';
 import { getPresetOrFallback } from './presets.ts';
 import type { AgentPreset, PresetCatalog } from './presets.ts';
@@ -86,9 +86,12 @@ function choosePreset(catalog: PresetCatalog, requestedName: string | undefined,
 	return { preset, presetId: preset?.id ?? null, baseName: validateAgentName(baseName) };
 }
 
-function ensurePiState(state: PiManagedAgentsState): PiManagedAgentsState { state.agents ??= {};
+function ensurePiState(state: PiManagedAgentsState): PiManagedAgentsState {
+	state.agents ??= {};
+	state.workflowPrivateConversationIds ??= [];
 
- return state; }
+	return state;
+}
 
 function blankMetadata(presetId: string | null = null, inheritModel = true, inheritThinking = true): PiManagedAgentMetadata {
 	return { presetId, inheritModel, inheritThinking, herdrTarget: null, herdrOutputVersion: null, herdrDisplayedWorkKey: null, herdrDisplayedProjection: null };
@@ -125,7 +128,11 @@ export class AgentService {
 	async #piState(): Promise<PiManagedAgentsState> {
 		const snapshot = await this.harness.snapshot(PiManagedAgentsDoc, this.root.id, BACKGROUND_CONTEXT);
 
-		return { agents: { ...(snapshot?.agents ?? {}) }, herdrPaneCreationPending: snapshot?.herdrPaneCreationPending ?? false };
+		return {
+			agents: { ...(snapshot?.agents ?? {}) },
+			herdrPaneCreationPending: snapshot?.herdrPaneCreationPending ?? false,
+			workflowPrivateConversationIds: [...(snapshot?.workflowPrivateConversationIds ?? [])],
+		};
 	}
 	async #setMetadata(name: string, update: (metadata: PiManagedAgentMetadata) => void): Promise<void> {
 		await this.root.commit(async (tx) => {
@@ -157,8 +164,17 @@ export class AgentService {
 
 		const selected = choosePreset(this.presets, undefined, presetId);
 		const config = this.#agentConfiguration(selected.preset);
+		const request = await this.#runtime.spawnPrivate({ message, config });
 
-		return this.#runtime.spawnPrivate({ message, config });
+		await this.root.commit(async (tx) => {
+			const state = ensurePiState(await tx.doc(PiManagedAgentsDoc, this.root.id));
+
+			if (!state.workflowPrivateConversationIds.includes(request.conversationId)) {
+				state.workflowPrivateConversationIds.push(request.conversationId);
+			}
+		}, BACKGROUND_CONTEXT);
+
+		return request;
 	}
 
 	cancelPrivate(request: PrivateAgentRequest): Promise<void> { return this.#runtime.cancelPrivate(request); }
@@ -214,7 +230,18 @@ export class AgentService {
 		return (await this.#runtime.list()).map((agent) => ({ ...agent, presetId: metadata.agents[agent.name]?.presetId ?? null }));
 	}
 	async completedModelUsage(): Promise<Array<ManagedModelUsage>> {
-		return collectManagedModelUsage(this.harness, await this.#runtime.list());
+		const [agents, state] = await Promise.all([this.#runtime.list(), this.#piState()]);
+
+		const references = [
+			...agents.map(({ name, conversationId }) => ({ name, conversationId })),
+			...state.workflowPrivateConversationIds.map((conversationId) => ({
+				name: "workflow-private",
+				conversationId,
+				category: "workflow-private" as const,
+			})),
+		];
+
+		return collectManagedModelUsage(this.harness, references);
 	}
 	async status(name: string): Promise<AgentSummary> {
 		const agent = await this.#runtime.status(name);
@@ -232,7 +259,44 @@ export class AgentService {
 	pendingReports() { return this.#runtime.pendingReports(); }
 	waitForReport(request: ManagedAgentRequest): Promise<ManagedReportRecord | undefined> { return this.#runtime.waitForReport(request); }
 	markReportDelivered(reportId: string) { return this.#runtime.markReportDelivered(reportId); }
-	stats() { return this.#runtime.stats(); }
+	async stats(): Promise<{ total: UsageTotals; rows: Array<StatsRow> }> {
+		const stats = await this.#runtime.stats();
+		const privateConversationIds = (await this.#piState()).workflowPrivateConversationIds;
+
+		if (privateConversationIds.length === 0) {return stats;}
+
+		const records = await collectManagedModelUsage(this.harness, privateConversationIds.map((conversationId) => ({
+			name: "workflow-private",
+			conversationId,
+			category: "workflow-private" as const,
+		})));
+
+		if (records.length === 0) {return stats;}
+
+		const privateUsage: UsageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0 };
+
+		for (const { usage } of records) {
+			privateUsage.input += usage.input;
+			privateUsage.output += usage.output;
+			privateUsage.cacheRead += usage.cacheRead;
+			privateUsage.cacheWrite += usage.cacheWrite;
+			privateUsage.totalTokens += usage.totalTokens;
+			privateUsage.cost += usage.cost.total;
+		}
+
+		const total: UsageTotals = {
+			input: stats.total.input + privateUsage.input,
+			output: stats.total.output + privateUsage.output,
+			cacheRead: stats.total.cacheRead + privateUsage.cacheRead,
+			cacheWrite: stats.total.cacheWrite + privateUsage.cacheWrite,
+			totalTokens: stats.total.totalTokens + privateUsage.totalTokens,
+			cost: stats.total.cost + privateUsage.cost,
+		};
+
+		const rows = orderStatsRows([...stats.rows, { name: "Workflow-private", usage: privateUsage }]);
+
+		return { total, rows };
+	}
 	stop(name: string) { return this.#runtime.stop(name); }
 	stopAll() { return this.#runtime.stopAll(); }
 

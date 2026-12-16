@@ -78,8 +78,8 @@ const SubagentParameters = Type.Object({
 		Type.Literal("status", { description: "Return one agent's status snapshot only; idle does not mean its report is included here." }),
 		Type.Literal("stop", { description: "Stop an agent's current work while retaining its conversation and history." }),
 		Type.Literal("stop-all", { description: "Stop all currently active managed agents." }),
-		Type.Literal("stats", { description: "Return cumulative managed-agent usage and costs." }),
-		Type.Literal("usage", { description: "Break down this Pi session's model usage by main agent, managed agent, provider, and model." }),
+		Type.Literal("stats", { description: "Return cumulative named managed-agent and workflow-private usage and costs." }),
+		Type.Literal("usage", { description: "Break down this Pi session's model usage by main agent, named agent, workflow-private agents, provider, and model." }),
 	]),
 	name: Type.Optional(Type.String({ description: "Meaningful agent name; required for send/status/stop and optional for spawn when presetId is supplied." })),
 	presetId: Type.Optional(Type.String({ description: "Optional cached preset ID for spawn. If omitted, a matching preset name is selected automatically." })),
@@ -91,6 +91,7 @@ export interface DurableManagedSessionRuntime {
 	service: Pick<ManagedSessionRuntime["service"], "list"> & Partial<Pick<ManagedSessionRuntime["service"], "footerSummaries" | "status" | "stats" | "stopAll" | "stop" | "send" | "spawn" | "updateInherited" | "spawnPrivate" | "cancelPrivate" | "waitForPrivateReport">>;
 	herdrMonitor?: ManagedSessionRuntime["herdrMonitor"];
 	reportDisplayError(error: Error): void;
+	flushUsage?(): Promise<void>;
 	close(): Promise<void>;
 }
 
@@ -176,6 +177,15 @@ function serializeRuntime<T>(action: () => Promise<T>): Promise<T> {
 	runtimeTail = next.catch(() => undefined);
 
 	return next;
+}
+
+async function flushActiveRuntimeUsage(context: DurableSubagentsContext): Promise<void> {
+	const sessionFile = context.sessionManager.getSessionFile();
+	const runtime = activeRuntime;
+
+	if (sessionFile === undefined || runtime?.sessionFile !== requireSessionFile(sessionFile)) {return;}
+
+	await runtime.flushUsage?.();
 }
 
 async function getRuntime(
@@ -475,6 +485,8 @@ export default async function durableSubagents(
 				}
 
 				if (command.action === "usage") {
+					await flushActiveRuntimeUsage(context);
+
 					return formatSessionUsage(collectSessionUsage(context.sessionManager.getEntries()));
 				}
 
@@ -538,17 +550,22 @@ export default async function durableSubagents(
 	pi.registerTool({
 		name: "durable_subagent",
 		label: "Durable Subagent",
-		promptSnippet: "Manage persistent agents asynchronously. spawn/send return acknowledgments, not results; completed reports arrive separately as Pi steering messages at the next model-call boundary after current tool calls. list/status are status snapshots only, never report retrieval. Use usage for this session's main-agent and managed-agent token/cost breakdown. Idle means no active work, not necessarily that the report has been delivered. Do not poll or resend to fetch a report.",
+		promptSnippet: "Manage persistent agents asynchronously. spawn/send return acknowledgments, not results; completed reports arrive separately as Pi steering messages at the next model-call boundary after current tool calls. list/status are status snapshots only, never report retrieval. Use usage for this session's main-agent, named managed-agent, and workflow-private token/cost breakdown. Idle means no active work, not necessarily that the report has been delivered. Do not poll or resend to fetch a report.",
 		description:
-			"Manage persistent named background agents. spawn and send are asynchronous: they acknowledge accepted work but do not return its answer. The completed answer is delivered separately as an extension-authored Pi steering message; if Pi is busy, it is queued for the next model call after current tool calls finish. list/status return state, usage, and message counts only—not report text. Idle means no work is active; it does not guarantee the report is already in the main transcript. Do not poll list/status or send the task again to retrieve an answer. Actions: spawn (name/presetId/message), send (name/message; creates new work), list, status (optionally name), stop, stop-all, stats, usage. " +
+			"Manage persistent named background agents. spawn and send are asynchronous: they acknowledge accepted work but do not return its answer. The completed answer is delivered separately as an extension-authored Pi steering message; if Pi is busy, it is queued for the next model call after current tool calls finish. list/status return state, usage, and message counts only—not report text. These management surfaces cover named agents only; workflow-private agents remain private. Idle means no work is active; it does not guarantee the report is already in the main transcript. Do not poll list/status or send the task again to retrieve an answer. Actions: spawn (name/presetId/message), send (name/message; creates new work), list, status (optionally name), stop, stop-all, stats, usage. Stats includes a grouped workflow-private total; usage includes workflow-private provider/model attribution. " +
 			`Choose a relevant configured preset when useful. ${presetGuidance} If no preset applies, all durable-native coding tools are enabled.`,
 		parameters: SubagentParameters,
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 		execute: async (_toolCallId, args, _signal, _onUpdate, context: DurableSubagentsContext) => {
 			try {
-				const result = args.action === "usage"
-					? { text: formatSessionUsage(collectSessionUsage(context.sessionManager.getEntries())) }
-					: await runToolAction(await getRuntime(pi, context, dependencies), args);
+				let result: Awaited<ReturnType<typeof runToolAction>>;
+
+				if (args.action === "usage") {
+					await flushActiveRuntimeUsage(context);
+					result = { text: formatSessionUsage(collectSessionUsage(context.sessionManager.getEntries())) };
+				} else {
+					result = await runToolAction(await getRuntime(pi, context, dependencies), args);
+				}
 
 				return {
 					content: [{ type: "text" as const, text: result.text }],

@@ -48,6 +48,7 @@ export interface ManagedSessionRuntime {
 	hcObserver?: HcActivityObserver;
 	telemetry?: TelemetryContext;
 	reportDisplayError(error: Error): void;
+	flushUsage?(): Promise<void>;
 	close(): Promise<void>;
 }
 
@@ -94,6 +95,7 @@ export async function openManagedSessionRuntime(
 	let herdrMonitor: HerdrAgentMonitor | undefined;
 	let observation: { detach(): void } | undefined;
 	let displayTimer: ReturnType<typeof setInterval> | undefined;
+	let usageTimer: ReturnType<typeof setInterval> | undefined;
 	let herdrFeedSubscription: ReturnType<ManagedAgentActivityFeed["subscribe"]> | undefined;
 
 	try {
@@ -192,8 +194,28 @@ export async function openManagedSessionRuntime(
 		}
 
 		let drainTail: Promise<void> = Promise.resolve();
+		let usageDrainTail: Promise<void> = Promise.resolve();
 		let isClosed = false;
 		let refreshInFlight: Promise<void> | undefined;
+
+		const drainUsage = (): Promise<void> => {
+			const previous = usageDrainTail;
+
+			usageDrainTail = (async () => {
+				try {
+					await previous;
+
+					if (isClosed) {return;}
+
+					const usageRecords = await service.completedModelUsage();
+					appendManagedModelUsage(usageRecords, sessionFile, context.sessionManager, (record) => appendSessionUsage(context, record));
+				} catch (error) {
+					if (!isClosed) {reportDisplayError(new Error(`Could not record agent usage: ${error instanceof Error ? error.message : String(error)}`));}
+				}
+			})();
+
+			return usageDrainTail;
+		};
 
 		const drainReports = (): void => {
 			const previous = drainTail;
@@ -204,12 +226,7 @@ export async function openManagedSessionRuntime(
 
 					if (isClosed) {return;}
 
-					try {
-						const usageRecords = await service.completedModelUsage();
-						appendManagedModelUsage(usageRecords, sessionFile, context.sessionManager, (record) => appendSessionUsage(context, record));
-					} catch (error) {
-						reportDisplayError(new Error(`Could not record managed-agent usage: ${error instanceof Error ? error.message : String(error)}`));
-					}
+					await drainUsage();
 
 					await deliverPendingReports(
 						() => service.pendingReports(),
@@ -255,16 +272,21 @@ export async function openManagedSessionRuntime(
 			void managedActivityFeed.refresh(); refreshDisplay();
 		}, 1000);
 		displayTimer?.unref();
+		usageTimer = setInterval(() => { void drainUsage(); }, 1000);
+		usageTimer.unref();
 		drainReports();
 
 		return {
 			sessionFile, databasePath, service, herdrMonitor, activityFeed: managedActivityFeed, hcObserver, telemetry: optInTelemetry?.context, reportDisplayError,
+			flushUsage: drainUsage,
 			async close() {
 				if (isClosed) {return;}
 
 				isClosed = true;
 
 				if (displayTimer !== undefined) {clearInterval(displayTimer);}
+
+				if (usageTimer !== undefined) {clearInterval(usageTimer);}
 
 				attachedObservation.detach(); herdrFeedSubscription?.unsubscribe();
 				await refreshInFlight;
@@ -275,7 +297,7 @@ export async function openManagedSessionRuntime(
 
 				try { await herdrMonitor?.close(); } catch (error) { reportDisplayError(error instanceof Error ? error : new Error(String(error))); }
 
-				await drainTail;
+				await Promise.all([drainTail, usageDrainTail]);
 
 				try { await managedDurable.close(); } finally { await optInTelemetry?.close(); }
 			},
@@ -290,6 +312,8 @@ export async function openManagedSessionRuntime(
 		try { await herdrMonitor?.close(); } catch { /* cleanup */ }
 
 		if (displayTimer !== undefined) {clearInterval(displayTimer);}
+
+		if (usageTimer !== undefined) {clearInterval(usageTimer);}
 
 		try { await durable?.close(); } catch { /* preserve initialization failure */ }
 

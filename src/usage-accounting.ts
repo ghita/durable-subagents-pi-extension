@@ -6,6 +6,7 @@ import type { UsageRecord } from "@earendil-works/pi-coding-agent";
 
 export interface ManagedModelUsage {
 	agentName: string;
+	category: "managed-agent" | "workflow-private";
 	sourceId: string;
 	provider: string;
 	model: string;
@@ -15,6 +16,7 @@ export interface ManagedModelUsage {
 interface ManagedAgentReference {
 	name: string;
 	conversationId: ConversationId;
+	category?: ManagedModelUsage["category"];
 }
 
 interface UsageEntryLike {
@@ -34,30 +36,34 @@ export function managedUsageFromMessage(
 	conversationId: ConversationId,
 	entryId: EntryId,
 	message: AssistantMessage,
-): ManagedModelUsage | undefined {
-	if (message.provider.length === 0 || message.model.length === 0) {return undefined;}
-
+	category: ManagedModelUsage["category"] = "managed-agent",
+	responseIndex?: number,
+): ManagedModelUsage {
 	const model = message.responseModel !== undefined && message.responseModel.length > 0
 		? message.responseModel
 		: message.model;
 
 	return {
 		agentName,
-		sourceId: `${conversationId}:${entryId}`,
-		provider: message.provider,
-		model,
+		category,
+		sourceId: `${conversationId}:${entryId}${responseIndex === undefined ? "" : `:${responseIndex}`}`,
+		provider: message.provider.length === 0 ? "unknown provider" : message.provider,
+		model: model.length === 0 ? "unknown model" : model,
 		usage: message.usage,
 	};
 }
 
-export function managedUsageFromEntry(agentName: string, conversationId: ConversationId, entry: EntryRecord): ManagedModelUsage | undefined {
-	if (!AssistantEntry.is(entry)) {return undefined;}
+export function managedUsageFromEntry(
+	agentName: string,
+	conversationId: ConversationId,
+	entry: EntryRecord,
+	category: ManagedModelUsage["category"] = "managed-agent",
+): Array<ManagedModelUsage> {
+	if (!AssistantEntry.is(entry)) {return [];}
 
-	const message = entry.model?.[0];
-
-	if (message?.role !== "assistant") {return undefined;}
-
-	return managedUsageFromMessage(agentName, conversationId, entry.id, message);
+	return (entry.model ?? []).flatMap((message, index) => message.role === "assistant"
+		? [managedUsageFromMessage(agentName, conversationId, entry.id, message, category, index === 0 ? undefined : index)]
+		: []);
 }
 
 /** Read actual assistant response usage from every managed child, retaining each response's model attribution. */
@@ -78,9 +84,7 @@ export async function collectManagedModelUsage(
 			const page = await conversation.entries({ order: "ascending" }, 256, cursor, BACKGROUND_CONTEXT);
 
 			for (const entry of page.items) {
-				const record = managedUsageFromEntry(agent.name, agent.conversationId, entry);
-
-				if (record !== undefined) {records.push(record);}
+				records.push(...managedUsageFromEntry(agent.name, agent.conversationId, entry, agent.category));
 			}
 
 			cursor = page.next;
@@ -90,8 +94,10 @@ export async function collectManagedModelUsage(
 	return records;
 }
 
-export function managedUsageNote(record: Pick<ManagedModelUsage, "agentName" | "sourceId">): string {
-	return `agent=${record.agentName}; source=${record.sourceId}`;
+export function managedUsageNote(record: Pick<ManagedModelUsage, "agentName" | "category" | "sourceId">): string {
+	return record.category === "workflow-private"
+		? `category=workflow-private; source=${record.sourceId}`
+		: `agent=${record.agentName}; source=${record.sourceId}`;
 }
 
 /** Append only to the session that owns this runtime; an owner can safely retry after it becomes active again. */

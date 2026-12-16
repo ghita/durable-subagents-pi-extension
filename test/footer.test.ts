@@ -327,6 +327,13 @@ describe("agent footer formatting", () => {
 		});
 
 		// SAFETY: Preserve the validated boundary type for this assertion.
+		const workflowPrivateUsage = {
+			type: "usage",
+			kind: "durable_subagent",
+			note: "category=workflow-private; source=child:entry",
+			usage: { input: 1234, output: 45, cacheRead: 400, cacheWrite: 100, cost: { total: 0.02 } },
+		};
+
 		const context = {
 			mode: "tui",
 			ui: { setFooter },
@@ -336,7 +343,7 @@ describe("agent footer formatting", () => {
 			getContextUsage: () => undefined,
 			sessionManager: {
 				getCwd: () => "/workspace",
-				getEntries: () => [],
+				getEntries: () => [workflowPrivateUsage],
 				getLeafId: () => null,
 				getSessionName: () => undefined,
 			},
@@ -362,6 +369,11 @@ describe("agent footer formatting", () => {
 		const firstRender = component.render(160).join("\n");
 		expect(firstRender).toContain("scout [fresh]");
 		expect(firstRender).toContain("/workspace");
+		expect(firstRender).toContain("↑1.2k");
+		expect(firstRender).toContain("↓45");
+		expect(firstRender).toContain("R400");
+		expect(firstRender).toContain("W100");
+		expect(firstRender).toContain("$0.020");
 
 		controller.wake();
 		await vi.waitFor(() => expect(requestRender).toHaveBeenCalled());
