@@ -157,9 +157,11 @@ describe("Pi extension integration", () => {
 		expect(existsSync(databasePath)).toBe(false);
 		await commands.get("agents")!.handler("help", commandContext);
 		await commands.get("agents")!.handler("presets", commandContext);
+		expect(notifications.at(-1)).toContain("Packaged defaults missing: review, scout. Run /agents install");
+		await commands.get("agents")!.handler("usage", commandContext);
+		expect(notifications.at(-1)).toContain("No model-response usage found");
 		expect(existsSync(databaseDirectory)).toBe(false);
 		expect(existsSync(databasePath)).toBe(false);
-		expect(notifications.at(-1)).toContain("Packaged defaults missing: review, scout. Run /agents install");
 		await commands.get("agents")!.handler("install", commandContext);
 		expect(notifications.at(-1)).toContain("Installed packaged presets: review, scout. Run /reload before using the newly installed presets.");
 		await commands.get("agents")!.handler("install", commandContext);
@@ -211,6 +213,9 @@ describe("Pi extension integration", () => {
 		expect(appendUsage.mock.calls[0]?.slice(0, 3)).toEqual(["durable_subagent", "faux", "faux-parent"]);
 		expect(appendUsage.mock.calls[0]?.[4]).toMatch(/^agent=analyst; source=/);
 		expect(sessionManager.getEntries().filter((entry) => entry.type === "usage")).toHaveLength(1);
+		await commands.get("agents")!.handler("usage", commandContext);
+		expect(notifications.at(-1)).toContain("AGENT ANALYST ·");
+		expect(notifications.at(-1)).toContain("faux/faux-parent");
 
 		await commands.get("agents")!.handler("list", commandContext);
 		expect(notifications.join("\n")).toContain("analyst");

@@ -71,7 +71,8 @@ export function formatHelp(presets: PresetCatalog): string {
 
 	return [
 		"/agents help | presets | install | list | status <name> | spawn <name> [--preset <id>] -- <task>",
-		"/agents send <name> <message> | stop <name> | stop --all | stats",
+		"/agents send <name> <message> | stop <name> | stop --all | stats | usage",
+		"stats shows managed-agent totals by agent; usage breaks down this session by main agent, managed agent, provider, and model.",
 		"/agents footer alwaysOn|activity",
 		"/agents workflows [list|approve|block|reset]",
 		`Cached presets: ${ids.length === 0 ? "(none)" : ids.join(", ")}`,

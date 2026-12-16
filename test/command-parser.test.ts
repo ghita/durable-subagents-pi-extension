@@ -7,6 +7,12 @@ describe("/agents command parsing", () => {
 		expect(parseAgentsCommand("workflows approve")).toEqual({ action: "workflows", args: "approve" });
 	});
 
+	it("accepts stats and session usage without arguments", () => {
+		expect(parseAgentsCommand("stats")).toEqual({ action: "stats" });
+		expect(parseAgentsCommand("usage")).toEqual({ action: "usage" });
+		expect(() => parseAgentsCommand("usage now")).toThrow(/Unexpected arguments/);
+	});
+
 	it("accepts install without arguments", () => {
 		expect(parseAgentsCommand("install")).toEqual({ action: "install" });
 		expect(() => parseAgentsCommand("install now")).toThrow(/Unexpected arguments/);
