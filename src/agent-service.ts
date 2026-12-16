@@ -88,7 +88,6 @@ function choosePreset(catalog: PresetCatalog, requestedName: string | undefined,
 
 function ensurePiState(state: PiManagedAgentsState): PiManagedAgentsState {
 	state.agents ??= {};
-	state.workflowPrivateConversationIds ??= [];
 
 	return state;
 }
@@ -128,11 +127,7 @@ export class AgentService {
 	async #piState(): Promise<PiManagedAgentsState> {
 		const snapshot = await this.harness.snapshot(PiManagedAgentsDoc, this.root.id, BACKGROUND_CONTEXT);
 
-		return {
-			agents: { ...(snapshot?.agents ?? {}) },
-			herdrPaneCreationPending: snapshot?.herdrPaneCreationPending ?? false,
-			workflowPrivateConversationIds: [...(snapshot?.workflowPrivateConversationIds ?? [])],
-		};
+		return { agents: { ...(snapshot?.agents ?? {}) }, herdrPaneCreationPending: snapshot?.herdrPaneCreationPending ?? false };
 	}
 	async #setMetadata(name: string, update: (metadata: PiManagedAgentMetadata) => void): Promise<void> {
 		await this.root.commit(async (tx) => {
@@ -164,17 +159,8 @@ export class AgentService {
 
 		const selected = choosePreset(this.presets, undefined, presetId);
 		const config = this.#agentConfiguration(selected.preset);
-		const request = await this.#runtime.spawnPrivate({ message, config });
 
-		await this.root.commit(async (tx) => {
-			const state = ensurePiState(await tx.doc(PiManagedAgentsDoc, this.root.id));
-
-			if (!state.workflowPrivateConversationIds.includes(request.conversationId)) {
-				state.workflowPrivateConversationIds.push(request.conversationId);
-			}
-		}, BACKGROUND_CONTEXT);
-
-		return request;
+		return this.#runtime.spawnPrivate({ message, config });
 	}
 
 	cancelPrivate(request: PrivateAgentRequest): Promise<void> { return this.#runtime.cancelPrivate(request); }
@@ -230,11 +216,14 @@ export class AgentService {
 		return (await this.#runtime.list()).map((agent) => ({ ...agent, presetId: metadata.agents[agent.name]?.presetId ?? null }));
 	}
 	async completedModelUsage(): Promise<Array<ManagedModelUsage>> {
-		const [agents, state] = await Promise.all([this.#runtime.list(), this.#piState()]);
+		const [agents, state] = await Promise.all([
+			this.#runtime.list(),
+			this.harness.snapshot(SubagentsDoc, this.root.id, BACKGROUND_CONTEXT),
+		]);
 
 		const references = [
 			...agents.map(({ name, conversationId }) => ({ name, conversationId })),
-			...state.workflowPrivateConversationIds.map((conversationId) => ({
+			...(state?.workflowPrivateConversations ?? []).map((conversationId) => ({
 				name: "workflow-private",
 				conversationId,
 				category: "workflow-private" as const,
@@ -261,7 +250,8 @@ export class AgentService {
 	markReportDelivered(reportId: string) { return this.#runtime.markReportDelivered(reportId); }
 	async stats(): Promise<{ total: UsageTotals; rows: Array<StatsRow> }> {
 		const stats = await this.#runtime.stats();
-		const privateConversationIds = (await this.#piState()).workflowPrivateConversationIds;
+		const state = await this.harness.snapshot(SubagentsDoc, this.root.id, BACKGROUND_CONTEXT);
+		const privateConversationIds = state?.workflowPrivateConversations ?? [];
 
 		if (privateConversationIds.length === 0) {return stats;}
 

@@ -943,6 +943,56 @@ describe("AgentService durable lifecycle", () => {
 		expect(new Set(records.map(({ sourceId }) => sourceId)).size).toBe(records.length);
 	});
 
+	it("recovers ownership when the private creation commit succeeds but its acknowledgement is lost", async () => {
+		const preset: AgentPreset = {
+			id: "workflow-interrupted-usage",
+			description: "Private preset for interruption recovery.",
+			instructions: "Return a brief useful report.",
+		};
+
+		const presets: PresetCatalog = {
+			entries: new Map([[preset.id, { preset }]]),
+			valid: new Map([[preset.id, preset]]),
+		};
+
+		const { service, harness, root } = await setup(["Persisted after lost acknowledgement."], 100_000, presets);
+		const originalCommit = root.commit.bind(root);
+		let loseFirstAcknowledgement = true;
+		const commitSpy = vi.spyOn(root, "commit");
+
+		commitSpy.mockImplementation(async (...args) => {
+			const result = await originalCommit(...args);
+
+			if (loseFirstAcknowledgement) {
+				loseFirstAcknowledgement = false;
+				throw new Error("Injected process interruption after durable commit.");
+			}
+
+			return result;
+		});
+
+		try {
+			await expect(service.spawnPrivate(preset.id, "Complete work despite the interrupted acknowledgement."))
+				.rejects.toThrow("Injected process interruption after durable commit.");
+			expect(commitSpy).toHaveBeenCalledOnce();
+		} finally {
+			commitSpy.mockRestore();
+		}
+
+		const state = await harness.snapshot(SubagentsDoc, root.id, BACKGROUND_CONTEXT);
+		const privateConversationId = state?.workflowPrivateConversations?.[0];
+
+		expect(privateConversationId).toBeDefined();
+		await vi.waitFor(async () => {
+			const records = await service.completedModelUsage();
+
+			expect(records).toEqual(expect.arrayContaining([
+				expect.objectContaining({ category: "workflow-private", provider: "faux" }),
+			]));
+		}, { timeout: 5000 });
+		expect(await service.list()).toEqual([]);
+	});
+
 	it("accounts persisted responses from multiple private conversations without requiring reports", async () => {
 		const preset: AgentPreset = {
 			id: "workflow-usage",
@@ -999,7 +1049,7 @@ describe("AgentService durable lifecycle", () => {
 		const privateRecords = records.filter(({ category }) => category === "workflow-private");
 		const stats = await service.stats();
 		const privateRow = stats.rows.find(({ name }) => name === "Workflow-private");
-		const persistedPrivateIds = (await harness.snapshot(PiManagedAgentsDoc, root.id, BACKGROUND_CONTEXT))?.workflowPrivateConversationIds;
+		const persistedPrivateIds = (await harness.snapshot(SubagentsDoc, root.id, BACKGROUND_CONTEXT))?.workflowPrivateConversations;
 
 		expect(privateRecords).toHaveLength(6);
 		expect(new Set(records.map(({ sourceId }) => sourceId)).size).toBe(records.length);

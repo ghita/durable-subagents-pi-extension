@@ -163,6 +163,7 @@ describe("independent Durable managed-agent runtime package", () => {
 			const state = await runtime.harness.snapshot(ManagedAgentsDoc, runtime.root.id, BACKGROUND_CONTEXT);
 			expect(state?.agents).toHaveProperty("same-as-workflow-label");
 			expect(Object.keys(state?.agents ?? {})).not.toContain(privateName);
+			expect(state?.workflowPrivateConversations).toContain(privateRequest.conversationId);
 			expect(Object.values(state?.reports ?? {})).toEqual(expect.arrayContaining([
 				expect.objectContaining({ agentName: privateName, requestOwner: "workflow", delivered: false }),
 			]));

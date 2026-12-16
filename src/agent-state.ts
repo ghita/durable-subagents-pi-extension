@@ -1,5 +1,5 @@
 import { defineDoc } from '@earendil-works/pi-durable';
-import type { ConversationId, JsonObject } from '@earendil-works/pi-durable';
+import type { JsonObject } from '@earendil-works/pi-durable';
 import { ManagedAgentsDoc } from '@ghita-m/pi-durable-subagents';
 import type { ManagedAgentRecord, ManagedAgentsState, ManagedReportRecord } from '@ghita-m/pi-durable-subagents';
 
@@ -24,7 +24,6 @@ export interface PiManagedAgentMetadata extends JsonObject {
 export interface PiManagedAgentsState extends JsonObject {
 	herdrPaneCreationPending: boolean | null;
 	agents: Record<string, PiManagedAgentMetadata>;
-	workflowPrivateConversationIds: Array<ConversationId>;
 }
 
 export const PiManagedAgentsDoc = defineDoc<PiManagedAgentsState>({
@@ -34,5 +33,5 @@ export const PiManagedAgentsDoc = defineDoc<PiManagedAgentsState>({
 	history: "latest" as const,
 	fork: "initial" as const,
 	checkpointWhen: () => false,
-	initial: () => ({ agents: {}, herdrPaneCreationPending: false, workflowPrivateConversationIds: [] }),
+	initial: () => ({ agents: {}, herdrPaneCreationPending: false }),
 });
