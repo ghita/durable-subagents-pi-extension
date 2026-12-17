@@ -8,11 +8,11 @@ Pi Durable Subagents is a Pi extension for managing named, reusable agents backe
   <tr>
     <td align="center" valign="top">
       <img src="docs/images/herdr-live-agent.png" alt="Herdr shows the durable-subagents workspace and a running implementation agent in the Agents list, highlighted with a callout." width="100%">
-      <em>Run a named implementation agent in the background and keep its live activity visible in Herdr. Other workspace names are blurred.</em>
+      <em>Run a named implementation agent in the background and keep its live activity visible in Herdr App.</em>
     </td>
     <td align="center" valign="top">
       <img src="docs/images/subagent-delegation.png" alt="Pi delegates work to named agents and shows their activity in separate terminal panes." width="100%">
-      <em>Delegate from the main Pi conversation and follow the child agents at work in terminal panes.</em>
+      <em>Delegate from the main Pi conversation and follow the child agents at work in Herdr TUI terminal panes.</em>
     </td>
   </tr>
 </table>
