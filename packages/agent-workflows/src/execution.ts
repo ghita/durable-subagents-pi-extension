@@ -8,9 +8,20 @@ export interface WorkflowRunOutcome {
 	result: WorkflowJsonValue | undefined;
 }
 
+/** A successful agent report with optional JSON data associated with that exact backend run. */
+export interface WorkflowAgentResult {
+	report: string;
+	data?: WorkflowJsonValue;
+}
+
 interface ValidatedAgentCall {
 	prompt: string;
 	options: WorkflowAgentOptions;
+}
+
+interface WorkflowAgentExecution {
+	report: string;
+	readData(): Promise<WorkflowJsonValue | undefined>;
 }
 
 /** Create the AbortError exposed when the workflow's signal has been aborted. */
@@ -211,7 +222,7 @@ export async function runProjectWorkflow(options: {
 		throw new Error(`No trusted project workflow named "${workflowName}" was found. List the project workflows to inspect available workflows.`);
 	}
 
-	const outcomes = new Map<string, Promise<string | null>>();
+	const outcomes = new Map<string, Promise<WorkflowAgentExecution | null>>();
 	const outstanding = new Set<WorkflowBackendRun>();
 	const pendingStarts = new Set<Promise<WorkflowBackendRun>>();
 	const cancellations = new WeakMap<WorkflowBackendRun, Promise<void>>();
@@ -255,7 +266,7 @@ export async function runProjectWorkflow(options: {
 	};
 
 	/** Start one backend run, validate its report, and track its handle for cancellation on failure or workflow cleanup. */
-	const executeAgent = async (prompt: string, agentOptions: WorkflowAgentOptions): Promise<string | null> => {
+	const executeAgent = async (prompt: string, agentOptions: WorkflowAgentOptions): Promise<WorkflowAgentExecution | null> => {
 		if (signal.aborted) {throw abortError(signal);}
 
 		const start = Promise.resolve().then(() => backend.start(prompt, agentOptions, signal));
@@ -280,9 +291,30 @@ export async function runProjectWorkflow(options: {
 
 			if (!isReport(report)) {throw new TypeError("Workflow backend reports must be text or null.");}
 
-			outstanding.delete(handle);
+			if (report === null) {
+				outstanding.delete(handle);
 
-			return report;
+				return null;
+			}
+
+			outstanding.delete(handle);
+			const completedHandle = handle;
+			let dataPromise: Promise<WorkflowJsonValue | undefined> | undefined;
+
+			return {
+				report,
+				readData() {
+					dataPromise ??= completedHandle.resultData === undefined
+						? Promise.resolve(undefined)
+						: withAbort(completedHandle.resultData(), signal).then((data) => {
+							if (data !== undefined && !isJsonValue(data)) {throw new TypeError("Workflow backend run data must be JSON-compatible.");}
+
+							return data === undefined ? undefined : copyJson(data);
+						});
+
+					return dataPromise;
+				},
+			};
 		} catch (error) {
 			if (signal.aborted) {throw abortError(signal);}
 
@@ -297,7 +329,7 @@ export async function runProjectWorkflow(options: {
 
 	/** Validate and deduplicate one agent call, sharing identical in-flight or successful outcomes in this invocation. */
 	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Dynamically loaded workflow JS can violate the declared context types.
-	const agent = (prompt: unknown, rawOptions: unknown): Promise<string | null> => {
+	const agentExecution = (prompt: unknown, rawOptions: unknown): Promise<WorkflowAgentExecution | null> => {
 		const validated = validateAgent(prompt, rawOptions);
 		const agentOptions = validated.options;
 		const key = JSON.stringify([validated.prompt, agentOptions.presetId, agentOptions.label ?? null]);
@@ -311,6 +343,22 @@ export async function runProjectWorkflow(options: {
 
 		return outcome;
 	};
+
+	/** Request host-provided run data only for workflows that explicitly opt into the extended API. */
+	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Dynamically loaded workflow JavaScript can violate TypeScript declarations.
+	const agentWithData = async (prompt: unknown, rawOptions: unknown): Promise<WorkflowAgentResult | null> => {
+		const execution = await agentExecution(prompt, rawOptions);
+
+		if (execution === null) {return null;}
+
+		const data = await execution.readData();
+
+		return data === undefined ? { report: execution.report } : { report: execution.report, data };
+	};
+
+	/** Keep the standard API text-only and avoid reading optional metadata for calls that do not request it. */
+	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Dynamically loaded workflow JavaScript can violate TypeScript declarations.
+	const agent = (prompt: unknown, rawOptions: unknown): Promise<string | null> => agentExecution(prompt, rawOptions).then((result) => result?.report ?? null);
 
 	/** Run workflow thunks concurrently and return results in input order, nulling ordinary failures and propagating fatal ones. */
 	const parallel = async <T>(calls: ReadonlyArray<() => T | Promise<T>>): Promise<Array<T | null>> => {
@@ -332,7 +380,7 @@ export async function runProjectWorkflow(options: {
 		return values.map(({ value }) => value);
 	};
 
-	const context: WorkflowContext = { signal, agent, parallel };
+	const context: WorkflowContext = { signal, agent, agentWithData, parallel };
 
 	try {
 		const returned: unknown = await withAbort(Promise.resolve(definition.run(args, context)), signal);

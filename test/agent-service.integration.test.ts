@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { AgentDoc, AssistantEntry, createRegistry, defineTask, LiveDoc, UserEntry, Harness, UsageDoc } from '@earendil-works/pi-durable';
 import type { ModelRef, Extension } from '@earendil-works/pi-durable';
@@ -54,6 +55,7 @@ async function setup(
 	codemodeExtension?: Extension,
 	publicToolsExtension?: Extension,
 	skills: ReadonlyArray<Skill> = [],
+	scriptedResponses?: Array<AssistantMessage>,
 ) {
 	const directory = await mkdtemp(join(tmpdir(), "durable-subagents-integration-"));
 	directories.push(directory);
@@ -64,7 +66,7 @@ async function setup(
 		models: [{ id: "faux-parent" }, { id: "faux-pinned" }, { id: "faux-new-parent" }],
 	});
 
-	faux.setResponses(responses.map((text) => fauxAssistantMessage(text)));
+	faux.setResponses(scriptedResponses ?? responses.map((text) => fauxAssistantMessage(text)));
 	const models = createModels();
 	models.setProvider(faux.provider);
 	const durableRegistry = createRegistry();
@@ -971,6 +973,40 @@ Keep the exact source URL and qualify unsupported findings.
 		expect(privateAgent?.extensions.map((extension) => extension.name)).toEqual(["durable-public-tools"]);
 		expect(privateConfig?.instructions).toContain("Keep the exact source URL and qualify unsupported findings.");
 		expect(privateConfig?.instructions).toContain(skills[0]?.baseDir);
+	});
+
+	it("returns only actual per-request web_search tool results as workflow source metadata", async () => {
+		const searchResponse = {
+			query: "credible evidence",
+			results: [{ title: "Verified source", url: "https://actual.example/result", content: "Returned by the mocked search provider." }],
+		};
+
+		const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(JSON.stringify(searchResponse), { status: 200 }));
+		const publicTools = createDurableToolsExtension({ tavilyApiKey: "fixture-key", fetch });
+
+		const preset: AgentPreset = {
+			id: "researcher",
+			description: "Search using the public web tool.",
+			instructions: "Research and report.",
+			tools: ["web_search"],
+		};
+
+		const presets: PresetCatalog = { entries: new Map([[preset.id, { preset }]]), valid: new Map([[preset.id, preset]]) };
+
+		const { service, harness } = await setup([], 100_000, presets, undefined, undefined, publicTools, [], [
+			fauxAssistantMessage(fauxToolCall("web_search", { query: "credible evidence" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("Report text may mention https://invented.example/fabricated, but that is not a search result."),
+		]);
+
+		const request = await service.spawnPrivate(preset.id, "Find sources.");
+		await harness.waitForTask(request.reporterTaskId, BACKGROUND_CONTEXT);
+		const report = await service.waitForPrivateReport(request);
+		const searchResults = await service.privateWebSearchResults(request);
+
+		expect(report?.text).toContain("https://invented.example/fabricated");
+		expect(searchResults).toEqual([searchResponse]);
+		expect(searchResults).not.toContainEqual(expect.objectContaining({ url: "https://invented.example/fabricated" }));
+		expect(fetch).toHaveBeenCalledTimes(1);
 	});
 
 	it("fails unavailable tool and skill selections before managed-agent creation", async () => {

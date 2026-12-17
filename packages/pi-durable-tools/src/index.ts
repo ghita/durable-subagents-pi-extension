@@ -89,7 +89,7 @@ export function createWebSearchTool(options: {
 
 				const output = { query: query.slice(0, MAX_QUERY), results };
 
-				return { output: [{ type: "text" as const, text: JSON.stringify(output) }], structuredOutput: output };
+				return { output: [{ type: "text" as const, text: JSON.stringify(output) }], structuredOutput: output, details: output };
 			} catch (error) {
 				if (context.abortSignal?.aborted) {throw error;}
 

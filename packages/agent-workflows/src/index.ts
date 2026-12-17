@@ -5,6 +5,7 @@ export { defineWorkflow } from "./project-workflows.ts";
 export type {
 	ProjectWorkflowListing,
 	WorkflowAgentOptions,
+	WorkflowAgentResult,
 	WorkflowApprovalPrompt,
 	WorkflowBackend,
 	WorkflowBackendRun,

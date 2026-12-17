@@ -88,6 +88,8 @@ To get this guide's location from the `agent_workflow` tool, call it with `{"act
 
 `ctx.agent(prompt, { presetId, label? })` creates a private, preset-backed one-shot subagent and waits for that request's text report. `presetId` is required. `label` is an optional descriptive identity, not an address or a follow-up handle. Every distinct call gets independent work; a workflow call never reuses or changes an ordinary managed agent, even when its label matches that agent's name. Private workflow subagents and their reports do not appear in ordinary agent listing, lookup, `send`, or chat steering.
 
+`ctx.agentWithData(prompt, options)` performs the same blocking request and returns `{ report, data? }`, where `data` is optional JSON supplied by the backend for that exact run. It is not parsed from the agent's text. Use it when a host can attach verifiable per-call metadata; ordinary `ctx.agent()` remains text-only.
+
 Identical calls in one run share their execution and outcome, including concurrent calls and ordinary failures that resolve to `null`. Identity is the prompt plus `{ presetId, label }`; choose a different label for an independent attempt with the same prompt and preset. Each workflow run starts fresh and shares no subagent conversation or memoized result with another run.
 
 An ordinary per-agent failure or missing report resolves to `null` whether or not the call is inside `ctx.parallel`. Invalid arguments, cancellation, and hard Durable runtime failures reject instead of becoming `null`. `ctx.parallel(thunks)` runs calls concurrently, waits for all of them, and preserves successful sibling results when an ordinary per-item failure happens. Cancellation stops unfinished subagents owned by that run, including a subagent whose spawn was still in progress. Workflow-awaited reports are consumed by the workflow and are never delivered as ordinary steering messages, including if they arrive after cancellation. Use `value !== null` when filtering parallel results so valid `false`, `0`, or empty strings are preserved.
@@ -96,7 +98,7 @@ See [`examples/workflows/compare-reports.ts`](../examples/workflows/compare-repo
 
 ## Copyable web-research workflow
 
-The repository also includes [`examples/workflows/web-research.ts`](../examples/workflows/web-research.ts), a blocking workflow that runs at most three preset-backed investigators in parallel, retains successful reports when a sibling fails, then runs a synthesis stage. It returns one JSON-compatible result. Citations are restricted to URLs recorded in the investigators' `SEARCH_SOURCES_JSON` lines; the final synthesis is stripped of URLs outside that set. The included [`researcher` preset](../presets/researcher.md) opts into `web_search` and the `search-method` skill.
+The repository also includes [`examples/workflows/web-research.ts`](../examples/workflows/web-research.ts), a blocking workflow that runs at most three preset-backed investigators in parallel, retains successful reports when a sibling fails, then runs a synthesis stage. It returns one JSON-compatible result. Citations are restricted to URLs extracted from actual `web_search` tool results associated with each investigator call; model-authored source lists are not trusted, and the final synthesis is stripped of URLs outside that set. The included [`researcher` preset](../presets/researcher.md) opts into `web_search` and the `search-method` skill.
 
 To try it in a project:
 

@@ -49,6 +49,7 @@ describe("Durable Tavily web_search package", () => {
 		expect(structured.results[0]?.title).toHaveLength(200);
 		expect(structured.results[0]?.url.length).toBeLessThanOrEqual(2048);
 		expect(structured.results[0]?.content).toHaveLength(1200);
+		expect(result.details).toEqual(structured);
 		expect(JSON.stringify(result.output)).not.toContain("This generated answer");
 		expect(JSON.stringify(result)).not.toContain("secret-fixture");
 	});

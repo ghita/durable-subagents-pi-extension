@@ -1,3 +1,4 @@
+import type { JsonValue } from "@earendil-works/chord/json";
 import type { ManagedReportRecord, PrivateAgentRequest } from "@ghita-m/pi-durable-subagents";
 import type { WorkflowAgentOptions, WorkflowBackend, WorkflowBackendRun } from "@ghita-m/agent-workflows";
 
@@ -5,6 +6,7 @@ export interface DurableWorkflowAgentService {
 	spawnPrivate?: (presetId: string, prompt: string) => Promise<PrivateAgentRequest>;
 	cancelPrivate?: (request: PrivateAgentRequest) => Promise<void>;
 	waitForPrivateReport?: (request: PrivateAgentRequest) => Promise<ManagedReportRecord | undefined>;
+	privateWebSearchResults?: (request: PrivateAgentRequest) => Promise<Array<JsonValue>>;
 }
 
 function isObject(value: unknown): value is { name?: unknown; code?: unknown; message?: unknown } {
@@ -31,6 +33,7 @@ export function createDurableWorkflowBackend(service: DurableWorkflowAgentServic
 	const spawnPrivate = service.spawnPrivate?.bind(service);
 	const cancelPrivate = service.cancelPrivate?.bind(service);
 	const waitForPrivateReport = service.waitForPrivateReport?.bind(service);
+	const privateWebSearchResults = service.privateWebSearchResults?.bind(service);
 
 	if (spawnPrivate === undefined || cancelPrivate === undefined || waitForPrivateReport === undefined) {
 		throw new Error("Private workflow subagents are unavailable in this runtime.");
@@ -71,6 +74,7 @@ export function createDurableWorkflowBackend(service: DurableWorkflowAgentServic
 						return null;
 					}
 				},
+				async resultData() {return await privateWebSearchResults?.(request);},
 				cancel,
 			};
 		},

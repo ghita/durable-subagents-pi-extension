@@ -41,6 +41,7 @@ async function approvedExample() {
 
 function fakeBackend() {
 	const calls: Array<{ prompt: string; options: WorkflowAgentOptions }> = [];
+	const dataReads: Array<string | undefined> = [];
 	let activeReports = 0;
 	let maximumConcurrentReports = 0;
 
@@ -59,20 +60,30 @@ function fakeBackend() {
 						if (options.label === "investigator 2") {return null;}
 
 						if (options.label === "research synthesis") {
-							return "Finding supported by evidence https://search.example/source-1 and unsupported claim https://hallucinated.example/bad.";
+							return "Finding supported by evidence https://search.example/source-1 and unsupported citations https://hallucinated.example/bad https://invented.example/fabricated.";
 						}
 
-						const index = options.label === "investigator 1" ? "1" : "3";
-
-						return `Evidence from researcher ${index}.\nSEARCH_SOURCES_JSON: ["https://search.example/source-${index}"]`;
+						return `Evidence from ${options.label}; the model claims https://invented.example/fabricated is a source.\nSEARCH_SOURCES_JSON: ["https://invented.example/fabricated"]`;
 					} finally {activeReports--;}
+				},
+				async resultData() {
+					dataReads.push(options.label);
+
+					if (options.label === "research synthesis" || options.label === "investigator 2") {return undefined;}
+
+					const index = options.label === "investigator 1" ? "1" : "3";
+
+					return [{
+						query: `verified query ${index}`,
+						results: [{ title: `Verified result ${index}`, url: `https://search.example/source-${index}`, content: `Actual web_search result ${index}` }],
+					}];
 				},
 				async cancel() {},
 			};
 		},
 	};
 
-	return { backend, calls, maximumConcurrentReports: () => maximumConcurrentReports };
+	return { backend, calls, dataReads, maximumConcurrentReports: () => maximumConcurrentReports };
 }
 
 afterEach(async () => {
@@ -80,7 +91,7 @@ afterEach(async () => {
 });
 
 describe("copyable blocking web-research workflow", () => {
-	it("validates arguments, bounds fan-out, preserves successful reports, and limits citations to search URLs", async () => {
+	it("validates arguments, bounds fan-out, preserves partial reports, and excludes model-invented source URLs", async () => {
 		const { projectDirectory, agentDirectory } = await approvedExample();
 		const fake = fakeBackend();
 
@@ -101,16 +112,22 @@ describe("copyable blocking web-research workflow", () => {
 		]);
 		expect(fake.calls[0]?.prompt).toContain("Suggested search count is guidance only");
 		expect(fake.calls[3]?.options).toEqual({ presetId: "review", label: "research synthesis" });
+		expect(fake.dataReads).toEqual(["investigator 1", "investigator 3"]);
+		const synthesisPrompt = fake.calls[3]?.prompt ?? "";
+		const allowedSourceSection = synthesisPrompt.split("Allowed citation URLs, extracted from the investigators' actual web_search tool results (the only URLs you may cite):\n")[1]?.split("\n\nCite claims")[0] ?? "";
+		expect(allowedSourceSection).toContain("https://search.example/source-1");
+		expect(allowedSourceSection).not.toContain("https://invented.example/fabricated");
 		expect(Value.Check(WebResearchResultSchema, result.result)).toBe(true);
 		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
 		expect(workflowResult).toMatchObject({
 			question: "What is the evidence?",
-			investigatorReports: expect.arrayContaining([expect.stringContaining("Evidence from researcher 1"), expect.stringContaining("Evidence from researcher 3")]),
+			investigatorReports: expect.arrayContaining([expect.stringContaining("Evidence from investigator 1"), expect.stringContaining("Evidence from investigator 3")]),
 			sources: ["https://search.example/source-1", "https://search.example/source-3"],
 		});
 		const report = workflowResult.report ?? "";
 		expect(report).toContain("https://search.example/source-1");
 		expect(report).not.toContain("https://hallucinated.example/bad");
+		expect(report).not.toContain("https://invented.example/fabricated");
 		expect(report).toContain("unsupported source omitted");
 
 		const invalid = fakeBackend();

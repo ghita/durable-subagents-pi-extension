@@ -4,7 +4,9 @@ import { lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, writeF
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { importWorkflowModuleSnapshots, runInWorkflowSnapshot } from "./module-loader.ts";
 import { runProjectWorkflow } from "./execution.ts";
-import type { WorkflowRunOutcome } from "./execution.ts";
+import type { WorkflowAgentResult, WorkflowJsonValue, WorkflowRunOutcome } from "./execution.ts";
+
+export type { WorkflowAgentResult } from "./execution.ts";
 
 const WORKFLOW_TRUST_FILENAME = "project-workflow-trust.json";
 const WORKFLOW_TRUST_SCHEMA_VERSION = 1;
@@ -21,6 +23,8 @@ export interface WorkflowContext {
 	signal: AbortSignal;
 	/** Start one backend run and return its text report, or null when no usable report exists. */
 	agent(prompt: string, options: WorkflowAgentOptions): Promise<string | null>;
+	/** Start one backend run and return its report with optional host-provided, call-associated JSON data. */
+	agentWithData(prompt: string, options: WorkflowAgentOptions): Promise<WorkflowAgentResult | null>;
 	/** Run calls concurrently; ordinary per-call failures are returned as null. */
 	parallel<T>(calls: ReadonlyArray<() => T | Promise<T>>): Promise<Array<T | null>>;
 }
@@ -371,6 +375,8 @@ export interface ProjectWorkflowListing extends WorkflowControlResult {
 export interface WorkflowBackendRun {
 	/** Resolve to a text report, null when no usable report exists, or reject on failure. */
 	waitForReport(): Promise<string | null>;
+	/** Optional structured data owned by this backend handle and this single run; read after its report settles. */
+	resultData?(): Promise<WorkflowJsonValue | undefined>;
 	/** Idempotently cancel only this handle's run. */
 	cancel(): Promise<void>;
 }
