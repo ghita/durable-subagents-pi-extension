@@ -21,6 +21,7 @@ import { deliverPendingReports, deliverPiReportWithTelemetry, hasPiReportEntry }
 import { createOptInTelemetry } from './telemetry.ts';
 import type { OptInTelemetry } from './telemetry.ts';
 import { appendManagedModelUsage } from "./usage-accounting.ts";
+import { createCoalescingDrain } from "./coalescing-drain.ts";
 
 export { durableDatabasePath, requireSessionFile } from "./storage-path.ts";
 
@@ -48,6 +49,8 @@ export interface ManagedSessionRuntime {
 	hcObserver?: HcActivityObserver;
 	telemetry?: TelemetryContext;
 	reportDisplayError(error: Error): void;
+	flushUsage?(): Promise<void>;
+	subscribeUsageAppended?(listener: () => void): () => void;
 	close(): Promise<void>;
 }
 
@@ -94,6 +97,7 @@ export async function openManagedSessionRuntime(
 	let herdrMonitor: HerdrAgentMonitor | undefined;
 	let observation: { detach(): void } | undefined;
 	let displayTimer: ReturnType<typeof setInterval> | undefined;
+	let usageTimer: ReturnType<typeof setInterval> | undefined;
 	let herdrFeedSubscription: ReturnType<ManagedAgentActivityFeed["subscribe"]> | undefined;
 
 	try {
@@ -192,8 +196,28 @@ export async function openManagedSessionRuntime(
 		}
 
 		let drainTail: Promise<void> = Promise.resolve();
+		let isClosing = false;
 		let isClosed = false;
 		let refreshInFlight: Promise<void> | undefined;
+		const usageAppendedListeners = new Set<() => void>();
+
+		const drainUsage = createCoalescingDrain(async () => {
+			try {
+				if (isClosed) {return;}
+
+				const usageRecords = await service.completedModelUsage();
+				const appended = appendManagedModelUsage(usageRecords, sessionFile, context.sessionManager, (record) => appendSessionUsage(context, record));
+
+				if (appended > 0) {
+					for (const listener of usageAppendedListeners) {
+						try { listener(); }
+						catch (error) { reportDisplayError(error instanceof Error ? error : new Error(String(error))); }
+					}
+				}
+			} catch (error) {
+				if (!isClosed) {reportDisplayError(new Error(`Could not record agent usage: ${error instanceof Error ? error.message : String(error)}`));}
+			}
+		});
 
 		const drainReports = (): void => {
 			const previous = drainTail;
@@ -202,14 +226,11 @@ export async function openManagedSessionRuntime(
 				try {
 					await previous;
 
-					if (isClosed) {return;}
+					if (isClosing || isClosed) {return;}
 
-					try {
-						const usageRecords = await service.completedModelUsage();
-						appendManagedModelUsage(usageRecords, sessionFile, context.sessionManager, (record) => appendSessionUsage(context, record));
-					} catch (error) {
-						reportDisplayError(new Error(`Could not record managed-agent usage: ${error instanceof Error ? error.message : String(error)}`));
-					}
+					await drainUsage();
+
+					if (isClosing || isClosed) {return;}
 
 					await deliverPendingReports(
 						() => service.pendingReports(),
@@ -218,7 +239,7 @@ export async function openManagedSessionRuntime(
 								getEntries: () => context.sessionManager.getEntries(),
 								sendMessage: (message, options) => pi.sendMessage(message, options),
 								waitForRecorded: async (reportId) => {
-									while (!isClosed) {
+									while (!isClosing && !isClosed) {
 										if (hasPiReportEntry(context.sessionManager.getEntries(), reportId)) {return true;}
 
 										await new Promise<void>((resolve) => { setTimeout(resolve, 50); });
@@ -236,7 +257,7 @@ export async function openManagedSessionRuntime(
 		};
 
 		const refreshDisplay = (): void => {
-			if (isClosed || herdrMonitor === undefined || refreshInFlight !== undefined) {return;}
+			if (isClosing || isClosed || herdrMonitor === undefined || refreshInFlight !== undefined) {return;}
 
 			refreshInFlight = (async () => {
 				try { await herdrMonitor.refresh(); }
@@ -255,16 +276,28 @@ export async function openManagedSessionRuntime(
 			void managedActivityFeed.refresh(); refreshDisplay();
 		}, 1000);
 		displayTimer?.unref();
+		usageTimer = setInterval(() => { void drainUsage(); }, 1000);
+		usageTimer.unref();
 		drainReports();
 
 		return {
 			sessionFile, databasePath, service, herdrMonitor, activityFeed: managedActivityFeed, hcObserver, telemetry: optInTelemetry?.context, reportDisplayError,
-			async close() {
-				if (isClosed) {return;}
+			flushUsage: drainUsage,
+			subscribeUsageAppended(listener) {
+				if (isClosing || isClosed) {return () => undefined;}
 
-				isClosed = true;
+				usageAppendedListeners.add(listener);
+
+				return () => { usageAppendedListeners.delete(listener); };
+			},
+			async close() {
+				if (isClosing || isClosed) {return;}
+
+				isClosing = true;
 
 				if (displayTimer !== undefined) {clearInterval(displayTimer);}
+
+				if (usageTimer !== undefined) {clearInterval(usageTimer);}
 
 				attachedObservation.detach(); herdrFeedSubscription?.unsubscribe();
 				await refreshInFlight;
@@ -276,6 +309,13 @@ export async function openManagedSessionRuntime(
 				try { await herdrMonitor?.close(); } catch (error) { reportDisplayError(error instanceof Error ? error : new Error(String(error))); }
 
 				await drainTail;
+				await drainUsage();
+				// If the first call joined a scan already in flight at shutdown, run once more
+				// after it settles so responses committed during that scan are included.
+				await drainUsage();
+				isClosed = true;
+				isClosing = false;
+				usageAppendedListeners.clear();
 
 				try { await managedDurable.close(); } finally { await optInTelemetry?.close(); }
 			},
@@ -290,6 +330,8 @@ export async function openManagedSessionRuntime(
 		try { await herdrMonitor?.close(); } catch { /* cleanup */ }
 
 		if (displayTimer !== undefined) {clearInterval(displayTimer);}
+
+		if (usageTimer !== undefined) {clearInterval(usageTimer);}
 
 		try { await durable?.close(); } catch { /* preserve initialization failure */ }
 

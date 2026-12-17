@@ -407,6 +407,13 @@ export class AgentFooterController {
 		void this.#refresh();
 	}
 
+	sessionUsageUpdated(): void {
+		if (this.#disposed) {return;}
+
+		parentUsageCache.delete(this.context);
+		this.wake();
+	}
+
 	dispose(): void {
 		if (this.#disposed) {return;}
 

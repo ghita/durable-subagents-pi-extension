@@ -1,8 +1,9 @@
 /**
  * Session attribution combines two transcript sources without conflating them:
  * - Main-agent usage comes from assistant message entries.
- * - Managed-agent usage comes from appended `type: "usage"` entries with
- *   `kind: "durable_subagent"`; their note identifies the agent that reported it.
+ * - Named managed-agent and workflow-private usage comes from appended `type: "usage"`
+ *   entries with `kind: "durable_subagent"`; their notes identify named agents or the
+ *   workflow-private category.
  * Other usage entries and session-maintenance model calls stay in separate groups.
  */
 import type { Usage } from "@earendil-works/pi-ai";
@@ -95,6 +96,8 @@ function add(target: DetailedUsageTotals, source: DetailedUsageTotals): void {
 
 function ownerForUsage(entry: Extract<SessionEntry, { type: "usage" }>): string {
 	if (entry.kind !== "durable_subagent") {return "Other session usage";}
+
+	if (/(?:^|;\s*)category=workflow-private(?:;|$)/.test(entry.note ?? "")) {return "Workflow-private agents";}
 
 	const agent = entry.note?.match(/(?:^|;\s*)agent=([^;]+)/)?.[1]?.trim();
 

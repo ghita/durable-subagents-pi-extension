@@ -45,6 +45,8 @@ export interface ManagedAgentsState extends JsonObject {
 	agents: Record<string, ManagedAgentRecord>;
 	/** Reports keyed by stable report ID. Delivered reports remain in this map. */
 	reports: Record<string, ManagedReportRecord>;
+	/** Workflow-private child conversations, recorded atomically with their creation. */
+	workflowPrivateConversations: Array<ConversationId>;
 }
 
 /** Current schema version for {@link ManagedAgentsDoc}. */
@@ -58,5 +60,5 @@ export const ManagedAgentsDoc = defineDoc<ManagedAgentsState>({
 	history: "latest" as const,
 	fork: "initial" as const,
 	checkpointWhen: () => false,
-	initial: () => ({ agents: {}, reports: {} }),
+	initial: () => ({ agents: {}, reports: {}, workflowPrivateConversations: [] }),
 });

@@ -185,9 +185,13 @@ export function orderStatsRows(rows: ReadonlyArray<StatsRow>): Array<StatsRow> {
 	return [...rows].sort((a, b) => b.usage.cost - a.usage.cost || a.name.localeCompare(b.name));
 }
 
-function ensureStateContract(state: ManagedAgentsState): ManagedAgentsState { state.agents ??= {}; state.reports ??= {};
+function ensureStateContract(state: ManagedAgentsState): ManagedAgentsState {
+	state.agents ??= {};
+	state.reports ??= {};
+	state.workflowPrivateConversations ??= [];
 
- return state; }
+	return state;
+}
 
 function isRequestWithId(value: unknown): value is { requestId: string } {
 	return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -300,7 +304,11 @@ export class ManagedAgentService {
 	async #state(): Promise<ManagedAgentsState> {
 		const snapshot = await this.harness.snapshot(ManagedAgentsDoc, this.root.id, BACKGROUND_CONTEXT);
 
-		return { agents: { ...(snapshot?.agents ?? {}) }, reports: { ...(snapshot?.reports ?? {}) } };
+		return {
+			agents: { ...(snapshot?.agents ?? {}) },
+			reports: { ...(snapshot?.reports ?? {}) },
+			workflowPrivateConversations: [...(snapshot?.workflowPrivateConversations ?? [])],
+		};
 	}
 
 	/**
@@ -384,7 +392,11 @@ export class ManagedAgentService {
 
 				const reporterTaskId = await tx.createTask(AgentReporter, reporterInput, { ownership: { kind: "conversation" }, background: true });
 
-				if (!privateRequest) {
+				if (privateRequest) {
+					state.workflowPrivateConversations ??= [];
+
+					if (!state.workflowPrivateConversations.includes(child.id)) {state.workflowPrivateConversations.push(child.id);}
+				} else {
 					state.agents[name] = {
 						conversationId: child.id, incomingCount: 1, outgoingCount: 0, latestTask: request.message, fresh: true,
 						reporterTaskIds: [reporterTaskId], workReporterTaskIds: [reporterTaskId], workKey: operationId, workStart: null,

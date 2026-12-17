@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { DurableSubagentsContext, DurableSubagentsPi, DurableSubagentsTool } from "../src/index.ts";
+import { AgentFooterController } from "../src/footer.ts";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -232,6 +233,8 @@ describe("Pi extension integration", () => {
 		expect(notifications.at(-1)).toContain("always on");
 		await commands.get("agents")!.handler("footer activity", commandContext);
 		expect(notifications.at(-1)).toContain("activity");
+		await commands.get("agents")!.handler("footer alwaysOn", commandContext);
+		expect(notifications.at(-1)).toContain("always on");
 
 		const nextModel = providerModels.getModel(model.provider, "faux-next")!;
 		contextState.model = nextModel;
@@ -255,20 +258,40 @@ describe("Pi extension integration", () => {
 		expect(appendUsage.mock.calls[1]?.[4]).toMatch(/^agent=analyst; source=/);
 		expect(sessionManager.getEntries().filter((entry) => entry.type === "usage")).toHaveLength(2);
 
-		faux.appendResponses([
-			fauxAssistantMessage("The left workflow report."),
-			fauxAssistantMessage("The right workflow report."),
-			fauxAssistantMessage("The reused left workflow report."),
-			fauxAssistantMessage("The reused right workflow report."),
-		]);
-		setStatus.mockClear();
-		await commands.get("agents")!.handler('workflows run\tworkflow-integration {"topic":"blocking command"}', commandContext);
-		expect(setStatus).toHaveBeenCalledWith("durable-subagents-workflow", expect.stringContaining("Workflow workflow-integration"));
-		expect(setStatus).toHaveBeenLastCalledWith("durable-subagents-workflow", undefined);
-		expect(notifications).toContain('Workflow "workflow-integration" started; progress is shown in the footer.');
-		expect(notifications.at(-1)).toContain('"topic":"blocking command"');
-		expect(notifications.at(-1)).toContain("The left workflow report.");
-		expect(notifications.at(-1)).toContain("The right workflow report.");
+		const usageUpdated = vi.spyOn(AgentFooterController.prototype, "sessionUsageUpdated");
+
+		try {
+			faux.appendResponses([
+				fauxAssistantMessage("The left workflow report."),
+				fauxAssistantMessage("The right workflow report."),
+				fauxAssistantMessage("The reused left workflow report."),
+				fauxAssistantMessage("The reused right workflow report."),
+			]);
+			setStatus.mockClear();
+			await commands.get("agents")!.handler('workflows run\tworkflow-integration {"topic":"blocking command"}', commandContext);
+			expect(setStatus).toHaveBeenCalledWith("durable-subagents-workflow", expect.stringContaining("Workflow workflow-integration"));
+			expect(setStatus).toHaveBeenLastCalledWith("durable-subagents-workflow", undefined);
+			expect(notifications).toContain('Workflow "workflow-integration" started; progress is shown in the footer.');
+			expect(notifications.at(-1)).toContain('"topic":"blocking command"');
+			expect(notifications.at(-1)).toContain("The left workflow report.");
+			expect(notifications.at(-1)).toContain("The right workflow report.");
+			const firstWorkflowUsageDeadline = Date.now() + 5000;
+
+			while (sessionManager.getEntries().filter((entry) => entry.type === "usage").length < 4 && Date.now() < firstWorkflowUsageDeadline) {
+				await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
+			}
+
+			expect(sessionManager.getEntries().filter((entry) => entry.type === "usage")).toHaveLength(4);
+			expect(usageUpdated).toHaveBeenCalled();
+		} finally {
+			usageUpdated.mockRestore();
+		}
+
+		await commands.get("agents")!.handler("usage", commandContext);
+		expect(notifications.at(-1)).toContain("WORKFLOW-PRIVATE AGENTS · 2 responses");
+		expect(notifications.at(-1)).toContain("faux/faux-parent");
+		await commands.get("agents")!.handler("stats", commandContext);
+		expect(notifications.at(-1)).toContain("Workflow-private — $");
 		await new Promise<void>((resolve) => { setTimeout(resolve, 200); });
 		expect(messages).toHaveLength(2);
 
@@ -301,6 +324,13 @@ describe("Pi extension integration", () => {
 			text: expect.stringContaining("The reused left workflow report."),
 		});
 		expect(workflowToolResult.details).toMatchObject({ workflowName: "workflow-integration", completed: true, hasResult: true });
+		const secondWorkflowUsageDeadline = Date.now() + 5000;
+
+		while (sessionManager.getEntries().filter((entry) => entry.type === "usage").length < 6 && Date.now() < secondWorkflowUsageDeadline) {
+			await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
+		}
+
+		expect(sessionManager.getEntries().filter((entry) => entry.type === "usage")).toHaveLength(6);
 		await new Promise<void>((resolve) => { setTimeout(resolve, 200); });
 		expect(messages).toHaveLength(2);
 		await commands.get("agents")!.handler("list", commandContext);
@@ -312,8 +342,20 @@ describe("Pi extension integration", () => {
 		await handlers.get("session_shutdown")?.[0]?.({ type: "session_shutdown", reason: "quit" }, context);
 		await handlers.get("session_start")?.[0]?.({ type: "session_start", reason: "resume" }, context);
 		expect(existsSync(databasePath)).toBe(true);
+		const resumedUsageDeadline = Date.now() + 5000;
+
+		while (sessionManager.getEntries().filter((entry) => entry.type === "usage").length < 6 && Date.now() < resumedUsageDeadline) {
+			await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
+		}
+
+		expect(sessionManager.getEntries().filter((entry) => entry.type === "usage")).toHaveLength(6);
 		await commands.get("agents")!.handler("list", commandContext);
 		expect(notifications.at(-1)).toContain("analyst");
+		expect(notifications.at(-1)).not.toContain("workflow-right");
+		await commands.get("agents")!.handler("stats", commandContext);
+		expect(notifications.at(-1)).toContain("Workflow-private — $");
+		await commands.get("agents")!.handler("usage", commandContext);
+		expect(notifications.at(-1)).toContain("WORKFLOW-PRIVATE AGENTS · 4 responses");
 		faux.appendResponses([fauxAssistantMessage("Recovered after reopening the existing sidecar.")]);
 		await commands.get("agents")!.handler("send analyst Continue after resuming.", commandContext);
 		const resumedDeadline = Date.now() + 5000;
@@ -324,9 +366,10 @@ describe("Pi extension integration", () => {
 		expect(messages[2]?.message).toMatchObject({
 			content: expect.stringContaining("Recovered after reopening the existing sidecar."),
 		});
-		expect(appendUsage).toHaveBeenCalledTimes(3);
-		const usageNotes = appendUsage.mock.calls.map(([, , , , note]) => note);
-		expect(new Set(usageNotes).size).toBe(3);
+		const resumedUsageNotes = appendUsage.mock.calls.map(([, , , , note]) => note);
+		expect(appendUsage).toHaveBeenCalledTimes(7);
+		expect(new Set(resumedUsageNotes).size).toBe(7);
+		expect(resumedUsageNotes.filter((note) => note?.startsWith("category=workflow-private; source="))).toHaveLength(4);
 		// Even a stale UI throwing while shutdown runs must not poison
 		// runtime shutdown (Durable and telemetry still need their cleanup).
 		const originalNotify = ui.notify;

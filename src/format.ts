@@ -21,9 +21,9 @@ export function formatAgentList(agents: ReadonlyArray<AgentSummary>): string {
 }
 
 export function formatStats(total: UsageTotals, rows: ReadonlyArray<StatsRow>): string {
-	const header = `Managed-agent total: cost ${money(total.cost)}; ${tokenLine(total)} (provider-reported and catalog-estimated costs may be mixed).`;
+	const header = `Managed-agent + workflow-private total: cost ${money(total.cost)}; ${tokenLine(total)} (provider-reported and catalog-estimated costs may be mixed).`;
 
-	if (rows.length === 0) {return `${header}\nNo managed-agent usage recorded.`;}
+	if (rows.length === 0) {return `${header}\nNo managed-agent or workflow-private usage recorded.`;}
 
 	return [header, ...rows.map(({ name, usage }) => `${name} — ${money(usage.cost)}; ${tokenLine(usage)}`)].join("\n");
 }
@@ -72,7 +72,7 @@ export function formatHelp(presets: PresetCatalog): string {
 	return [
 		"/agents help | presets | install | list | status <name> | spawn <name> [--preset <id>] -- <task>",
 		"/agents send <name> <message> | stop <name> | stop --all | stats | usage",
-		"stats shows managed-agent totals by agent; usage breaks down this session by main agent, managed agent, provider, and model.",
+		"stats shows named managed-agent totals plus workflow-private usage; usage breaks down this session by main agent, named agent, workflow-private agents, provider, and model.",
 		"/agents footer alwaysOn|activity",
 		"/agents workflows [list|approve|block|reset]",
 		`Cached presets: ${ids.length === 0 ? "(none)" : ids.join(", ")}`,

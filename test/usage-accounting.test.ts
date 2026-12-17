@@ -9,7 +9,8 @@ import { appendManagedModelUsage, managedUsageFromMessage } from "../src/usage-a
 const storage = new MemoryStorage();
 const conversationId = await storage.mintId<ConversationId>();
 
-const [analystEntryId, reviewerEntryId] = await Promise.all([
+const [analystEntryId, reviewerEntryId, privateEntryId] = await Promise.all([
+	storage.mintId<EntryId>(),
 	storage.mintId<EntryId>(),
 	storage.mintId<EntryId>(),
 ]);
@@ -61,6 +62,7 @@ describe("managed-agent Pi usage accounting", () => {
 		const candidates = [
 			requiredUsageRecord("analyst", analystEntryId, "provider-a", "model-a", 10),
 			requiredUsageRecord("reviewer", reviewerEntryId, "provider-b", "model-b", 20),
+			managedUsageFromMessage("workflow-private", conversationId, privateEntryId, response("provider-c", "model-c", sampleUsage(30)), "workflow-private"),
 		];
 
 		const entries: Array<{ type: string; kind?: unknown; note?: string }> = [];
@@ -80,15 +82,16 @@ describe("managed-agent Pi usage accounting", () => {
 
 		// The child completed while the parent was elsewhere. Its owner is still identifiable and flushes on resume.
 		sessionManager.activeFile = "/sessions/owner.jsonl";
-		expect(appendManagedModelUsage(candidates, "/sessions/owner.jsonl", sessionManager, appendUsage)).toBe(2);
+		expect(appendManagedModelUsage(candidates, "/sessions/owner.jsonl", sessionManager, appendUsage)).toBe(3);
 		expect(appendManagedModelUsage(candidates, "/sessions/owner.jsonl", sessionManager, appendUsage)).toBe(0);
 
-		// Reopening the same session sees the persisted source notes and does not count the completed work twice.
+		// Reopening the same session sees the persisted source notes and does not count completed work twice.
 		expect(appendManagedModelUsage(candidates, "/sessions/owner.jsonl", sessionManager, appendUsage)).toBe(0);
-		expect(appendUsage).toHaveBeenCalledTimes(2);
+		expect(appendUsage).toHaveBeenCalledTimes(3);
 		expect(appendUsage.mock.calls.map(([record]) => record)).toMatchObject([
 			{ kind: "durable_subagent", provider: "provider-a", model: "model-a", note: expect.stringMatching(/^agent=analyst; source=/) },
 			{ kind: "durable_subagent", provider: "provider-b", model: "model-b", note: expect.stringMatching(/^agent=reviewer; source=/) },
+			{ kind: "durable_subagent", provider: "provider-c", model: "model-c", note: expect.stringMatching(/^category=workflow-private; source=/) },
 		]);
 	});
 });

@@ -104,6 +104,25 @@ describe("session usage breakdown", () => {
 		expect(formatted).toContain("unknown provider/branch summary");
 	});
 
+	it("groups workflow-private usage without exposing a private child identity", () => {
+		const formatted = formatSessionUsage(collectSessionUsage([
+			usageEntry("private-1", {
+				kind: "durable_subagent", provider: "anthropic", model: "claude-private",
+				note: "category=workflow-private; source=child-1:entry-1", usage: usage(5, 3, 0.02),
+			}),
+			usageEntry("private-2", {
+				kind: "durable_subagent", provider: "openai", model: "gpt-private",
+				note: "category=workflow-private; source=child-2:entry-2", usage: usage(7, 4, 0.03),
+			}),
+		]));
+
+		expect(formatted).toContain("WORKFLOW-PRIVATE AGENTS · 2 responses");
+		expect(formatted).toContain("anthropic/claude-private");
+		expect(formatted).toContain("openai/gpt-private");
+		expect(formatted).not.toContain("child-1");
+		expect(formatted).not.toContain("child-2");
+	});
+
 	it("keeps non-agent usage records separate and labels managed records without a note", () => {
 		const rows = collectSessionUsage([
 			usageEntry("other", { kind: "extension", provider: "local", model: "counter", usage: usage(1, 2, 0.03) }),

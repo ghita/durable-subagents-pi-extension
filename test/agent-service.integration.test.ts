@@ -943,6 +943,133 @@ describe("AgentService durable lifecycle", () => {
 		expect(new Set(records.map(({ sourceId }) => sourceId)).size).toBe(records.length);
 	});
 
+	it("recovers ownership when the private creation commit succeeds but its acknowledgement is lost", async () => {
+		const preset: AgentPreset = {
+			id: "workflow-interrupted-usage",
+			description: "Private preset for interruption recovery.",
+			instructions: "Return a brief useful report.",
+		};
+
+		const presets: PresetCatalog = {
+			entries: new Map([[preset.id, { preset }]]),
+			valid: new Map([[preset.id, preset]]),
+		};
+
+		const { service, harness, root } = await setup(["Persisted after lost acknowledgement."], 100_000, presets);
+		const originalCommit = root.commit.bind(root);
+		let loseFirstAcknowledgement = true;
+		const commitSpy = vi.spyOn(root, "commit");
+
+		commitSpy.mockImplementation(async (...args) => {
+			const result = await originalCommit(...args);
+
+			if (loseFirstAcknowledgement) {
+				loseFirstAcknowledgement = false;
+				throw new Error("Injected process interruption after durable commit.");
+			}
+
+			return result;
+		});
+
+		try {
+			await expect(service.spawnPrivate(preset.id, "Complete work despite the interrupted acknowledgement."))
+				.rejects.toThrow("Injected process interruption after durable commit.");
+			expect(commitSpy).toHaveBeenCalledOnce();
+		} finally {
+			commitSpy.mockRestore();
+		}
+
+		const state = await harness.snapshot(SubagentsDoc, root.id, BACKGROUND_CONTEXT);
+		const privateConversationId = state?.workflowPrivateConversations?.[0];
+
+		expect(privateConversationId).toBeDefined();
+		await vi.waitFor(async () => {
+			const records = await service.completedModelUsage();
+
+			expect(records).toEqual(expect.arrayContaining([
+				expect.objectContaining({ category: "workflow-private", provider: "faux" }),
+			]));
+		}, { timeout: 5000 });
+		expect(await service.list()).toEqual([]);
+	});
+
+	it("accounts persisted responses from multiple private conversations without requiring reports", async () => {
+		const preset: AgentPreset = {
+			id: "workflow-usage",
+			description: "Private preset for usage accounting.",
+			instructions: "Return a brief useful report.",
+		};
+
+		const presets: PresetCatalog = {
+			entries: new Map([[preset.id, { preset }]]),
+			valid: new Map([[preset.id, preset]]),
+		};
+
+		const { service, harness, root } = await setup([
+			"Named response.",
+			"First private response.",
+			"Second private response.",
+		], 100_000, presets);
+
+		const named = await service.spawn("named-usage", undefined, "Complete named work.");
+
+		const privateRequests = await Promise.all([
+			service.spawnPrivate(preset.id, "Complete private work one."),
+			service.spawnPrivate(preset.id, "Complete private work two."),
+		]);
+
+		await Promise.all([
+			harness.waitForTask(named.reporterTaskId, BACKGROUND_CONTEXT),
+			...privateRequests.map((request) => harness.waitForTask(request.reporterTaskId, BACKGROUND_CONTEXT)),
+		]);
+
+		for (const [conversationId, input] of privateRequests.map((request, index) => [request.conversationId, index + 10] as const)) {
+			const child = await harness.conversation(conversationId, BACKGROUND_CONTEXT);
+
+			const responses = [
+				{ ...fauxAssistantMessage(`Additional ${input} response.`), provider: "faux", model: "faux-parent", usage: usage(input, 0.02) },
+				{ ...fauxAssistantMessage(`Different model response ${input}.`), provider: "other-provider", model: "private-model", usage: usage(input + 1, 0.03) },
+			];
+
+			await child!.commit(async (tx) => {
+				for (const response of responses) {await tx.appendEntry(AssistantEntry, conversationId, { model: [response] });}
+			}, BACKGROUND_CONTEXT);
+		}
+
+		// Simulate reporter failure after child responses have committed: usage must be recoverable without a report.
+		await root.commit(async (tx) => {
+			const state = await tx.doc(SubagentsDoc, root.id);
+
+			for (const [reportId, report] of Object.entries(state.reports)) {
+				if (report.requestOwner === "workflow") {delete state.reports[reportId];}
+			}
+		}, BACKGROUND_CONTEXT);
+
+		const records = await service.completedModelUsage();
+		const privateRecords = records.filter(({ category }) => category === "workflow-private");
+		const stats = await service.stats();
+		const privateRow = stats.rows.find(({ name }) => name === "Workflow-private");
+		const persistedPrivateIds = (await harness.snapshot(SubagentsDoc, root.id, BACKGROUND_CONTEXT))?.workflowPrivateConversations;
+
+		expect(privateRecords).toHaveLength(6);
+		expect(new Set(records.map(({ sourceId }) => sourceId)).size).toBe(records.length);
+		expect(privateRecords).toEqual(expect.arrayContaining([
+			expect.objectContaining({ provider: "faux", model: "faux-parent" }),
+			expect.objectContaining({ provider: "other-provider", model: "private-model" }),
+		]));
+		expect(privateRow?.usage).toMatchObject({
+			input: privateRecords.reduce((total, record) => total + record.usage.input, 0),
+			output: privateRecords.reduce((total, record) => total + record.usage.output, 0),
+			cost: privateRecords.reduce((total, record) => total + record.usage.cost.total, 0),
+		});
+		expect(stats.total.input).toBe(records.reduce((total, record) => total + record.usage.input, 0));
+		expect(persistedPrivateIds).toHaveLength(2);
+		expect((await service.list()).map(({ name }) => name)).toEqual(["named-usage"]);
+		await expect(service.status("workflow-private")).rejects.toThrow(/No managed agent/);
+		const reports = (await harness.snapshot(SubagentsDoc, root.id, BACKGROUND_CONTEXT))?.reports ?? {};
+		expect(Object.values(reports).filter(({ requestOwner }) => requestOwner === "workflow")).toEqual([]);
+	});
+
 	it("stats total only managed child usage and sort agents by descending cost", async () => {
 		const { service, harness, root } = await setup(["first", "second"]);
 		const first = await service.spawn("first-agent", undefined, "First task.");
