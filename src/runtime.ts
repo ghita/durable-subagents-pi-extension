@@ -50,6 +50,7 @@ export interface ManagedSessionRuntime {
 	telemetry?: TelemetryContext;
 	reportDisplayError(error: Error): void;
 	flushUsage?(): Promise<void>;
+	subscribeUsageAppended?(listener: () => void): () => void;
 	close(): Promise<void>;
 }
 
@@ -197,13 +198,21 @@ export async function openManagedSessionRuntime(
 		let drainTail: Promise<void> = Promise.resolve();
 		let isClosed = false;
 		let refreshInFlight: Promise<void> | undefined;
+		const usageAppendedListeners = new Set<() => void>();
 
 		const drainUsage = createCoalescingDrain(async () => {
 			try {
 				if (isClosed) {return;}
 
 				const usageRecords = await service.completedModelUsage();
-				appendManagedModelUsage(usageRecords, sessionFile, context.sessionManager, (record) => appendSessionUsage(context, record));
+				const appended = appendManagedModelUsage(usageRecords, sessionFile, context.sessionManager, (record) => appendSessionUsage(context, record));
+
+				if (appended > 0) {
+					for (const listener of usageAppendedListeners) {
+						try { listener(); }
+						catch (error) { reportDisplayError(error instanceof Error ? error : new Error(String(error))); }
+					}
+				}
 			} catch (error) {
 				if (!isClosed) {reportDisplayError(new Error(`Could not record agent usage: ${error instanceof Error ? error.message : String(error)}`));}
 			}
@@ -271,6 +280,13 @@ export async function openManagedSessionRuntime(
 		return {
 			sessionFile, databasePath, service, herdrMonitor, activityFeed: managedActivityFeed, hcObserver, telemetry: optInTelemetry?.context, reportDisplayError,
 			flushUsage: drainUsage,
+			subscribeUsageAppended(listener) {
+				if (isClosed) {return () => undefined;}
+
+				usageAppendedListeners.add(listener);
+
+				return () => { usageAppendedListeners.delete(listener); };
+			},
 			async close() {
 				if (isClosed) {return;}
 
@@ -290,6 +306,7 @@ export async function openManagedSessionRuntime(
 				try { await herdrMonitor?.close(); } catch (error) { reportDisplayError(error instanceof Error ? error : new Error(String(error))); }
 
 				await Promise.all([drainTail, drainUsage()]);
+				usageAppendedListeners.clear();
 
 				try { await managedDurable.close(); } finally { await optInTelemetry?.close(); }
 			},

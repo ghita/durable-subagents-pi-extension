@@ -92,6 +92,7 @@ export interface DurableManagedSessionRuntime {
 	herdrMonitor?: ManagedSessionRuntime["herdrMonitor"];
 	reportDisplayError(error: Error): void;
 	flushUsage?(): Promise<void>;
+	subscribeUsageAppended?: ManagedSessionRuntime["subscribeUsageAppended"];
 	close(): Promise<void>;
 }
 
@@ -106,7 +107,7 @@ const defaultDependencies: DurableSubagentsDependencies = {
 };
 
 let activeRuntime: DurableManagedSessionRuntime | undefined;
-let activeFooter: { runtime: DurableManagedSessionRuntime; controller: AgentFooterController } | undefined;
+let activeFooter: { runtime: DurableManagedSessionRuntime; controller: AgentFooterController; unsubscribeUsageAppended?: () => void } | undefined;
 let footerAlwaysOn = false;
 
 // Runtime-only, deliberately outside individual managed-session runtimes.
@@ -126,8 +127,10 @@ async function agentNames(): Promise<Array<string>> {
 }
 
 function stopFooter(): void {
-	activeFooter?.controller.dispose();
+	const footer = activeFooter;
 	activeFooter = undefined;
+	footer?.unsubscribeUsageAppended?.();
+	footer?.controller.dispose();
 }
 
 function ensureFooter(context: DurableSubagentsContext, runtime: DurableManagedSessionRuntime): void {
@@ -168,7 +171,11 @@ function ensureFooter(context: DurableSubagentsContext, runtime: DurableManagedS
 	},
 }, footerAlwaysOn, () => undefined);
 
-	activeFooter = { runtime, controller };
+	activeFooter = {
+		runtime,
+		controller,
+		unsubscribeUsageAppended: runtime.subscribeUsageAppended?.(() => controller.sessionUsageUpdated()),
+	};
 	controller.wake();
 }
 

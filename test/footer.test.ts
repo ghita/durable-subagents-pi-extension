@@ -334,6 +334,8 @@ describe("agent footer formatting", () => {
 			usage: { input: 1234, output: 45, cacheRead: 400, cacheWrite: 100, cost: { total: 0.02 } },
 		};
 
+		const sessionEntries = [workflowPrivateUsage];
+
 		const context = {
 			mode: "tui",
 			ui: { setFooter },
@@ -343,7 +345,7 @@ describe("agent footer formatting", () => {
 			getContextUsage: () => undefined,
 			sessionManager: {
 				getCwd: () => "/workspace",
-				getEntries: () => [workflowPrivateUsage],
+				getEntries: () => sessionEntries,
 				getLeafId: () => null,
 				getSessionName: () => undefined,
 			},
@@ -375,9 +377,22 @@ describe("agent footer formatting", () => {
 		expect(firstRender).toContain("W100");
 		expect(firstRender).toContain("$0.020");
 
-		controller.wake();
+		sessionEntries.push({
+			type: "usage",
+			kind: "durable_subagent",
+			note: "category=workflow-private; source=child:entry-2",
+			usage: { input: 500, output: 10, cacheRead: 50, cacheWrite: 20, cost: { total: 0.01 } },
+		});
+		requestRender.mockClear();
+		controller.sessionUsageUpdated();
 		await vi.waitFor(() => expect(requestRender).toHaveBeenCalled());
-		expect(component.render(160).join("\n")).not.toBe(firstRender);
+		const updatedRender = component.render(160).join("\n");
+		expect(updatedRender).toContain("↑1.7k");
+		expect(updatedRender).toContain("↓55");
+		expect(updatedRender).toContain("R450");
+		expect(updatedRender).toContain("W120");
+		expect(updatedRender).toContain("$0.030");
+		expect(updatedRender).not.toBe(firstRender);
 		controller.dispose();
 		expect(setFooter).toHaveBeenLastCalledWith(undefined);
 		component.dispose?.();
