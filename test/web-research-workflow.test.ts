@@ -1,0 +1,130 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+import { afterEach, describe, expect, it } from "vitest";
+import { runProjectWorkflow } from "../src/workflows/index.ts";
+import type { WorkflowBackend, WorkflowBackendRun, WorkflowAgentOptions } from "@ghita-m/agent-workflows";
+
+const directories: Array<string> = [];
+
+const WebResearchResultSchema = Type.Object({
+	question: Type.String(),
+	investigatorReports: Type.Array(Type.String()),
+	sources: Type.Array(Type.String()),
+	report: Type.Union([Type.String(), Type.Null()]),
+});
+
+async function temporaryDirectory(): Promise<string> {
+	const directory = await mkdtemp(join(tmpdir(), "web-research-workflow-"));
+	directories.push(directory);
+
+	return directory;
+}
+
+async function approvedExample() {
+	const projectDirectory = await temporaryDirectory();
+	const agentDirectory = join(projectDirectory, "pi-agent");
+	const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+	await mkdir(workflowDirectory, { recursive: true });
+	await mkdir(agentDirectory, { recursive: true });
+	const source = await readFile(new URL("../examples/workflows/web-research.ts", import.meta.url), "utf8");
+	await writeFile(join(workflowDirectory, "web-research.ts"), source, "utf8");
+	await writeFile(join(agentDirectory, "project-workflow-trust.json"), JSON.stringify({
+		version: 1,
+		projects: { [projectDirectory]: "trusted" },
+	}), "utf8");
+
+	return { projectDirectory, agentDirectory };
+}
+
+function fakeBackend() {
+	const calls: Array<{ prompt: string; options: WorkflowAgentOptions }> = [];
+	let activeReports = 0;
+	let maximumConcurrentReports = 0;
+
+	const backend: WorkflowBackend = {
+		async start(prompt, options): Promise<WorkflowBackendRun> {
+			calls.push({ prompt, options });
+
+			return {
+				async waitForReport() {
+					activeReports++;
+					maximumConcurrentReports = Math.max(maximumConcurrentReports, activeReports);
+
+					try {
+						await new Promise<void>((resolve) => { setImmediate(resolve); });
+
+						if (options.label === "investigator 2") {return null;}
+
+						if (options.label === "research synthesis") {
+							return "Finding supported by evidence https://search.example/source-1 and unsupported claim https://hallucinated.example/bad.";
+						}
+
+						const index = options.label === "investigator 1" ? "1" : "3";
+
+						return `Evidence from researcher ${index}.\nSEARCH_SOURCES_JSON: ["https://search.example/source-${index}"]`;
+					} finally {activeReports--;}
+				},
+				async cancel() {},
+			};
+		},
+	};
+
+	return { backend, calls, maximumConcurrentReports: () => maximumConcurrentReports };
+}
+
+afterEach(async () => {
+	await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+});
+
+describe("copyable blocking web-research workflow", () => {
+	it("validates arguments, bounds fan-out, preserves successful reports, and limits citations to search URLs", async () => {
+		const { projectDirectory, agentDirectory } = await approvedExample();
+		const fake = fakeBackend();
+
+		const result = await runProjectWorkflow({
+			cwd: projectDirectory,
+			agentDirectory,
+			host: { backend: fake.backend },
+			workflowName: "web-research",
+			args: { question: "What is the evidence?", investigators: 3 },
+		});
+
+		expect(fake.calls).toHaveLength(4);
+		expect(fake.maximumConcurrentReports()).toBeGreaterThan(1);
+		expect(fake.calls.slice(0, 3).map(({ options }) => options)).toEqual([
+			{ presetId: "researcher", label: "investigator 1" },
+			{ presetId: "researcher", label: "investigator 2" },
+			{ presetId: "researcher", label: "investigator 3" },
+		]);
+		expect(fake.calls[0]?.prompt).toContain("Suggested search count is guidance only");
+		expect(fake.calls[3]?.options).toEqual({ presetId: "review", label: "research synthesis" });
+		expect(Value.Check(WebResearchResultSchema, result.result)).toBe(true);
+		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+		expect(workflowResult).toMatchObject({
+			question: "What is the evidence?",
+			investigatorReports: expect.arrayContaining([expect.stringContaining("Evidence from researcher 1"), expect.stringContaining("Evidence from researcher 3")]),
+			sources: ["https://search.example/source-1", "https://search.example/source-3"],
+		});
+		const report = workflowResult.report ?? "";
+		expect(report).toContain("https://search.example/source-1");
+		expect(report).not.toContain("https://hallucinated.example/bad");
+		expect(report).toContain("unsupported source omitted");
+
+		const invalid = fakeBackend();
+		await expect(runProjectWorkflow({
+			cwd: projectDirectory, agentDirectory, host: { backend: invalid.backend }, workflowName: "web-research",
+			args: { question: "Too many", investigators: 4 },
+		})).rejects.toThrow(/investigators must be an integer/);
+		expect(invalid.calls).toEqual([]);
+
+		const missingQuestion = fakeBackend();
+		await expect(runProjectWorkflow({
+			cwd: projectDirectory, agentDirectory, host: { backend: missingQuestion.backend }, workflowName: "web-research",
+			args: { investigators: 2 },
+		})).rejects.toThrow(/Provide JSON arguments/);
+		expect(missingQuestion.calls).toEqual([]);
+	});
+});

@@ -24,17 +24,24 @@ afterEach(async () => {
 describe("agent presets", () => {
 	it("parses the required Claude-style metadata and preserves the Markdown body", () => {
 		const preset = parseAgentPreset(
-			"---\nname: researcher\ndescription: Find and summarize reliable sources.\ntools: [read, bash]\nmodel: test-provider/test-model\neffort: high\n---\n\nBe concise and cite sources.\n",
+			"---\nname: researcher\ndescription: Find and summarize reliable sources.\ntools: [read, web_search]\nskills: [search-method]\nmodel: test-provider/test-model\neffort: high\n---\n\nBe concise and cite sources.\n",
 		);
 
 		expect(preset).toEqual({
 			id: "researcher",
 			description: "Find and summarize reliable sources.",
-			tools: ["read", "bash"],
+			tools: ["read", "web_search"],
+			skills: ["search-method"],
 			model: { provider: "test-provider", modelId: "test-model" },
 			thinking: "high",
 			instructions: "Be concise and cite sources.",
 		});
+	});
+
+	it("rejects unknown tool IDs and duplicate or malformed skill names", () => {
+		expect(() => parseAgentPreset(validDefinition("unknown", "tools: [shell]\n"))).toThrow(/Unsupported durable tool/);
+		expect(() => parseAgentPreset(validDefinition("duplicate-skills", "skills: [search, search]\n"))).toThrow(/Duplicate skill/);
+		expect(() => parseAgentPreset(validDefinition("empty-skill", "skills: [\"\"]\n"))).toThrow(/exact Pi skill names/);
 	});
 
 	it("accepts an empty tool allowlist without broadening tool access", () => {
@@ -68,7 +75,7 @@ describe("agent presets", () => {
 		const catalog = { entries: new Map([[preset.id, { preset }]]), valid: new Map([[preset.id, preset]]) };
 
 		expect(formatPresets(catalog)).toContain("researcher — Research a topic and return a concise report. (tools: read, bash)");
-		expect(describePresetsForAgent(catalog)).toContain("researcher — Research a topic and return a concise report.; tools: read, bash; Code Mode: enabled");
+		expect(describePresetsForAgent(catalog)).toContain("researcher — Research a topic and return a concise report.; tools: read, bash; skills: none; Code Mode: enabled");
 	});
 
 	it("describes default and empty tool allowlists and disabled Code Mode", () => {
@@ -81,14 +88,15 @@ describe("agent presets", () => {
 		};
 
 		const guidance = describePresetsForAgent(catalog);
-		expect(guidance).toContain("all-tools — Research a topic and return a concise report.; tools: all durable tools; Code Mode: disabled");
-		expect(guidance).toContain("no-tools — Research a topic and return a concise report.; tools: none; Code Mode: disabled");
+		expect(guidance).toContain("all-tools — Research a topic and return a concise report.; tools: Coding Tools defaults; skills: none; Code Mode: disabled");
+		expect(guidance).toContain("no-tools — Research a topic and return a concise report.; tools: none; skills: none; Code Mode: disabled");
 	});
 
 	it("ships lowercase Scout and Review definitions with inherited models, exact tools, effort, and Code Mode", async () => {
 		const packaged = await loadPackagedPresets();
-		expect(packaged.map(({ preset }) => preset.id)).toEqual(["review", "scout"]);
+		expect(packaged.map(({ preset }) => preset.id)).toEqual(["researcher", "review", "scout"]);
 		expect(packaged.map(({ preset }) => preset)).toMatchObject([
+			{ id: "researcher", thinking: "medium", tools: ["web_search"], skills: ["search-method"] },
 			{ id: "review", thinking: "high", tools: ["read", "bash"], codemode: true },
 			{ id: "scout", thinking: "low", tools: ["read", "bash"], codemode: true },
 		]);
@@ -104,12 +112,12 @@ describe("agent presets", () => {
 		const packaged = await loadPackagedPresets();
 
 		const first = await installPackagedPresets(agentDir, packaged);
-		expect(first).toEqual({ installed: ["review"], skipped: ["scout"] });
+		expect(first).toEqual({ installed: ["researcher", "review"], skipped: ["scout"] });
 		expect(await readFile(existing, "utf8")).toContain("tools: [read]");
 		expect((await loadPresetCatalog(agentDir)).valid.has("review")).toBe(true);
 
 		const second = await installPackagedPresets(agentDir, packaged);
-		expect(second).toEqual({ installed: [], skipped: ["review", "scout"] });
+		expect(second).toEqual({ installed: [], skipped: ["researcher", "review", "scout"] });
 		expect(await readFile(existing, "utf8")).toContain("tools: [read]");
 	});
 
@@ -122,8 +130,8 @@ describe("agent presets", () => {
 			installPackagedPresets(agentDir, packaged),
 		]);
 
-		expect([...first.installed, ...second.installed].sort()).toEqual(["review", "scout"]);
-		expect([...first.skipped, ...second.skipped].sort()).toEqual(["review", "scout"]);
+		expect([...first.installed, ...second.installed].sort()).toEqual(["researcher", "review", "scout"]);
+		expect([...first.skipped, ...second.skipped].sort()).toEqual(["researcher", "review", "scout"]);
 
 		const ids: Array<string> = [];
 
@@ -139,9 +147,9 @@ describe("agent presets", () => {
 		};
 
 		await visit(join(agentDir, "agents"));
-		expect(ids.sort()).toEqual(["review", "scout"]);
+		expect(ids.sort()).toEqual(["researcher", "review", "scout"]);
 		const catalog = await loadPresetCatalog(agentDir);
-		expect([...catalog.valid.keys()].sort()).toEqual(["review", "scout"]);
+		expect([...catalog.valid.keys()].sort()).toEqual(["researcher", "review", "scout"]);
 		expect(catalog.entries.get("review")?.error).toBeUndefined();
 		expect(catalog.entries.get("scout")?.error).toBeUndefined();
 	});
@@ -157,14 +165,14 @@ describe("agent presets", () => {
 		await writeFile(packageTarget, "# Package-folder notes, not an agent preset\n", "utf8");
 
 		const result = await installPackagedPresets(agentDir, await loadPackagedPresets());
-		expect(result).toEqual({ installed: ["review", "scout"], skipped: [] });
+		expect(result).toEqual({ installed: ["researcher", "review", "scout"], skipped: [] });
 		expect(await readFile(defaultTarget, "utf8")).toContain("User notes");
 		expect(await readFile(packageTarget, "utf8")).toContain("Package-folder notes");
 		const catalog = await loadPresetCatalog(agentDir);
 		expect(catalog.valid.has("scout")).toBe(true);
 		expect(catalog.entries.get("scout")?.file).toBe("durable-subagents-pi-extension/scout-1.md");
 		expect(await installPackagedPresets(agentDir, await loadPackagedPresets())).toEqual({
-			installed: [], skipped: ["review", "scout"],
+			installed: [], skipped: ["researcher", "review", "scout"],
 		});
 	});
 
@@ -174,7 +182,7 @@ describe("agent presets", () => {
 		const packaged = await loadPackagedPresets();
 		await Promise.all(packaged.map(({ preset, source }) => writeFile(join(packageDir, `${preset.id}.md`), source, "utf8")));
 		const installed = await installPackagedPresets(agentDir, await loadPackagedPresets(packageDir));
-		expect(installed.installed).toEqual(["review", "scout"]);
+		expect(installed.installed).toEqual(["researcher", "review", "scout"]);
 		await rm(packageDir, { recursive: true, force: true });
 
 		const userPresets = await loadPresetCatalog(agentDir);
@@ -186,13 +194,13 @@ describe("agent presets", () => {
 		const agentDir = await temporaryDirectory();
 		const packaged = await loadPackagedPresets();
 		const emptyCatalog = await loadPresetCatalog(agentDir);
-		expect(formatPresets(emptyCatalog, packaged)).toContain("Packaged defaults missing: review, scout. Run /agents install");
+		expect(formatPresets(emptyCatalog, packaged)).toContain("Packaged defaults missing: researcher, review, scout. Run /agents install");
 
-		await installPackagedPresets(agentDir, packaged.slice(0, 1));
+		await installPackagedPresets(agentDir, packaged.slice(0, 2));
 		const partialCatalog = await loadPresetCatalog(agentDir);
 		const listing = formatPresets(partialCatalog, packaged);
 		expect(listing).toContain("Packaged defaults missing: scout");
-		expect(listing).not.toContain("review, scout. Run /agents install");
+		expect(listing).not.toContain("researcher, review, scout. Run /agents install");
 	});
 
 	it("recursively discovers named Markdown definitions and ignores supporting Markdown", async () => {

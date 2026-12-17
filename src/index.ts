@@ -67,6 +67,7 @@ export interface DurableSubagentsPi {
 	}, context: DurableSubagentsContext) => Promise<void> | void): (() => void) | void;
 	sendMessage<T = unknown>(message: Pick<CustomMessageEntry<T>, "customType" | "content" | "display" | "details">, options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" }): void;
 	getThinkingLevel(): NonNullable<ExtensionContext["thinkingLevel"]>;
+	getSettings?(): { skills?: ReadonlyArray<string> };
 }
 
 

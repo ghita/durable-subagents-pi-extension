@@ -7,6 +7,9 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { AgentDoc, AssistantEntry, createRegistry, defineTask, LiveDoc, UserEntry, Harness, UsageDoc } from '@earendil-works/pi-durable';
 import type { ModelRef, Extension } from '@earendil-works/pi-durable';
+import type { Skill } from "@earendil-works/pi-coding-agent";
+import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
+import { createDurableToolsExtension } from "@ghita-m/pi-durable-tools";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
@@ -49,6 +52,8 @@ async function setup(
 	presets: PresetCatalog = { entries: new Map(), valid: new Map() },
 	telemetry?: TelemetryContext,
 	codemodeExtension?: Extension,
+	publicToolsExtension?: Extension,
+	skills: ReadonlyArray<Skill> = [],
 ) {
 	const directory = await mkdtemp(join(tmpdir(), "durable-subagents-integration-"));
 	directories.push(directory);
@@ -66,6 +71,8 @@ async function setup(
 	durableRegistry.install(CodingTools);
 
 	if (codemodeExtension !== undefined) {durableRegistry.install(codemodeExtension);}
+
+	if (publicToolsExtension !== undefined) {durableRegistry.install(publicToolsExtension);}
 
 	durableRegistry.install(SubagentTasksExtension);
 	const cwd = process.cwd();
@@ -122,6 +129,8 @@ async function setup(
 		parentThinking: "off",
 		telemetry,
 		codemodeExtension,
+		publicToolsExtension,
+		skills,
 	});
 
 	harness.resume();
@@ -911,6 +920,73 @@ describe("AgentService durable lifecycle", () => {
 		expect(agent?.tools.map((tool) => tool.name)).toEqual(["read", "bash", "codemode"]);
 		expect(agent?.callable.map((tool) => tool.name)).toEqual(["read", "bash"]);
 		expect(agent?.thinkingLevel).toBe("low");
+	});
+
+	it("allowlists public tools and injects exact Pi skill instructions for named and workflow-private agents", async () => {
+		const directory = await mkdtemp(join(tmpdir(), "durable-subagent-skill-fixture-"));
+		directories.push(directory);
+		const skillDirectory = join(directory, "search-method");
+		await mkdir(skillDirectory, { recursive: true });
+		await writeFile(join(skillDirectory, "SKILL.md"), String.raw`---
+name: search-method
+description: Search carefully.
+---
+
+Keep the exact source URL and qualify unsupported findings.
+`, "utf8");
+		const skills = loadSkillsFromDir({ dir: directory, source: "path" }).skills;
+		const publicTools = createDurableToolsExtension({ tavilyApiKey: "fixture-key" });
+
+		const preset: AgentPreset = {
+			id: "researcher",
+			description: "Search using public tools.",
+			instructions: "Research carefully.",
+			tools: ["web_search"],
+			skills: ["search-method"],
+		};
+
+		const presets: PresetCatalog = { entries: new Map([[preset.id, { preset }]]), valid: new Map([[preset.id, preset]]) };
+		const { service, harness, root } = await setup(["Named research done.", "Private research done."], 100_000, presets, undefined, undefined, publicTools, skills);
+
+		const spawned = await service.spawn("named-researcher", preset.id, "Research the named task.");
+		await harness.waitForTask(spawned.reporterTaskId, BACKGROUND_CONTEXT);
+		const namedConversation = await harness.conversation(spawned.conversationId, BACKGROUND_CONTEXT);
+		const namedAgent = await namedConversation?.agent(BACKGROUND_CONTEXT);
+		const namedConfig = await harness.snapshot(AgentDoc, spawned.conversationId, BACKGROUND_CONTEXT);
+
+		const privateRequest = await service.spawnPrivate(preset.id, "Research the private task.");
+		await harness.waitForTask(privateRequest.reporterTaskId, BACKGROUND_CONTEXT);
+		const privateConversation = await harness.conversation(privateRequest.conversationId, BACKGROUND_CONTEXT);
+		const privateAgent = await privateConversation?.agent(BACKGROUND_CONTEXT);
+		const privateConfig = await harness.snapshot(AgentDoc, privateRequest.conversationId, BACKGROUND_CONTEXT);
+
+		const rootAgent = await root.agent(BACKGROUND_CONTEXT);
+		expect(rootAgent.extensions.map((extension) => extension.name)).toEqual(["coding-tools"]);
+		expect(rootAgent.tools.map((tool) => tool.name)).not.toContain("web_search");
+		expect(namedAgent?.tools.map((tool) => tool.name)).toEqual(["web_search"]);
+		expect(namedAgent?.extensions.map((extension) => extension.name)).toEqual(["durable-public-tools"]);
+		expect(namedConfig?.instructions).toContain("Keep the exact source URL and qualify unsupported findings.");
+		expect(namedConfig?.instructions).toContain(skills[0]?.baseDir);
+		expect(privateAgent?.tools.map((tool) => tool.name)).toEqual(["web_search"]);
+		expect(privateAgent?.extensions.map((extension) => extension.name)).toEqual(["durable-public-tools"]);
+		expect(privateConfig?.instructions).toContain("Keep the exact source URL and qualify unsupported findings.");
+		expect(privateConfig?.instructions).toContain(skills[0]?.baseDir);
+	});
+
+	it("fails unavailable tool and skill selections before managed-agent creation", async () => {
+		const unavailableTool: AgentPreset = { id: "missing-tool", description: "Missing tool.", instructions: "Never start.", tools: ["web_search"] };
+		const unavailableSkill: AgentPreset = { id: "missing-skill", description: "Missing skill.", instructions: "Never start.", skills: ["not-installed"] };
+
+		const presets: PresetCatalog = {
+			entries: new Map([[unavailableTool.id, { preset: unavailableTool }], [unavailableSkill.id, { preset: unavailableSkill }]]),
+			valid: new Map([[unavailableTool.id, unavailableTool], [unavailableSkill.id, unavailableSkill]]),
+		};
+
+		const { service } = await setup([], 100_000, presets);
+
+		await expect(service.spawn(unavailableTool.id, undefined, "Try missing tool.")).rejects.toThrow(/web_search.*unavailable/);
+		await expect(service.spawnPrivate(unavailableSkill.id, "Try missing skill.")).rejects.toThrow(/Pi skill "not-installed".*unavailable/);
+		await expect(service.list()).resolves.toEqual([]);
 	});
 
 	it("collects completed response usage separately across agents and configured models", async () => {

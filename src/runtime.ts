@@ -1,12 +1,14 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { getAgentDir } from '@earendil-works/pi-coding-agent';
+import { getAgentDir, loadSkills } from '@earendil-works/pi-coding-agent';
 import type { CustomMessageEntry, ExtensionContext, UsageRecord } from '@earendil-works/pi-coding-agent';
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
+import { createDurableToolsExtension } from "@ghita-m/pi-durable-tools";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { openManagedAgentRuntime } from '@ghita-m/pi-durable-subagents';
 import type { ManagedAgentRuntime } from '@ghita-m/pi-durable-subagents';
 import { AgentService } from "./agent-service.ts";
@@ -38,6 +40,7 @@ export interface ManagedRuntimeContext {
 export interface ManagedRuntimePi {
 	sendMessage<T = unknown>(message: Pick<CustomMessageEntry<T>, "customType" | "content" | "display" | "details">, options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" }): void;
 	getThinkingLevel(): NonNullable<ExtensionContext["thinkingLevel"]>;
+	getSettings?(): { skills?: ReadonlyArray<string> };
 }
 
 export interface ManagedSessionRuntime {
@@ -104,7 +107,12 @@ export async function openManagedSessionRuntime(
 		const sessionFile = requireSessionFile(context.sessionManager.getSessionFile());
 		const databasePath = await resolveDurableDatabasePath(sessionFile);
 		const cwd = context.cwd;
-		const presets = await loadPresetCatalog(getAgentDir());
+		const agentDir = getAgentDir();
+		const presets = await loadPresetCatalog(agentDir);
+		const bundledSkills = fileURLToPath(new URL("../.pi/skills", import.meta.url));
+		const configuredSkillPaths = pi.getSettings?.().skills ?? [];
+		const skills = loadSkills({ cwd, agentDir, skillPaths: [...configuredSkillPaths, bundledSkills], includeDefaults: true }).skills;
+		const publicToolsExtension = createDurableToolsExtension({ tavilyApiKey: process.env.TAVILY_API_KEY });
 		const parentModel = selectedModel(context);
 		const parentThinking = selectedThinking(pi, context);
 
@@ -118,6 +126,7 @@ export async function openManagedSessionRuntime(
 			storage,
 			models: modelBridge,
 			rootAgent: { model: parentModel, thinkingLevel: parentThinking, extensions: [CodingTools] },
+			extensions: [publicToolsExtension],
 			env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? cwd }),
 			cwd,
 		};
@@ -138,6 +147,8 @@ export async function openManagedSessionRuntime(
 			parentThinking,
 			telemetry: optInTelemetry?.context,
 			codemodeExtension: managedDurable.extensions.codeMode,
+			publicToolsExtension,
+			skills,
 		});
 
 		await service.initialize();

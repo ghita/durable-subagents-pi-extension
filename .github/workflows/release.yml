@@ -44,6 +44,9 @@ jobs:
       - name: Clean-install and smoke test the standalone workflow package
         run: npm run check:workflows-package
 
+      - name: Verify the public tools package tarball and import
+        run: npm run check:tools-package
+
       - name: Validate extension package contents
         run: npm pack --dry-run
 
@@ -52,6 +55,9 @@ jobs:
 
       - name: Publish workflow package before its extension consumer
         run: node scripts/publish-workflows-if-needed.mjs
+
+      - name: Publish public tools package before its extension consumer
+        run: node scripts/publish-tools-if-needed.mjs
 
       - name: Publish extension if its exact version is missing from npm
         run: node scripts/publish-extension-if-needed.mjs

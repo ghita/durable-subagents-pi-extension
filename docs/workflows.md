@@ -93,3 +93,16 @@ Identical calls in one run share their execution and outcome, including concurre
 An ordinary per-agent failure or missing report resolves to `null` whether or not the call is inside `ctx.parallel`. Invalid arguments, cancellation, and hard Durable runtime failures reject instead of becoming `null`. `ctx.parallel(thunks)` runs calls concurrently, waits for all of them, and preserves successful sibling results when an ordinary per-item failure happens. Cancellation stops unfinished subagents owned by that run, including a subagent whose spawn was still in progress. Workflow-awaited reports are consumed by the workflow and are never delivered as ordinary steering messages, including if they arrive after cancellation. Use `value !== null` when filtering parallel results so valid `false`, `0`, or empty strings are preserved.
 
 See [`examples/workflows/compare-reports.ts`](../examples/workflows/compare-reports.ts) for a workflow that fans out to distinct agents and combines their reports.
+
+## Copyable web-research workflow
+
+The repository also includes [`examples/workflows/web-research.ts`](../examples/workflows/web-research.ts), a blocking workflow that runs at most three preset-backed investigators in parallel, retains successful reports when a sibling fails, then runs a synthesis stage. It returns one JSON-compatible result. Citations are restricted to URLs recorded in the investigators' `SEARCH_SOURCES_JSON` lines; the final synthesis is stripped of URLs outside that set. The included [`researcher` preset](../presets/researcher.md) opts into `web_search` and the `search-method` skill.
+
+To try it in a project:
+
+1. Install the Durable Subagents Pi extension and the `@ghita-m/pi-durable-tools` package. Configure `TAVILY_API_KEY` in the extension host; the host passes the key to the tool package. Install the packaged presets with `/agents install` (or copy `presets/researcher.md` to your Pi agent `agents/` directory). Ensure the `search-method` skill is available from the extension's `.pi/skills` directory.
+2. Copy `examples/workflows/web-research.ts` to `<project>/.agents/workflows/web-research.ts`.
+3. Run `/agents workflows approve` in that project and confirm. This trusts the entire project workflow folder, including future changes and imports.
+4. Run `/agents workflows run web-research {"question":"What changed in ...?","investigators":2}` or use `agent_workflow` with `action: "run"`, `name: "web-research"`, and equivalent JSON arguments.
+
+The `investigators` argument must be an integer from one to three. Search-count suggestions in researcher prompts are guidance only; the tool has no per-run quota, and this example does not set `maxTurns`.
