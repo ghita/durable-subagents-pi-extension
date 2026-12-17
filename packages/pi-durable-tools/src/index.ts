@@ -30,6 +30,7 @@ const MAX_URL = 2048;
 const MAX_CONTENT = 1200;
 const MAX_QUERY = 500;
 const MAX_RESULTS = 5;
+const MAX_OUTPUT_BYTES = 110_000; // Worst case: 17,740 code units x 6 escaped bytes + 199 JSON bytes = 106,639.
 const REQUEST_TIMEOUT_MS = 30_000;
 
 function bounded(value: string | undefined, limit: number): string {
@@ -52,7 +53,7 @@ export function createWebSearchTool(options: {
 		description: "Search the web for up to five general-topic results. Returns source title, URL, content snippet, and the original query; it does not generate an answer.",
 		parameters: SearchParameters,
 		structuredOutputSchema: SearchOutput,
-		outputLimits: { maxBytes: 12_000, maxLines: 60, retain: "head" },
+		outputLimits: { maxBytes: MAX_OUTPUT_BYTES, maxLines: 60, retain: "head" },
 		async execute(args, _api, context) {
 			const query = args.query.trim();
 

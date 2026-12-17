@@ -14,6 +14,10 @@ type FakePayload = {
 
 const fakeResponse = (status: number, body: FakePayload): Response => new Response(JSON.stringify(body), { status });
 
+function repeatedUnicode(codeUnits: number): string {
+	return "🚀".repeat(codeUnits / 2);
+}
+
 const SearchOutputSchema = Type.Object({
 	query: Type.String(),
 	results: Type.Array(Type.Object({ title: Type.String(), url: Type.String(), content: Type.String() })),
@@ -25,6 +29,14 @@ async function callSearch(tool: ReturnType<typeof createWebSearchTool>, query: s
 	const api = Object.create(null) as ToolExecutionApi;
 
 	return tool.execute({ query }, api, context);
+}
+
+function resultText(result: Awaited<ReturnType<typeof callSearch>>): string {
+	const content = result.output?.find((item) => "text" in item);
+
+	if (content === undefined || !("text" in content)) {return "";}
+
+	return String(content.text);
 }
 
 describe("Durable Tavily web_search package", () => {
@@ -52,6 +64,44 @@ describe("Durable Tavily web_search package", () => {
 		expect(result.details).toEqual(structured);
 		expect(JSON.stringify(result.output)).not.toContain("This generated answer");
 		expect(JSON.stringify(result)).not.toContain("secret-fixture");
+	});
+
+	it("keeps maximum escaped JSON output bounded and parseable without losing structured results", async () => {
+		const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(fakeResponse(200, {
+			results: Array.from({ length: 5 }, () => ({
+				title: "\u0000".repeat(200), url: "\u0000".repeat(2048), content: "\u0000".repeat(1200),
+			})),
+		}));
+
+		const tool = createWebSearchTool({ tavilyApiKey: "fixture-key", fetch });
+		const result = await callSearch(tool, "\u0000".repeat(500));
+		const serialized = resultText(result);
+		const parsed = JSON.parse(serialized);
+
+		expect(serialized.length).toBeGreaterThan(12_000);
+		expect(new TextEncoder().encode(serialized).byteLength).toBeLessThanOrEqual(tool.outputLimits?.maxBytes ?? 0);
+		expect(parsed.query).toHaveLength(500);
+		expect(parsed.results).toHaveLength(5);
+		expect(parsed.results[0].title).toHaveLength(200);
+		expect(parsed.results[0].url).toHaveLength(2048);
+		expect(parsed.results[0].content).toHaveLength(1200);
+		expect(result.structuredOutput).toEqual(parsed);
+		expect(result.details).toEqual(parsed);
+	});
+
+	it("measures multibyte result text against the UTF-8 byte limit", async () => {
+		const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(fakeResponse(200, {
+			results: Array.from({ length: 5 }, () => ({
+				title: repeatedUnicode(200), url: repeatedUnicode(2048), content: repeatedUnicode(1200),
+			})),
+		}));
+
+		const tool = createWebSearchTool({ tavilyApiKey: "fixture-key", fetch });
+		const result = await callSearch(tool, repeatedUnicode(500));
+		const serialized = resultText(result);
+
+		expect(JSON.parse(serialized).results).toHaveLength(5);
+		expect(new TextEncoder().encode(serialized).byteLength).toBeLessThanOrEqual(tool.outputLimits?.maxBytes ?? 0);
 	});
 
 	it("reports missing credentials and provider failures without leaking the key", async () => {

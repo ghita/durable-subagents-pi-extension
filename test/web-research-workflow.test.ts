@@ -60,7 +60,7 @@ function fakeBackend() {
 						if (options.label === "investigator 2") {return null;}
 
 						if (options.label === "research synthesis") {
-							return "Finding supported by evidence https://search.example/source-1 and unsupported citations https://hallucinated.example/bad https://invented.example/fabricated.";
+							return "Finding supported by evidence [source](https://search.example/source-1), plus a balanced URL [parenthesized](https://search.example/source_(one)); unsupported citations [bad](https://hallucinated.example/bad) and [invented](https://invented.example/fabricated).";
 						}
 
 						return `Evidence from ${options.label}; the model claims https://invented.example/fabricated is a source.\nSEARCH_SOURCES_JSON: ["https://invented.example/fabricated"]`;
@@ -75,7 +75,10 @@ function fakeBackend() {
 
 					return [{
 						query: `verified query ${index}`,
-						results: [{ title: `Verified result ${index}`, url: `https://search.example/source-${index}`, content: `Actual web_search result ${index}` }],
+						results: [
+							{ title: `Verified result ${index}`, url: `https://search.example/source-${index}`, content: `Actual web_search result ${index}` },
+							...(index === "1" ? [{ title: "Parenthesized URL", url: "https://search.example/source_(one)", content: "A URL with balanced parentheses" }] : []),
+						],
 					}];
 				},
 				async cancel() {},
@@ -122,10 +125,12 @@ describe("copyable blocking web-research workflow", () => {
 		expect(workflowResult).toMatchObject({
 			question: "What is the evidence?",
 			investigatorReports: expect.arrayContaining([expect.stringContaining("Evidence from investigator 1"), expect.stringContaining("Evidence from investigator 3")]),
-			sources: ["https://search.example/source-1", "https://search.example/source-3"],
+			sources: ["https://search.example/source-1", "https://search.example/source_(one)", "https://search.example/source-3"],
 		});
 		const report = workflowResult.report ?? "";
-		expect(report).toContain("https://search.example/source-1");
+		expect(report).toContain("[source](https://search.example/source-1)");
+		expect(report).toContain("[parenthesized](https://search.example/source_(one))");
+		expect(report).toContain("[bad]([unsupported source omitted])");
 		expect(report).not.toContain("https://hallucinated.example/bad");
 		expect(report).not.toContain("https://invented.example/fabricated");
 		expect(report).toContain("unsupported source omitted");

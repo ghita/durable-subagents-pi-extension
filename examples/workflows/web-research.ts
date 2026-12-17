@@ -31,7 +31,15 @@ function sourceUrls(toolResults: unknown): Array<string> {
 
 function removeUnsupportedCitations(report: string, allowed: ReadonlySet<string>): string {
 	return report.replace(URL_PATTERN, (candidate) => {
-		const url = candidate.replace(/[.,;:!?]+$/, "");
+		let url = candidate.replace(/[.,;:!?]+$/, "");
+		const openingParentheses = (url.match(/\(/g) ?? []).length;
+		let closingParentheses = (url.match(/\)/g) ?? []).length;
+
+		while (url.endsWith(")") && closingParentheses > openingParentheses && !allowed.has(url)) {
+			url = url.slice(0, -1);
+			closingParentheses--;
+		}
+
 		const ending = candidate.slice(url.length);
 		return allowed.has(url) ? candidate : `[unsupported source omitted]${ending}`;
 	});
