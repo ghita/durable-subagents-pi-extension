@@ -196,6 +196,7 @@ export async function openManagedSessionRuntime(
 		}
 
 		let drainTail: Promise<void> = Promise.resolve();
+		let isClosing = false;
 		let isClosed = false;
 		let refreshInFlight: Promise<void> | undefined;
 		const usageAppendedListeners = new Set<() => void>();
@@ -225,9 +226,11 @@ export async function openManagedSessionRuntime(
 				try {
 					await previous;
 
-					if (isClosed) {return;}
+					if (isClosing || isClosed) {return;}
 
 					await drainUsage();
+
+					if (isClosing || isClosed) {return;}
 
 					await deliverPendingReports(
 						() => service.pendingReports(),
@@ -236,7 +239,7 @@ export async function openManagedSessionRuntime(
 								getEntries: () => context.sessionManager.getEntries(),
 								sendMessage: (message, options) => pi.sendMessage(message, options),
 								waitForRecorded: async (reportId) => {
-									while (!isClosed) {
+									while (!isClosing && !isClosed) {
 										if (hasPiReportEntry(context.sessionManager.getEntries(), reportId)) {return true;}
 
 										await new Promise<void>((resolve) => { setTimeout(resolve, 50); });
@@ -254,7 +257,7 @@ export async function openManagedSessionRuntime(
 		};
 
 		const refreshDisplay = (): void => {
-			if (isClosed || herdrMonitor === undefined || refreshInFlight !== undefined) {return;}
+			if (isClosing || isClosed || herdrMonitor === undefined || refreshInFlight !== undefined) {return;}
 
 			refreshInFlight = (async () => {
 				try { await herdrMonitor.refresh(); }
@@ -281,16 +284,16 @@ export async function openManagedSessionRuntime(
 			sessionFile, databasePath, service, herdrMonitor, activityFeed: managedActivityFeed, hcObserver, telemetry: optInTelemetry?.context, reportDisplayError,
 			flushUsage: drainUsage,
 			subscribeUsageAppended(listener) {
-				if (isClosed) {return () => undefined;}
+				if (isClosing || isClosed) {return () => undefined;}
 
 				usageAppendedListeners.add(listener);
 
 				return () => { usageAppendedListeners.delete(listener); };
 			},
 			async close() {
-				if (isClosed) {return;}
+				if (isClosing || isClosed) {return;}
 
-				isClosed = true;
+				isClosing = true;
 
 				if (displayTimer !== undefined) {clearInterval(displayTimer);}
 
@@ -305,7 +308,13 @@ export async function openManagedSessionRuntime(
 
 				try { await herdrMonitor?.close(); } catch (error) { reportDisplayError(error instanceof Error ? error : new Error(String(error))); }
 
-				await Promise.all([drainTail, drainUsage()]);
+				await drainTail;
+				await drainUsage();
+				// If the first call joined a scan already in flight at shutdown, run once more
+				// after it settles so responses committed during that scan are included.
+				await drainUsage();
+				isClosed = true;
+				isClosing = false;
 				usageAppendedListeners.clear();
 
 				try { await managedDurable.close(); } finally { await optInTelemetry?.close(); }
