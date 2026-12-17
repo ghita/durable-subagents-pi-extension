@@ -1,5 +1,5 @@
 const MAX_INVESTIGATORS = 3;
-const URL_PATTERN = /https?:\/\/[^\s<>"'`]+/g;
+const URL_PATTERN = /https?:\/\/[^\s<>"`]+/g;
 
 type WebResearchInput = { question: string; investigators?: number };
 type WebResearchResult = {
@@ -30,7 +30,7 @@ function sourceUrls(toolResults: unknown): Array<string> {
 }
 
 function removeUnsupportedCitations(report: string, allowed: ReadonlySet<string>): string {
-	return report.replace(URL_PATTERN, (candidate) => {
+	return report.replace(URL_PATTERN, (candidate, offset: number) => {
 		let url = candidate.replace(/[.,;:!?]+$/, "");
 		const openingParentheses = (url.match(/\(/g) ?? []).length;
 		let closingParentheses = (url.match(/\)/g) ?? []).length;
@@ -38,6 +38,10 @@ function removeUnsupportedCitations(report: string, allowed: ReadonlySet<string>
 		while (url.endsWith(")") && closingParentheses > openingParentheses && !allowed.has(url)) {
 			url = url.slice(0, -1);
 			closingParentheses--;
+		}
+
+		if (report[offset - 1] === "'" && url.endsWith("'") && !allowed.has(url)) {
+			url = url.slice(0, -1);
 		}
 
 		const ending = candidate.slice(url.length);

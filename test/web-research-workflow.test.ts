@@ -60,7 +60,7 @@ function fakeBackend() {
 						if (options.label === "investigator 2") {return null;}
 
 						if (options.label === "research synthesis") {
-							return "Finding supported by evidence [source](https://search.example/source-1), plus a balanced URL [parenthesized](https://search.example/source_(one)); unsupported citations [bad](https://hallucinated.example/bad) and [invented](https://invented.example/fabricated).";
+							return "Finding supported by evidence [source](https://search.example/source-1), plus a balanced URL [parenthesized](https://search.example/source_(one)), and [apostrophe](https://search.example/researcher's-guide). Quoted: 'https://search.example/researcher's-guide'. Unsupported citations [bad](https://hallucinated.example/bad), [invented](https://invented.example/fabricated), [unallowed apostrophe](https://search.example/researcher's-guide/unlisted), and quoted 'https://search.example/researcher's-guide/unlisted'.";
 						}
 
 						return `Evidence from ${options.label}; the model claims https://invented.example/fabricated is a source.\nSEARCH_SOURCES_JSON: ["https://invented.example/fabricated"]`;
@@ -77,7 +77,10 @@ function fakeBackend() {
 						query: `verified query ${index}`,
 						results: [
 							{ title: `Verified result ${index}`, url: `https://search.example/source-${index}`, content: `Actual web_search result ${index}` },
-							...(index === "1" ? [{ title: "Parenthesized URL", url: "https://search.example/source_(one)", content: "A URL with balanced parentheses" }] : []),
+							...(index === "1" ? [
+								{ title: "Parenthesized URL", url: "https://search.example/source_(one)", content: "A URL with balanced parentheses" },
+								{ title: "Apostrophe URL", url: "https://search.example/researcher's-guide", content: "A URL with an apostrophe in its path" },
+							] : []),
 						],
 					}];
 				},
@@ -125,11 +128,16 @@ describe("copyable blocking web-research workflow", () => {
 		expect(workflowResult).toMatchObject({
 			question: "What is the evidence?",
 			investigatorReports: expect.arrayContaining([expect.stringContaining("Evidence from investigator 1"), expect.stringContaining("Evidence from investigator 3")]),
-			sources: ["https://search.example/source-1", "https://search.example/source_(one)", "https://search.example/source-3"],
+			sources: ["https://search.example/source-1", "https://search.example/source_(one)", "https://search.example/researcher's-guide", "https://search.example/source-3"],
 		});
 		const report = workflowResult.report ?? "";
 		expect(report).toContain("[source](https://search.example/source-1)");
 		expect(report).toContain("[parenthesized](https://search.example/source_(one))");
+		expect(report).toContain("[apostrophe](https://search.example/researcher's-guide)");
+		expect(report).toContain("'https://search.example/researcher's-guide'");
+		expect(report).toContain("[unallowed apostrophe]([unsupported source omitted])");
+		expect(report).toContain("quoted '[unsupported source omitted]'.");
+		expect(report).not.toContain("https://search.example/researcher's-guide/unlisted");
 		expect(report).toContain("[bad]([unsupported source omitted])");
 		expect(report).not.toContain("https://hallucinated.example/bad");
 		expect(report).not.toContain("https://invented.example/fabricated");
