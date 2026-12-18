@@ -14,7 +14,7 @@ const SOURCE_END = "--- END SOURCES ---";
 const WebResearchResultSchema = Type.Object({
 	question: Type.String(),
 	investigatorReports: Type.Array(Type.String()),
-	sources: Type.Array(Type.Object({ title: Type.String(), url: Type.String(), relevance: Type.Optional(Type.String()) })),
+	sources: Type.Array(Type.Object({ title: Type.String(), url: Type.String(), relevance: Type.String() })),
 	unavailableSources: Type.Array(Type.Object({ title: Type.String(), url: Type.Optional(Type.String()), reason: Type.String() })),
 	report: Type.String(),
 });
@@ -187,6 +187,40 @@ describe("copyable blocking web-research workflow", () => {
 		const missingQuestion = fakeBackend();
 		await expect(runExample({ investigators: 2 }, missingQuestion.backend, projectDirectory, approvalDirectory)).rejects.toThrow(/Provide JSON arguments/);
 		expect(missingQuestion.calls).toEqual([]);
+	});
+
+	it("rejects incomplete source entries before fetching them", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
+
+		const report = [
+			"Research report.",
+			SOURCE_START,
+			"- Title: Omitted relevance\n  URL: https://research.example/omitted",
+			"- Title: Empty relevance\n  URL: https://research.example/empty\n  Relevance:   ",
+			"- URL: https://research.example/no-title\n  Relevance: Has a URL but no title.",
+			"- Title: Missing URL\n  Relevance: Has no URL.",
+			sourceBlock("Complete source", "https://research.example/complete", "Complete relevance note."),
+			SOURCE_END,
+		].join("\n");
+
+		const fake = fakeBackend({ sourceReports: [report], synthesis: "Supported by https://research.example/complete" });
+
+		const fetcher = vi.fn<typeof fetch>(async () => new Response("response body", { status: 200 }));
+
+		vi.stubGlobal("fetch", fetcher);
+
+		const result = await runExample({ question: "Complete source fields", investigators: 1 }, fake.backend, projectDirectory, approvalDirectory);
+		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+
+		expect(fetcher).toHaveBeenCalledTimes(1);
+		expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(["https://research.example/complete"]);
+		expect(workflowResult.sources).toEqual([{ title: "Complete source", url: "https://research.example/complete", relevance: "Complete relevance note." }]);
+		expect(workflowResult.unavailableSources).toEqual([
+			{ title: "Omitted relevance", url: "https://research.example/omitted", reason: "missing relevance note" },
+			{ title: "Empty relevance", url: "https://research.example/empty", reason: "missing relevance note" },
+			{ title: "Untitled source", url: "https://research.example/no-title", reason: "missing title" },
+			{ title: "Missing URL", reason: "missing URL" },
+		]);
 	});
 
 	it("skips synthesis when no source is reachable and includes a clear unavailable section", async () => {

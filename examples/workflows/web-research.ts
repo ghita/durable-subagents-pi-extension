@@ -7,9 +7,11 @@ const SOURCES_START = "--- SOURCES ---";
 const SOURCES_END = "--- END SOURCES ---";
 
 type WebResearchInput = { question: string; investigators?: number };
-type ReportedSource = { title: string; url?: string; relevance?: string };
-type ReachableSource = { title: string; url: string; relevance?: string };
+type ReportedSource = { title?: string; url?: string; relevance?: string };
+type CompleteSource = { title: string; url: string; relevance: string };
+type ReachableSource = CompleteSource;
 type UnavailableSource = { title: string; url?: string; reason: string };
+type SourceValidation = { valid: true; source: CompleteSource } | { valid: false; reason: string };
 type WebResearchResult = {
 	question: string;
 	investigatorReports: Array<string>;
@@ -18,7 +20,7 @@ type WebResearchResult = {
 	report: string;
 };
 
-type SourceCheck = { source: ReportedSource; reachable: boolean; reason?: string };
+type SourceCheck = { source: CompleteSource; reachable: boolean; reason?: string };
 
 /** Parse the workflow-local, explicitly delimited source blocks from one report. */
 function parseReportedSources(report: string): Array<ReportedSource> {
@@ -32,17 +34,20 @@ function parseReportedSources(report: string): Array<ReportedSource> {
 	let current: { title?: string; url?: string; relevance?: string } | undefined;
 
 	for (const rawLine of section.split(/\r?\n/)) {
-		const line = rawLine.trim();
+		let line = rawLine.trim();
 
-		if (line.startsWith("- Title:")) {
+		if (line.startsWith("- ")) {
 			if (current !== undefined) {sources.push(finishSource(current));}
 
-			current = { title: line.slice("- Title:".length).trim() };
-		} else if (current !== undefined && line.startsWith("URL:")) {
-			current.url = line.slice("URL:".length).trim();
-		} else if (current !== undefined && line.startsWith("Relevance:")) {
-			current.relevance = line.slice("Relevance:".length).trim();
+			current = {};
+			line = line.slice(2);
 		}
+
+		if (current === undefined) {continue;}
+
+		if (line.startsWith("Title:")) {current.title = line.slice("Title:".length).trim();}
+		else if (line.startsWith("URL:")) {current.url = line.slice("URL:".length).trim();}
+		else if (line.startsWith("Relevance:")) {current.relevance = line.slice("Relevance:".length).trim();}
 	}
 
 	if (current !== undefined) {sources.push(finishSource(current));}
@@ -51,14 +56,27 @@ function parseReportedSources(report: string): Array<ReportedSource> {
 }
 
 function finishSource(source: { title?: string; url?: string; relevance?: string }): ReportedSource {
-	const title = source.title?.trim() || "Untitled source";
+	return {
+		...(source.title === undefined ? {} : { title: source.title.trim() }),
+		...(source.url === undefined ? {} : { url: source.url }),
+		...(source.relevance === undefined ? {} : { relevance: source.relevance.trim() }),
+	};
+}
+
+function validateSource(source: ReportedSource): SourceValidation {
+	const title = source.title?.trim();
+	const url = source.url;
 	const relevance = source.relevance?.trim();
 
-	return {
-		title,
-		...(source.url === undefined ? {} : { url: source.url }),
-		...(relevance === undefined || relevance === "" ? {} : { relevance }),
-	};
+	if (title === undefined || title === "") {return { valid: false, reason: "missing title" };}
+
+	if (url === undefined || url.trim() === "") {return { valid: false, reason: "missing URL" };}
+
+	if (parseHttpUrl(url) === undefined) {return { valid: false, reason: "invalid or unsupported URL" };}
+
+	if (relevance === undefined || relevance === "") {return { valid: false, reason: "missing relevance note" };}
+
+	return { valid: true, source: { title, url, relevance } };
 }
 
 /** Parse and validate a source URL for an ordinary HTTP(S) fetch. */
@@ -73,11 +91,8 @@ function parseHttpUrl(value: string | undefined): URL | undefined {
 }
 
 /** Check one source with a bounded GET and stop its body as soon as response headers arrive. */
-async function checkSource(source: ReportedSource, fetcher: typeof fetch, signal: AbortSignal): Promise<SourceCheck> {
+async function checkSource(source: CompleteSource, fetcher: typeof fetch, signal: AbortSignal): Promise<SourceCheck> {
 	const url = source.url;
-	const parsedUrl = parseHttpUrl(url);
-
-	if (url === undefined || parsedUrl === undefined) {return { source, reachable: false, reason: "invalid or unsupported URL" };}
 
 	try {
 		const timeout = AbortSignal.timeout(SOURCE_TIMEOUT_MS);
@@ -104,10 +119,12 @@ async function checkSources(
 	signal: AbortSignal = new AbortController().signal,
 	fetcher: typeof fetch = globalThis.fetch,
 ): Promise<Array<SourceCheck>> {
-	const unique = new Map<string, ReportedSource>();
+	const unique = new Map<string, CompleteSource>();
 
 	for (const source of sources) {
-		if (parseHttpUrl(source.url) !== undefined && source.url !== undefined && !unique.has(source.url)) {unique.set(source.url, source);}
+		const validation = validateSource(source);
+
+		if (validation.valid && !unique.has(validation.source.url)) {unique.set(validation.source.url, validation.source);}
 	}
 
 	const selected = [...unique.values()].slice(0, MAX_SOURCES);
@@ -145,28 +162,24 @@ function unavailableSources(
 	reported: ReadonlyArray<ReportedSource>,
 	checks: ReadonlyArray<SourceCheck>,
 ): Array<UnavailableSource> {
-	const checked = new Map<string, SourceCheck>();
-
-	for (const check of checks) {
-		if (check.source.url !== undefined) {checked.set(check.source.url, check);}
-	}
+	const checked = new Map(checks.map((check) => [check.source.url, check]));
 	const seen = new Set<string>();
 	const unavailable: Array<UnavailableSource> = [];
 	let uniqueUrlCount = 0;
 
 	for (const source of reported) {
-		const url = source.url;
-		const parsed = parseHttpUrl(url);
+		const validation = validateSource(source);
 
-		if (url === undefined || url.trim() === "") {
-			unavailable.push({ title: source.title, reason: "invalid or unsupported URL" });
+		if (!validation.valid) {
+			const title = source.title?.trim() || "Untitled source";
+			const parsedUrl = parseHttpUrl(source.url);
+
+			unavailable.push({ title, ...(source.url !== undefined && parsedUrl !== undefined ? { url: source.url } : {}), reason: validation.reason });
 			continue;
 		}
 
-		if (parsed === undefined) {
-			unavailable.push({ title: source.title, reason: "invalid or unsupported URL" });
-			continue;
-		}
+		const complete = validation.source;
+		const { title, url } = complete;
 
 		if (seen.has(url)) {continue;}
 
@@ -174,13 +187,13 @@ function unavailableSources(
 		uniqueUrlCount++;
 
 		if (uniqueUrlCount > MAX_SOURCES) {
-			unavailable.push({ title: source.title, url, reason: "source limit exceeded" });
+			unavailable.push({ title, url, reason: "source limit exceeded" });
 			continue;
 		}
 
 		const check = checked.get(url);
 
-		if (check !== undefined && !check.reachable) {unavailable.push({ title: source.title, url, reason: check.reason ?? "unavailable" });}
+		if (check !== undefined && !check.reachable) {unavailable.push({ title, url, reason: check.reason ?? "unavailable" });}
 	}
 
 	return unavailable;
@@ -215,19 +228,21 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 		)));
 		const successfulReports = investigations.filter((report): report is string => report !== null);
 		const reported = successfulReports.flatMap(parseReportedSources);
-		const uniqueSources = new Map<string, ReportedSource>();
+		const uniqueSources = new Map<string, CompleteSource>();
 
 		for (const source of reported) {
-			if (parseHttpUrl(source.url) !== undefined && source.url !== undefined && !uniqueSources.has(source.url)) {uniqueSources.set(source.url, source);}
+			const validation = validateSource(source);
+
+			if (validation.valid && !uniqueSources.has(validation.source.url)) {uniqueSources.set(validation.source.url, validation.source);}
 		}
 
 		const overflowSources = [...uniqueSources.values()].slice(MAX_SOURCES).map((source): SourceCheck => ({ source, reachable: false, reason: "source limit exceeded" }));
 		const checks = await checkSources(reported, ctx.signal);
 		const allChecks = [...checks, ...overflowSources];
 		const reachable = allChecks.flatMap(({ source, reachable: isReachable }) => {
-			if (!isReachable || source.url === undefined) {return [];}
+			if (!isReachable) {return [];}
 
-			return [{ title: source.title, url: source.url, ...(source.relevance === undefined ? {} : { relevance: source.relevance }) }];
+			return [{ title: source.title, url: source.url, relevance: source.relevance }];
 		});
 		const unavailable = unavailableSources(reported, allChecks);
 
