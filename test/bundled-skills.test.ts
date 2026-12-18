@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { BUNDLED_SKILLS_PATH } from "../src/bundled-skills.ts";
+import { formatSkillCollisionWarnings } from "../src/skill-collisions.ts";
 
 const temporaryDirectories: Array<string> = [];
 
@@ -33,6 +34,20 @@ describe("bundled skills", () => {
 		expect(packageJson).toContain('"./.agents/skills"');
 		expect(packageJson).toContain('".agents/skills/search-method/"');
 		expect(packageJson).not.toContain('".agents/skills/"');
+	});
+
+	it("reports which skill path wins when names collide", async () => {
+		const cwd = await temporaryDirectory();
+		const agentDir = await temporaryDirectory();
+		await writeSkill(join(agentDir, "skills"), "search-method");
+
+		const result = loadSkills({ cwd, agentDir, skillPaths: [BUNDLED_SKILLS_PATH], includeDefaults: true });
+		const warnings = formatSkillCollisionWarnings(result.diagnostics);
+
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]).toContain('Skill "search-method" is defined at multiple paths');
+		expect(warnings[0]).toContain(join(agentDir, "skills", "search-method", "SKILL.md"));
+		expect(warnings[0]).toContain(join(BUNDLED_SKILLS_PATH, "search-method", "SKILL.md"));
 	});
 
 	it("loads the bundled skill without dropping Pi's global or project default skill sources", async () => {

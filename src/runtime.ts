@@ -24,6 +24,7 @@ import type { OptInTelemetry } from './telemetry.ts';
 import { appendManagedModelUsage } from "./usage-accounting.ts";
 import { createCoalescingDrain } from "./coalescing-drain.ts";
 import { BUNDLED_SKILLS_PATH } from "./bundled-skills.ts";
+import { formatSkillCollisionWarnings } from "./skill-collisions.ts";
 
 export { durableDatabasePath, requireSessionFile } from "./storage-path.ts";
 
@@ -110,7 +111,22 @@ export async function openManagedSessionRuntime(
 		const agentDir = getAgentDir();
 		const presets = await loadPresetCatalog(agentDir);
 		const configuredSkillPaths = pi.getSettings?.().skills ?? [];
-		const skills = loadSkills({ cwd, agentDir, skillPaths: [...configuredSkillPaths, BUNDLED_SKILLS_PATH], includeDefaults: true }).skills;
+		const skillLoad = loadSkills({ cwd, agentDir, skillPaths: [...configuredSkillPaths, BUNDLED_SKILLS_PATH], includeDefaults: true });
+		const skillConflictMessages = formatSkillCollisionWarnings(skillLoad.diagnostics);
+
+		if (skillConflictMessages.length > 0) {
+			const warning = skillConflictMessages.map((message) => `[durable-subagents] ${message}`).join("\n");
+
+			try {
+				if (context.hasUI) {context.ui.notify(warning, "warning");}
+				else {process.stderr.write(`${warning}\n`);}
+			} catch {
+				try {process.stderr.write(`${warning}\n`);}
+				catch { /* optional diagnostics must not block runtime startup */ }
+			}
+		}
+
+		const skills = skillLoad.skills;
 		const publicToolsExtension = createDurableToolsExtension({ tavilyApiKey: process.env.TAVILY_API_KEY });
 		const parentModel = selectedModel(context);
 		const parentThinking = selectedThinking(pi, context);
