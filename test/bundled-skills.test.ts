@@ -1,0 +1,58 @@
+import { loadSkills } from "@earendil-works/pi-coding-agent";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { BUNDLED_SKILLS_PATH } from "../src/bundled-skills.ts";
+
+const temporaryDirectories: Array<string> = [];
+
+async function temporaryDirectory(): Promise<string> {
+	const directory = await mkdtemp(join(tmpdir(), "durable-subagent-skills-"));
+	temporaryDirectories.push(directory);
+
+	return directory;
+}
+
+async function writeSkill(root: string, name: string): Promise<void> {
+	const skillDirectory = join(root, name);
+	await mkdir(skillDirectory, { recursive: true });
+	await writeFile(join(skillDirectory, "SKILL.md"), `---\nname: ${name}\ndescription: Fixture skill.\n---\n\nFixture instructions.\n`, "utf8");
+}
+
+afterEach(async () => {
+	await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+});
+
+describe("bundled skills", () => {
+	it("registers the extension skill folder and publishes only the search-method bundle", async () => {
+		const packagePath = fileURLToPath(new URL("../package.json", import.meta.url));
+		const packageJson = await readFile(packagePath, "utf8");
+
+		expect(packageJson).toContain('"./.agents/skills"');
+		expect(packageJson).toContain('".agents/skills/search-method/"');
+		expect(packageJson).not.toContain('".agents/skills/"');
+	});
+
+	it("loads the bundled skill without dropping Pi's global or project default skill sources", async () => {
+		const cwd = await temporaryDirectory();
+		const agentDir = await temporaryDirectory();
+		await writeSkill(join(agentDir, "skills"), "global-fixture");
+		await writeSkill(join(cwd, ".pi", "skills"), "project-fixture");
+
+		const result = loadSkills({
+			cwd,
+			agentDir,
+			skillPaths: [BUNDLED_SKILLS_PATH],
+			includeDefaults: true,
+		});
+
+		expect(result.skills.map(({ name }) => name).sort()).toEqual([
+			"global-fixture",
+			"project-fixture",
+			"search-method",
+		]);
+		expect(result.diagnostics).toEqual([]);
+	});
+});

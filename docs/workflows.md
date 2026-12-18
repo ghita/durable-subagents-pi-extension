@@ -102,7 +102,7 @@ The workflow checks at most 15 unique reported URLs, with at most five concurren
 
 To try it in a project:
 
-1. Install the Durable Subagents Pi extension and the `@ghita-m/pi-durable-tools` package. Configure `TAVILY_API_KEY` in the extension host; the host passes the key to the tool package. Install the packaged presets with `/agents install` (or copy `presets/researcher.md` to your Pi agent `agents/` directory). Ensure the `search-method` skill is available from the extension's `.pi/skills` directory.
+1. Install the Durable Subagents Pi extension and the `@ghita-m/pi-durable-tools` package. Configure `TAVILY_API_KEY` in the extension host; the host passes the key to the tool package. Install the packaged presets with `/agents install` (or copy `presets/researcher.md` to your Pi agent `agents/` directory). The extension bundles the `search-method` skill from its `.agents/skills` directory.
 2. Copy `examples/workflows/web-research.ts` to `<project>/.agents/workflows/web-research.ts`.
 3. Run `/agents workflows approve` in that project and confirm. This trusts the entire project workflow folder, including future changes and imports.
 4. Run `/agents workflows run web-research {"question":"What changed in ...?","investigators":2}` or use `agent_workflow` with `action: "run"`, `name: "web-research"`, and equivalent JSON arguments.

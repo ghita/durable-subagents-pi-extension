@@ -8,7 +8,6 @@ import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { createDurableToolsExtension } from "@ghita-m/pi-durable-tools";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
-import { fileURLToPath } from "node:url";
 import { openManagedAgentRuntime } from '@ghita-m/pi-durable-subagents';
 import type { ManagedAgentRuntime } from '@ghita-m/pi-durable-subagents';
 import { AgentService } from "./agent-service.ts";
@@ -24,6 +23,7 @@ import { createOptInTelemetry } from './telemetry.ts';
 import type { OptInTelemetry } from './telemetry.ts';
 import { appendManagedModelUsage } from "./usage-accounting.ts";
 import { createCoalescingDrain } from "./coalescing-drain.ts";
+import { BUNDLED_SKILLS_PATH } from "./bundled-skills.ts";
 
 export { durableDatabasePath, requireSessionFile } from "./storage-path.ts";
 
@@ -109,9 +109,8 @@ export async function openManagedSessionRuntime(
 		const cwd = context.cwd;
 		const agentDir = getAgentDir();
 		const presets = await loadPresetCatalog(agentDir);
-		const bundledSkills = fileURLToPath(new URL("../.pi/skills", import.meta.url));
 		const configuredSkillPaths = pi.getSettings?.().skills ?? [];
-		const skills = loadSkills({ cwd, agentDir, skillPaths: [...configuredSkillPaths, bundledSkills], includeDefaults: true }).skills;
+		const skills = loadSkills({ cwd, agentDir, skillPaths: [...configuredSkillPaths, BUNDLED_SKILLS_PATH], includeDefaults: true }).skills;
 		const publicToolsExtension = createDurableToolsExtension({ tavilyApiKey: process.env.TAVILY_API_KEY });
 		const parentModel = selectedModel(context);
 		const parentThinking = selectedThinking(pi, context);

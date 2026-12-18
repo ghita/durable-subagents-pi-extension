@@ -21,6 +21,7 @@
     "src",
     "presets",
     ".pi/",
+    ".agents/skills/search-method/",
     "CHANGELOG.md",
     "docs/agents/agent-files.md",
     "docs/herdr.md",
@@ -44,7 +45,8 @@
       "./src/index.ts"
     ],
     "skills": [
-      "./.pi/skills"
+      "./.pi/skills",
+      "./.agents/skills"
     ],
     "prompts": [
       "./.pi/prompts/*.md"
