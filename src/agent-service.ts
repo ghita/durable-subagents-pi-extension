@@ -50,6 +50,10 @@ interface SelectedToolSet {
 	extensions: Array<Extension>;
 }
 
+/**
+ * Resolves preset tool IDs against built-in Coding Tools first, then the optional public tools extension.
+ * Preserves requested order in `tools`, returns each owning extension once, and throws a clear error for unavailable tools.
+ */
 function selectedTools(names: ReadonlyArray<string>, publicToolsExtension: Extension | undefined): SelectedToolSet {
 	const codingByName = new Map((CodingTools.tools ?? []).map((tool) => [tool.name, tool]));
 	const publicByName = new Map((publicToolsExtension?.tools ?? []).map((tool) => [tool.name, tool]));
