@@ -2,54 +2,57 @@
 
 ## Why the change
 
-Presets could not grant private researchers a Durable web-search tool and preloaded skill, so this adds a reusable, cited research workflow without changing the main agent’s tools.
+Agent presets can now grant researchers reusable Durable tools and skills, and the example workflow demonstrates them without coupling generic agent services to web-search metadata.
 
 ## Special things to note
 
-- The extension host passes `TAVILY_API_KEY` to the stateless public-tools package; Bash-enabled subagents may inherit the key, an accepted V1 limitation.
-- Citation sources are collected from successful `web_search` results tied to each investigator conversation; search-count guidance is not enforced as a quota, and the workflow does not add `maxTurns`.
-- The extension version is `0.7.0` so the release workflow’s exact-version guard can publish the updated extension.
+- Source URLs are researcher-reported, not proven tool results; the workflow checks reachability with ordinary `fetch`, filters citations to reachable reported URLs, and cannot verify that a page supports a claim.
+- Fetch uses the platform's default redirect behavior; redirect targets are not independently validated.
+- The extension version is `0.7.0`; suggested search counts remain prompt guidance, with no enforced search quota or `maxTurns`.
 
 ## Change outline
 
-The host registers the public tool and resolves preset selections only for subagents:
+Preset configuration controls the tools and instructions available to each subagent, while the workflow API remains text-only:
 
 ```text
 Pi host
-  ├─ passes TAVILY_API_KEY to the public-tools extension
-  ├─ loads the available Pi skill catalog
-  └─ preset selection
-       ├─ omitted tools -> existing Coding Tools defaults
-       └─ explicit tools/skills -> selected extensions + full skill instructions
-            ├─ named managed agents
-            └─ workflow-private agents
+  ├─ registers the public Durable tools
+  ├─ resolves selected Pi skills
+  └─ applies preset selections
+       ├─ named managed agents
+       └─ workflow-private agents
+            ├─ selected tools
+            └─ preloaded skill instructions
+
+WorkflowContext
+  └─ agent(prompt, options) -> report string
 ```
 
-The web-research workflow keeps the research stages bounded and citations tied to actual tool output:
+The web-research example owns its report parsing and reachability checks; this logic does not enter the generic agent service:
 
 ```text
 question
-  -> validate 1–3 investigators
-  -> run researcher preset calls in parallel
-       -> web_search -> { query, results: [{ title, url, content }] }
-       -> attach successful tool results for that private conversation
-  -> collect exact returned URLs
-  -> synthesize with that URL allowlist
-  -> remove unsupported citations
-  -> return one JSON-compatible result
+  -> 1–3 parallel researcher agents
+  -> parse each report's delimited Sources section
+  -> check up to 15 unique HTTP(S) URLs
+       ├─ at most 5 checks concurrently
+       └─ 5-second timeout per check
+  -> synthesize using reachable reported URLs only
+  -> omit citations outside that URL set
+  -> append an Unavailable sources section
+  -> return one JSON-compatible workflow result
 ```
 
 ```text
 packages/
 ├── pi-durable-tools/       # Public ESM Durable tools; Tavily web_search
-└── agent-workflows/        # Optional per-call backend metadata
+└── agent-workflows/        # Generic blocking workflows with text-only agent reports
 src/
 ├── presets.ts              # Tool allowlists and exact skill names
-├── agent-service.ts        # Selected registrations, skill injection, source metadata
-├── runtime.ts              # Host configuration and skill catalog
-└── workflows/              # Durable adapter for per-investigator results
+├── agent-service.ts        # Selected registrations and skill injection
+└── workflows/              # Generic Durable adapter for private-agent reports
 examples/workflows/
-└── web-research.ts         # Bounded parallel research and citation-safe synthesis
+└── web-research.ts         # Workflow-local source parsing, fetch checks, synthesis
 presets/researcher.md + .pi/skills/search-method/
                            # Copyable researcher instructions
 ```
