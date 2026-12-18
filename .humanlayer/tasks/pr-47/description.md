@@ -53,6 +53,6 @@ src/
 └── workflows/              # Generic Durable adapter for private-agent reports
 examples/workflows/
 └── web-research.ts         # Workflow-local source parsing, fetch checks, synthesis
-presets/researcher.md + .pi/skills/search-method/
+presets/researcher.md + .agents/skills/search-method/
                            # Copyable researcher instructions
 ```
