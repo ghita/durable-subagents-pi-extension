@@ -48,6 +48,27 @@ function sourceBlock(title: string, url: string, relevance = "Supports the findi
 	return `- Title: ${title}\n  URL: ${url}\n  Relevance: ${relevance}`;
 }
 
+function abortableFetch() {
+	let signal: AbortSignal | undefined;
+	let markStarted: (() => void) | undefined;
+	const started = new Promise<void>((resolve) => {markStarted = resolve;});
+
+	const fetcher = vi.fn<typeof fetch>((_input, init) => {
+		const requestSignal = init?.signal;
+
+		if (requestSignal === undefined || requestSignal === null) {throw new Error("Expected request to include an abort signal.");}
+
+		signal = requestSignal;
+		markStarted?.();
+
+		return new Promise<Response>((_resolve, reject) => {
+			requestSignal.addEventListener("abort", () => reject(requestSignal.reason), { once: true });
+		});
+	});
+
+	return { fetcher, started, requestSignal: () => signal };
+}
+
 function fakeBackend(options: { sourceReports?: ReadonlyArray<string | null>; synthesis?: string | null } = {}) {
 	const calls: Array<{ prompt: string; options: WorkflowAgentOptions }> = [];
 	let activeReports = 0;
@@ -88,11 +109,13 @@ async function runExample(
 	backend: WorkflowBackend,
 	projectDirectory: string,
 	approvalDirectory: string,
+	signal?: AbortSignal,
 ) {
-	return runProjectWorkflow({ projectDirectory, approvalDirectory, backend, workflowName: "web-research", args });
+	return runProjectWorkflow({ projectDirectory, approvalDirectory, backend, workflowName: "web-research", args, signal });
 }
 
 afterEach(async () => {
+	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
@@ -297,6 +320,48 @@ describe("copyable blocking web-research workflow", () => {
 		expect(maximum).toBeGreaterThan(1);
 		expect(workflowResult.sources).toHaveLength(15);
 		expect(workflowResult.unavailableSources).toEqual([expect.objectContaining({ reason: "source limit exceeded" })]);
+	});
+
+	it("aborts a source fetch at its five-second timeout", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
+		const fake = fakeBackend({ sourceReports: [`Research report.\n${SOURCE_START}\n${sourceBlock("Slow source", "https://research.example/slow")}\n${SOURCE_END}`] });
+		const timeoutController = new AbortController();
+
+		const timeoutFactory = vi.spyOn(AbortSignal, "timeout").mockImplementation((milliseconds) => {
+			expect(milliseconds).toBe(5000);
+
+			return timeoutController.signal;
+		});
+
+		const mockedFetch = abortableFetch();
+		vi.stubGlobal("fetch", mockedFetch.fetcher);
+
+		const running = runExample({ question: "Timeout source check", investigators: 1 }, fake.backend, projectDirectory, approvalDirectory);
+		await mockedFetch.started;
+		timeoutController.abort(new DOMException("Source check timed out", "TimeoutError"));
+		const result = await running;
+		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+
+		expect(timeoutFactory).toHaveBeenCalledWith(5000);
+		expect(mockedFetch.requestSignal()?.aborted).toBe(true);
+		expect(workflowResult.unavailableSources).toEqual([expect.objectContaining({ title: "Slow source", reason: "request timed out" })]);
+	});
+
+	it("propagates workflow cancellation to an in-flight fetch instead of returning source outage data", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
+		const fake = fakeBackend({ sourceReports: [`Research report.\n${SOURCE_START}\n${sourceBlock("In-flight source", "https://research.example/pending")}\n${SOURCE_END}`] });
+		const controller = new AbortController();
+		const mockedFetch = abortableFetch();
+		vi.stubGlobal("fetch", mockedFetch.fetcher);
+
+		const running = runExample({ question: "Cancel source check", investigators: 1 }, fake.backend, projectDirectory, approvalDirectory, controller.signal);
+		await mockedFetch.started;
+		const reason = new DOMException("Workflow cancelled", "AbortError");
+		controller.abort(reason);
+
+		await expect(running).rejects.toThrow("Workflow cancelled");
+		expect(mockedFetch.requestSignal()?.aborted).toBe(true);
+		expect(mockedFetch.requestSignal()?.reason).toBe(reason);
 	});
 
 	it("returns a no-source section when investigators have no delimited sources", async () => {
