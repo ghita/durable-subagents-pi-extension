@@ -1,20 +1,25 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
-import { afterEach, describe, expect, it } from "vitest";
-import { runProjectWorkflow } from "../src/workflows/index.ts";
-import type { WorkflowBackend, WorkflowBackendRun, WorkflowAgentOptions } from "@ghita-m/agent-workflows";
+import { runProjectWorkflow } from "../packages/agent-workflows/src/execution.ts";
+import type { WorkflowBackend, WorkflowBackendRun, WorkflowAgentOptions } from "../packages/agent-workflows/src/project-workflows.ts";
 
 const directories: Array<string> = [];
+const SOURCE_START = "--- SOURCES ---";
+const SOURCE_END = "--- END SOURCES ---";
 
 const WebResearchResultSchema = Type.Object({
 	question: Type.String(),
 	investigatorReports: Type.Array(Type.String()),
-	sources: Type.Array(Type.String()),
-	report: Type.Union([Type.String(), Type.Null()]),
+	sources: Type.Array(Type.Object({ title: Type.String(), url: Type.String(), relevance: Type.Optional(Type.String()) })),
+	unavailableSources: Type.Array(Type.Object({ title: Type.String(), url: Type.Optional(Type.String()), reason: Type.String() })),
+	report: Type.String(),
 });
+
+type WorkflowArgs = { question?: string; investigators?: number };
 
 async function temporaryDirectory(): Promise<string> {
 	const directory = await mkdtemp(join(tmpdir(), "web-research-workflow-"));
@@ -25,29 +30,33 @@ async function temporaryDirectory(): Promise<string> {
 
 async function approvedExample() {
 	const projectDirectory = await temporaryDirectory();
-	const agentDirectory = join(projectDirectory, "pi-agent");
+	const approvalDirectory = join(projectDirectory, "pi-agent");
 	const workflowDirectory = join(projectDirectory, ".agents", "workflows");
 	await mkdir(workflowDirectory, { recursive: true });
-	await mkdir(agentDirectory, { recursive: true });
+	await mkdir(approvalDirectory, { recursive: true });
 	const source = await readFile(new URL("../examples/workflows/web-research.ts", import.meta.url), "utf8");
 	await writeFile(join(workflowDirectory, "web-research.ts"), source, "utf8");
-	await writeFile(join(agentDirectory, "project-workflow-trust.json"), JSON.stringify({
+	await writeFile(join(approvalDirectory, "project-workflow-trust.json"), JSON.stringify({
 		version: 1,
 		projects: { [projectDirectory]: "trusted" },
 	}), "utf8");
 
-	return { projectDirectory, agentDirectory };
+	return { projectDirectory, approvalDirectory };
 }
 
-function fakeBackend() {
+function sourceBlock(title: string, url: string, relevance = "Supports the finding."): string {
+	return `- Title: ${title}\n  URL: ${url}\n  Relevance: ${relevance}`;
+}
+
+function fakeBackend(options: { sourceReports?: ReadonlyArray<string | null>; synthesis?: string | null } = {}) {
 	const calls: Array<{ prompt: string; options: WorkflowAgentOptions }> = [];
-	const dataReads: Array<string | undefined> = [];
 	let activeReports = 0;
 	let maximumConcurrentReports = 0;
 
 	const backend: WorkflowBackend = {
-		async start(prompt, options): Promise<WorkflowBackendRun> {
-			calls.push({ prompt, options });
+		async start(prompt, agentOptions): Promise<WorkflowBackendRun> {
+			calls.push({ prompt, options: agentOptions });
+			const label = agentOptions.label;
 
 			return {
 				async waitForReport() {
@@ -57,57 +66,75 @@ function fakeBackend() {
 					try {
 						await new Promise<void>((resolve) => { setImmediate(resolve); });
 
-						if (options.label === "investigator 2") {return null;}
+						if (label?.startsWith("investigator ")) {
+							const index = Number(label.slice("investigator ".length)) - 1;
 
-						if (options.label === "research synthesis") {
-							return "Finding supported by evidence [source](https://search.example/source-1), plus a balanced URL [parenthesized](https://search.example/source_(one)), and [apostrophe](https://search.example/researcher's-guide). Quoted: 'https://search.example/researcher's-guide'. Unsupported citations [bad](https://hallucinated.example/bad), [invented](https://invented.example/fabricated), [unallowed apostrophe](https://search.example/researcher's-guide/unlisted), and quoted 'https://search.example/researcher's-guide/unlisted'.";
+							return options.sourceReports?.[index] ?? null;
 						}
 
-						return `Evidence from ${options.label}; the model claims https://invented.example/fabricated is a source.\nSEARCH_SOURCES_JSON: ["https://invented.example/fabricated"]`;
+						return options.synthesis ?? null;
 					} finally {activeReports--;}
-				},
-				async resultData() {
-					dataReads.push(options.label);
-
-					if (options.label === "research synthesis" || options.label === "investigator 2") {return undefined;}
-
-					const index = options.label === "investigator 1" ? "1" : "3";
-
-					return [{
-						query: `verified query ${index}`,
-						results: [
-							{ title: `Verified result ${index}`, url: `https://search.example/source-${index}`, content: `Actual web_search result ${index}` },
-							...(index === "1" ? [
-								{ title: "Parenthesized URL", url: "https://search.example/source_(one)", content: "A URL with balanced parentheses" },
-								{ title: "Apostrophe URL", url: "https://search.example/researcher's-guide", content: "A URL with an apostrophe in its path" },
-							] : []),
-						],
-					}];
 				},
 				async cancel() {},
 			};
 		},
 	};
 
-	return { backend, calls, dataReads, maximumConcurrentReports: () => maximumConcurrentReports };
+	return { backend, calls, maximumConcurrentReports: () => maximumConcurrentReports };
+}
+
+async function runExample(
+	args: WorkflowArgs,
+	backend: WorkflowBackend,
+	projectDirectory: string,
+	approvalDirectory: string,
+) {
+	return runProjectWorkflow({ projectDirectory, approvalDirectory, backend, workflowName: "web-research", args });
 }
 
 afterEach(async () => {
+	vi.unstubAllGlobals();
 	await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
 describe("copyable blocking web-research workflow", () => {
-	it("validates arguments, bounds fan-out, preserves partial reports, and excludes model-invented source URLs", async () => {
-		const { projectDirectory, agentDirectory } = await approvedExample();
-		const fake = fakeBackend();
+	it("preserves successful reports, limits citations to reachable reported URLs, and appends unavailable sources", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
 
-		const result = await runProjectWorkflow({
-			cwd: projectDirectory,
-			agentDirectory,
-			host: { backend: fake.backend },
-			workflowName: "web-research",
-			args: { question: "What is the evidence?", investigators: 3 },
+		const sources = [
+			{ title: "Verified source", url: "https://research.example/one", relevance: "Supports the main finding." },
+			{ title: "Parenthesized URL", url: "https://research.example/source_(one)", relevance: "Adds supporting detail." },
+			{ title: "Unavailable source", url: "https://research.example/missing", relevance: "Relevant but unavailable." },
+			{ title: "Unsupported scheme", url: "file:///private/notes", relevance: "Not fetchable." },
+		];
+
+		const reports = [
+			`Investigator one found evidence.\n${SOURCE_START}\n${sources.slice(0, 2).map(({ title, url, relevance }) => sourceBlock(title, url, relevance)).join("\n")}\n${SOURCE_END}`,
+			null,
+			`Investigator three adds a finding.\n${SOURCE_START}\n${sourceBlock(sources[2].title, sources[2].url, sources[2].relevance)}\n${sourceBlock(sources[3].title, sources[3].url, sources[3].relevance)}\n${SOURCE_END}`,
+		];
+
+		const fake = fakeBackend({
+			sourceReports: reports,
+			synthesis: "Finding [verified](https://research.example/one), [parenthesized](https://research.example/source_(one)), and unsupported [invented](https://hallucinated.example/bad). Also ftp://untrusted.example/data. Quoted: 'https://hallucinated.example/quoted'.",
 		});
+
+		const responseBodies: Array<Response> = [];
+
+		const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+			expect(init?.method).toBe("GET");
+			expect(init?.redirect).toBeUndefined();
+			const url = String(input);
+			const response = new Response("response body", { status: url.endsWith("/missing") ? 404 : 200 });
+			responseBodies.push(response);
+
+			return response;
+		});
+
+		vi.stubGlobal("fetch", fetcher);
+
+		const result = await runExample({ question: "What is the evidence?", investigators: 3 }, fake.backend, projectDirectory, approvalDirectory);
+		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
 
 		expect(fake.calls).toHaveLength(4);
 		expect(fake.maximumConcurrentReports()).toBeGreaterThan(1);
@@ -116,45 +143,135 @@ describe("copyable blocking web-research workflow", () => {
 			{ presetId: "researcher", label: "investigator 2" },
 			{ presetId: "researcher", label: "investigator 3" },
 		]);
-		expect(fake.calls[0]?.prompt).toContain("Suggested search count is guidance only");
+		expect(fake.calls[0]?.prompt).toContain(SOURCE_START);
+		expect(fake.calls[0]?.prompt).toContain("not proof of how a URL was discovered");
 		expect(fake.calls[3]?.options).toEqual({ presetId: "review", label: "research synthesis" });
-		expect(fake.dataReads).toEqual(["investigator 1", "investigator 3"]);
-		const synthesisPrompt = fake.calls[3]?.prompt ?? "";
-		const allowedSourceSection = synthesisPrompt.split("Allowed citation URLs, extracted from the investigators' actual web_search tool results (the only URLs you may cite):\n")[1]?.split("\n\nCite claims")[0] ?? "";
-		expect(allowedSourceSection).toContain("https://search.example/source-1");
-		expect(allowedSourceSection).not.toContain("https://invented.example/fabricated");
-		expect(Value.Check(WebResearchResultSchema, result.result)).toBe(true);
-		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+		expect(fetcher).toHaveBeenCalledTimes(3);
+		expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(sources.slice(0, 3).map(({ url }) => url));
+		expect(responseBodies.every((response) => response.bodyUsed)).toBe(true);
+		expect(fake.calls[3]?.prompt).toContain("https://research.example/one");
+		expect(fake.calls[3]?.prompt).toContain("https://research.example/source_(one)");
+		const allowedCitationSection = fake.calls[3]?.prompt.split("Allowed citation URLs (the only URLs you may cite):\n")[1]?.split("\n\nCite claims")[0] ?? "";
+		expect(allowedCitationSection).not.toContain("https://research.example/missing");
+		expect(allowedCitationSection).not.toContain("file:///private/notes");
+		expect(fake.calls[3]?.prompt).not.toContain("hallucinated.example");
 		expect(workflowResult).toMatchObject({
 			question: "What is the evidence?",
-			investigatorReports: expect.arrayContaining([expect.stringContaining("Evidence from investigator 1"), expect.stringContaining("Evidence from investigator 3")]),
-			sources: ["https://search.example/source-1", "https://search.example/source_(one)", "https://search.example/researcher's-guide", "https://search.example/source-3"],
+			investigatorReports: expect.arrayContaining([expect.stringContaining("Investigator one"), expect.stringContaining("Investigator three")]),
+			sources: [
+				{ title: "Verified source", url: "https://research.example/one", relevance: "Supports the main finding." },
+				{ title: "Parenthesized URL", url: "https://research.example/source_(one)" },
+			],
+			unavailableSources: [
+				{ title: "Unavailable source", url: "https://research.example/missing", reason: "HTTP 404" },
+				{ title: "Unsupported scheme", reason: "invalid or unsupported URL" },
+			],
 		});
-		const report = workflowResult.report ?? "";
-		expect(report).toContain("[source](https://search.example/source-1)");
-		expect(report).toContain("[parenthesized](https://search.example/source_(one))");
-		expect(report).toContain("[apostrophe](https://search.example/researcher's-guide)");
-		expect(report).toContain("'https://search.example/researcher's-guide'");
-		expect(report).toContain("[unallowed apostrophe]([unsupported source omitted])");
-		expect(report).toContain("quoted '[unsupported source omitted]'.");
-		expect(report).not.toContain("https://search.example/researcher's-guide/unlisted");
-		expect(report).toContain("[bad]([unsupported source omitted])");
-		expect(report).not.toContain("https://hallucinated.example/bad");
-		expect(report).not.toContain("https://invented.example/fabricated");
-		expect(report).toContain("unsupported source omitted");
+		expect(workflowResult.report).toContain("[verified](https://research.example/one)");
+		expect(workflowResult.report).toContain("[parenthesized](https://research.example/source_(one))");
+		expect(workflowResult.report).toContain("[invented]([unsupported source omitted])");
+		expect(workflowResult.report).toContain("'[unsupported source omitted]'.");
+		expect(workflowResult.report).not.toContain("ftp://untrusted.example/data");
+		expect(workflowResult.report).toContain("Unavailable sources");
+		expect(workflowResult.report).toContain("Unavailable source\n  URL: https://research.example/missing\n  Reason: HTTP 404");
+		expect(workflowResult.report).toContain("Unsupported scheme\n  Reason: invalid or unsupported URL");
 
 		const invalid = fakeBackend();
-		await expect(runProjectWorkflow({
-			cwd: projectDirectory, agentDirectory, host: { backend: invalid.backend }, workflowName: "web-research",
-			args: { question: "Too many", investigators: 4 },
-		})).rejects.toThrow(/investigators must be an integer/);
+		await expect(runExample({ question: "Too many", investigators: 4 }, invalid.backend, projectDirectory, approvalDirectory)).rejects.toThrow(/investigators must be an integer/);
 		expect(invalid.calls).toEqual([]);
 
 		const missingQuestion = fakeBackend();
-		await expect(runProjectWorkflow({
-			cwd: projectDirectory, agentDirectory, host: { backend: missingQuestion.backend }, workflowName: "web-research",
-			args: { investigators: 2 },
-		})).rejects.toThrow(/Provide JSON arguments/);
+		await expect(runExample({ investigators: 2 }, missingQuestion.backend, projectDirectory, approvalDirectory)).rejects.toThrow(/Provide JSON arguments/);
 		expect(missingQuestion.calls).toEqual([]);
+	});
+
+	it("skips synthesis when no source is reachable and includes a clear unavailable section", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
+
+		const fake = fakeBackend({
+			sourceReports: [`Research with no usable sources.\n${SOURCE_START}\n${[
+				sourceBlock("Unavailable", "https://research.example/down"),
+				sourceBlock("Timed out", "https://research.example/slow"),
+				sourceBlock("Network error", "https://research.example/network"),
+			].join("\n")}\n${SOURCE_END}`],
+		});
+
+		const fetcher = vi.fn<typeof fetch>(async (input) => {
+			const url = String(input);
+
+			if (url.endsWith("/down")) {return new Response("response body", { status: 503 });}
+
+			if (url.endsWith("/slow")) {throw new DOMException("request deadline", "TimeoutError");}
+
+			throw new TypeError("connection refused");
+		});
+
+		vi.stubGlobal("fetch", fetcher);
+
+		const result = await runExample({ question: "No evidence", investigators: 1 }, fake.backend, projectDirectory, approvalDirectory);
+		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+
+		expect(fake.calls).toHaveLength(1);
+		expect(fake.calls[0]?.options.label).toBe("investigator 1");
+		expect(workflowResult.investigatorReports).toHaveLength(1);
+		expect(workflowResult.sources).toEqual([]);
+		expect(workflowResult.unavailableSources).toEqual([
+			expect.objectContaining({ title: "Unavailable", reason: "HTTP 503" }),
+			expect.objectContaining({ title: "Timed out", reason: "request timed out" }),
+			expect.objectContaining({ title: "Network error", reason: "network error" }),
+		]);
+		expect(workflowResult.report).toContain("No reported sources were reachable; synthesis was skipped.");
+		expect(workflowResult.report).toContain("Unavailable sources");
+		expect(workflowResult.report).toContain("HTTP 503");
+		expect(workflowResult.report).toContain("request timed out");
+		expect(workflowResult.report).toContain("network error");
+	});
+
+	it("checks only the first 15 unique URLs and keeps request concurrency at five", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
+
+		const sourceEntries = Array.from({ length: 16 }, (_unused, index) => sourceBlock(
+			`Source ${index + 1}`,
+			`https://research.example/${index + 1}`,
+		));
+
+		sourceEntries.push(sourceBlock("Source 1", "https://research.example/1"));
+		const fake = fakeBackend({ sourceReports: [`Research report.\n${SOURCE_START}\n${sourceEntries.join("\n")}\n${SOURCE_END}`], synthesis: "Evidence." });
+		let active = 0;
+		let maximum = 0;
+
+		const fetcher = vi.fn<typeof fetch>(async () => {
+			active++;
+			maximum = Math.max(maximum, active);
+			await new Promise<void>((resolve) => { setImmediate(resolve); });
+			active--;
+
+			return new Response("response body", { status: 200 });
+		});
+
+		vi.stubGlobal("fetch", fetcher);
+
+		const result = await runExample({ question: "Bounded checks", investigators: 1 }, fake.backend, projectDirectory, approvalDirectory);
+		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+
+		expect(fetcher).toHaveBeenCalledTimes(15);
+		expect(maximum).toBeLessThanOrEqual(5);
+		expect(maximum).toBeGreaterThan(1);
+		expect(workflowResult.sources).toHaveLength(15);
+		expect(workflowResult.unavailableSources).toEqual([expect.objectContaining({ reason: "source limit exceeded" })]);
+	});
+
+	it("returns a no-source section when investigators have no delimited sources", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
+		const fake = fakeBackend({ sourceReports: ["Research report without a source section."] });
+
+		const result = await runExample({ question: "No source section", investigators: 1 }, fake.backend, projectDirectory, approvalDirectory);
+		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+
+		expect(fake.calls).toHaveLength(1);
+		expect(workflowResult.sources).toEqual([]);
+		expect(workflowResult.unavailableSources).toEqual([]);
+		expect(workflowResult.report).toContain("No reported sources were reachable; synthesis was skipped.");
+		expect(workflowResult.report).toContain("Unavailable sources\n- None.");
 	});
 });

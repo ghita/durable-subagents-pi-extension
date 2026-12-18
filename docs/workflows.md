@@ -88,8 +88,6 @@ To get this guide's location from the `agent_workflow` tool, call it with `{"act
 
 `ctx.agent(prompt, { presetId, label? })` creates a private, preset-backed one-shot subagent and waits for that request's text report. `presetId` is required. `label` is an optional descriptive identity, not an address or a follow-up handle. Every distinct call gets independent work; a workflow call never reuses or changes an ordinary managed agent, even when its label matches that agent's name. Private workflow subagents and their reports do not appear in ordinary agent listing, lookup, `send`, or chat steering.
 
-`ctx.agentWithData(prompt, options)` performs the same blocking request and returns `{ report, data? }`, where `data` is optional JSON supplied by the backend for that exact run. It is not parsed from the agent's text. Use it when a host can attach verifiable per-call metadata; ordinary `ctx.agent()` remains text-only.
-
 Identical calls in one run share their execution and outcome, including concurrent calls and ordinary failures that resolve to `null`. Identity is the prompt plus `{ presetId, label }`; choose a different label for an independent attempt with the same prompt and preset. Each workflow run starts fresh and shares no subagent conversation or memoized result with another run.
 
 An ordinary per-agent failure or missing report resolves to `null` whether or not the call is inside `ctx.parallel`. Invalid arguments, cancellation, and hard Durable runtime failures reject instead of becoming `null`. `ctx.parallel(thunks)` runs calls concurrently, waits for all of them, and preserves successful sibling results when an ordinary per-item failure happens. Cancellation stops unfinished subagents owned by that run, including a subagent whose spawn was still in progress. Workflow-awaited reports are consumed by the workflow and are never delivered as ordinary steering messages, including if they arrive after cancellation. Use `value !== null` when filtering parallel results so valid `false`, `0`, or empty strings are preserved.
@@ -98,7 +96,9 @@ See [`examples/workflows/compare-reports.ts`](../examples/workflows/compare-repo
 
 ## Copyable web-research workflow
 
-The repository also includes [`examples/workflows/web-research.ts`](../examples/workflows/web-research.ts), a blocking workflow that runs at most three preset-backed investigators in parallel, retains successful reports when a sibling fails, then runs a synthesis stage. It returns one JSON-compatible result. Citations are restricted to URLs extracted from actual `web_search` tool results associated with each investigator call; model-authored source lists are not trusted, and the final synthesis is stripped of URLs outside that set. The included [`researcher` preset](../presets/researcher.md) opts into `web_search` and the `search-method` skill.
+The repository also includes [`examples/workflows/web-research.ts`](../examples/workflows/web-research.ts), a blocking workflow that runs at most three preset-backed investigators in parallel and retains successful reports when a sibling fails. Investigators return a clearly delimited `Sources` section in their text report; each entry has a title, exact URL, and brief relevance note. This report-only format is specific to the example and does not provide evidence that a URL came from `web_search`.
+
+The workflow checks at most 15 unique reported URLs, with at most five concurrent GET requests and a five-second timeout per request. It uses ordinary `fetch` redirect behavior, cancels response bodies after headers, and marks a source reachable only for a final 2xx response. These requests may reach private destinations, including through redirects. Only reachable reported URLs are offered to synthesis as citations, and any other URL in the synthesis is replaced with an omission marker. The returned JSON includes `sources`, `unavailableSources`, investigator reports, and a report. Workflow code appends a deterministic `Unavailable sources` section; when no sources are reachable, synthesis is skipped. The included [`researcher` preset](../presets/researcher.md) opts into `web_search` and the `search-method` skill.
 
 To try it in a project:
 
@@ -107,4 +107,4 @@ To try it in a project:
 3. Run `/agents workflows approve` in that project and confirm. This trusts the entire project workflow folder, including future changes and imports.
 4. Run `/agents workflows run web-research {"question":"What changed in ...?","investigators":2}` or use `agent_workflow` with `action: "run"`, `name: "web-research"`, and equivalent JSON arguments.
 
-The `investigators` argument must be an integer from one to three. Search-count suggestions in researcher prompts are guidance only; the tool has no per-run quota, and this example does not set `maxTurns`.
+The `investigators` argument must be an integer from one to three. The `web_search` tool has no per-run quota, and this example does not set `maxTurns`.

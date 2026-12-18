@@ -67,20 +67,12 @@ interface WorkflowAgentOptions {
   label?: string;
 }
 
-interface WorkflowAgentResult {
-  report: string;
-  data?: WorkflowJsonValue;
-}
-
 interface WorkflowContext {
   /** Aborted when this workflow invocation is cancelled. */
   signal: AbortSignal;
 
   /** Start/await one agent report. */
   agent(prompt: string, options: WorkflowAgentOptions): Promise<string | null>;
-
-  /** Start/await one report plus optional host-provided JSON data tied to that backend run. */
-  agentWithData(prompt: string, options: WorkflowAgentOptions): Promise<WorkflowAgentResult | null>;
 
   /** Run calls concurrently; ordinary per-call failures are returned as null. */
   parallel<T>(calls: ReadonlyArray<() => T | Promise<T>>): Promise<Array<T | null>>;
@@ -95,10 +87,6 @@ interface WorkflowContext {
 - The promise resolves to the agent's text report, or `null` when the backend has no usable report. Backend failures may reject; use `try`/`catch` when you need to handle a failure directly.
 - Identical calls within one workflow invocation share their in-flight work and resolved outcome. Identity is the exact prompt, `presetId`, and `label` (with an omitted label treated as `null`). Use a different label to request an independent call with the same prompt and preset. Calls are not shared across separate workflow invocations.
 - Await agent calls. Runs still outstanding when the workflow ends or is cancelled are cancelled by the workflow runner.
-
-#### `ctx.agentWithData(prompt, options)`
-
-This has the same blocking and call-identity semantics as `ctx.agent`, but returns `{ report, data? }`. The optional JSON `data` comes from the host backend and is associated with that exact agent run; the workflow package never infers it from the agent-authored text. Backends that do not provide data simply omit it.
 
 #### `ctx.parallel(thunks)`
 
@@ -162,7 +150,6 @@ const workflows = createWorkflowManager({
       let cancellation: Promise<void> | undefined;
       return {
         waitForReport: () => run.waitForReport(),
-        resultData: () => run.resultData?.(),
         cancel: () => cancellation ??= run.cancel(),
       };
     },
@@ -206,16 +193,15 @@ interface WorkflowBackend {
 
 interface WorkflowBackendRun {
   waitForReport(): Promise<string | null>;
-  resultData?(): Promise<WorkflowJsonValue | undefined>;
   cancel(): Promise<void>;
 }
 ```
 
-Each successful `start` returns a handle for that specific run. `waitForReport()` resolves to report text or `null`, and may reject on failure. The optional `resultData()` returns JSON metadata for that same handle and is read after its report settles; it must not be reconstructed from model-authored report text. `cancel()` should be idempotent and cancel only that handle's run. The runner passes the invocation signal to `start`, stops waiting when it aborts, and calls `cancel()` for outstanding handles. `isFatalError` lets the host identify failures that should reject `ctx.parallel()`; other per-call failures are converted to `null` there. Backend start failures and invalid workflow-agent arguments are fatal.
+Each successful `start` returns a handle for that specific run. `waitForReport()` resolves to report text or `null`, and may reject on failure. `cancel()` should be idempotent and cancel only that handle's run. The runner passes the invocation signal to `start`, stops waiting when it aborts, and calls `cancel()` for outstanding handles. `isFatalError` lets the host identify failures that should reject `ctx.parallel()`; other per-call failures are converted to `null` there. Backend start failures and invalid workflow-agent arguments are fatal.
 
 ## Public API and types
 
-The package exports `createWorkflowManager` and `defineWorkflow` as values. It exports these types: `WorkflowAgentOptions`, `WorkflowAgentResult`, `WorkflowContext`, `WorkflowDefinition`, `WorkflowBackend`, `WorkflowBackendRun`, `WorkflowManager`, `WorkflowManagerOptions`, `WorkflowControlResult`, `ProjectWorkflowListing`, `WorkflowListEntry`, `WorkflowApprovalPrompt`, `WorkflowTrustState`, `WorkflowJsonValue`, and `WorkflowRunOutcome`.
+The package exports `createWorkflowManager` and `defineWorkflow` as values. It exports these types: `WorkflowAgentOptions`, `WorkflowContext`, `WorkflowDefinition`, `WorkflowBackend`, `WorkflowBackendRun`, `WorkflowManager`, `WorkflowManagerOptions`, `WorkflowControlResult`, `ProjectWorkflowListing`, `WorkflowListEntry`, `WorkflowApprovalPrompt`, `WorkflowTrustState`, `WorkflowJsonValue`, and `WorkflowRunOutcome`.
 
 Import the types from the package when writing host-side TypeScript. Workflow modules themselves use the loader-provided global `defineWorkflow` and receive `WorkflowContext` as the second argument to `run`.
 

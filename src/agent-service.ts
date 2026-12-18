@@ -1,12 +1,8 @@
 import type { ModelRegistry, Skill } from "@earendil-works/pi-coding-agent";
 import { readFile } from "node:fs/promises";
-import { ToolResultEntry } from "@earendil-works/pi-durable";
-import type { JsonValue } from "@earendil-works/chord/json";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { createPiModelBridge } from "./model-bridge.ts";
-import type { AgentChange, Conversation, ConversationId, Cursor, Harness, ModelRef, ToolRegistration } from '@earendil-works/pi-durable';
+import type { AgentChange, Conversation, ConversationId, Harness, ModelRef, ToolRegistration } from '@earendil-works/pi-durable';
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import type { Extension } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -45,11 +41,6 @@ export interface AgentServiceOptions {
 	publicToolsExtension?: Extension;
 	skills?: ReadonlyArray<Skill>;
 }
-
-const WebSearchDetailsSchema = Type.Object({
-	query: Type.String(),
-	results: Type.Array(Type.Object({ title: Type.String(), url: Type.String(), content: Type.String() })),
-});
 
 const CODING_TOOL_NAMES = ["read", "write", "edit", "bash"] as const;
 const CODING_TOOL_NAME_SET: ReadonlySet<string> = new Set(CODING_TOOL_NAMES);
@@ -226,34 +217,6 @@ export class AgentService {
 		if (report !== undefined) {await this.#runtime.markReportDelivered(report.id);}
 
 		return report;
-	}
-
-	/** Read only successful `web_search` result details from this private request's own transcript. */
-	async privateWebSearchResults(request: PrivateAgentRequest): Promise<Array<JsonValue>> {
-		const conversation = await this.harness.conversation(request.conversationId, BACKGROUND_CONTEXT);
-
-		if (conversation === undefined) {return [];}
-
-		const results: Array<JsonValue> = [];
-		let cursor: Cursor | undefined;
-
-		do {
-			const page = await conversation.entries({ order: "ascending" }, 256, cursor, BACKGROUND_CONTEXT);
-
-			for (const entry of page.items) {
-				if (!ToolResultEntry.is(entry)) {continue;}
-
-				const message = entry.model?.[0];
-
-				if (message?.role !== "toolResult" || message.toolName !== "web_search" || message.isError) {continue;}
-
-				if (Value.Check(WebSearchDetailsSchema, message.details)) {results.push(Value.Parse(WebSearchDetailsSchema, message.details));}
-			}
-
-			cursor = page.next;
-		} while (cursor !== undefined);
-
-		return results;
 	}
 
 	async #agentConfiguration(preset: AgentPreset | undefined): Promise<AgentChange> {

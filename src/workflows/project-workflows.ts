@@ -1,11 +1,11 @@
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { getWorkflowHelp } from "./execution.ts";
 import { createWorkflowManager, defineWorkflow } from "@ghita-m/agent-workflows";
-import type { WorkflowContext, WorkflowAgentOptions, WorkflowAgentResult, WorkflowDefinition, WorkflowListEntry } from "@ghita-m/agent-workflows";
+import type { WorkflowContext, WorkflowAgentOptions, WorkflowDefinition, WorkflowListEntry } from "@ghita-m/agent-workflows";
 
 export { defineWorkflow };
 
-export type { WorkflowContext, WorkflowAgentOptions, WorkflowAgentResult, WorkflowDefinition };
+export type { WorkflowContext, WorkflowAgentOptions, WorkflowDefinition };
 
 export interface ProjectWorkflowContext {
 	cwd: string;

@@ -975,40 +975,6 @@ Keep the exact source URL and qualify unsupported findings.
 		expect(privateConfig?.instructions).toContain(skills[0]?.baseDir);
 	});
 
-	it("returns only actual per-request web_search tool results as workflow source metadata", async () => {
-		const searchResponse = {
-			query: "credible evidence",
-			results: [{ title: "Verified source", url: "https://actual.example/result", content: "Returned by the mocked search provider." }],
-		};
-
-		const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(JSON.stringify(searchResponse), { status: 200 }));
-		const publicTools = createDurableToolsExtension({ tavilyApiKey: "fixture-key", fetch });
-
-		const preset: AgentPreset = {
-			id: "researcher",
-			description: "Search using the public web tool.",
-			instructions: "Research and report.",
-			tools: ["web_search"],
-		};
-
-		const presets: PresetCatalog = { entries: new Map([[preset.id, { preset }]]), valid: new Map([[preset.id, preset]]) };
-
-		const { service, harness } = await setup([], 100_000, presets, undefined, undefined, publicTools, [], [
-			fauxAssistantMessage(fauxToolCall("web_search", { query: "credible evidence" }), { stopReason: "toolUse" }),
-			fauxAssistantMessage("Report text may mention https://invented.example/fabricated, but that is not a search result."),
-		]);
-
-		const request = await service.spawnPrivate(preset.id, "Find sources.");
-		await harness.waitForTask(request.reporterTaskId, BACKGROUND_CONTEXT);
-		const report = await service.waitForPrivateReport(request);
-		const searchResults = await service.privateWebSearchResults(request);
-
-		expect(report?.text).toContain("https://invented.example/fabricated");
-		expect(searchResults).toEqual([searchResponse]);
-		expect(searchResults).not.toContainEqual(expect.objectContaining({ url: "https://invented.example/fabricated" }));
-		expect(fetch).toHaveBeenCalledTimes(1);
-	});
-
 	it("fails unavailable tool and skill selections before managed-agent creation", async () => {
 		const unavailableTool: AgentPreset = { id: "missing-tool", description: "Missing tool.", instructions: "Never start.", tools: ["web_search"] };
 		const unavailableSkill: AgentPreset = { id: "missing-skill", description: "Missing skill.", instructions: "Never start.", skills: ["not-installed"] };
