@@ -104,19 +104,20 @@ describe("copyable blocking web-research workflow", () => {
 		const sources = [
 			{ title: "Verified source", url: "https://research.example/one", relevance: "Supports the main finding." },
 			{ title: "Parenthesized URL", url: "https://research.example/source_(one)", relevance: "Adds supporting detail." },
+			{ title: "Punctuated URL", url: "https://research.example/version.", relevance: "The URL ends in punctuation." },
 			{ title: "Unavailable source", url: "https://research.example/missing", relevance: "Relevant but unavailable." },
 			{ title: "Unsupported scheme", url: "file:///private/notes", relevance: "Not fetchable." },
 		];
 
 		const reports = [
-			`Investigator one found evidence.\n${SOURCE_START}\n${sources.slice(0, 2).map(({ title, url, relevance }) => sourceBlock(title, url, relevance)).join("\n")}\n${SOURCE_END}`,
+			`Investigator one found evidence.\n${SOURCE_START}\n${sources.slice(0, 3).map(({ title, url, relevance }) => sourceBlock(title, url, relevance)).join("\n")}\n${SOURCE_END}`,
 			null,
-			`Investigator three adds a finding.\n${SOURCE_START}\n${sourceBlock(sources[2].title, sources[2].url, sources[2].relevance)}\n${sourceBlock(sources[3].title, sources[3].url, sources[3].relevance)}\n${SOURCE_END}`,
+			`Investigator three adds a finding.\n${SOURCE_START}\n${sourceBlock(sources[3].title, sources[3].url, sources[3].relevance)}\n${sourceBlock(sources[4].title, sources[4].url, sources[4].relevance)}\n${SOURCE_END}`,
 		];
 
 		const fake = fakeBackend({
 			sourceReports: reports,
-			synthesis: "Finding [verified](https://research.example/one), [parenthesized](https://research.example/source_(one)), and unsupported [invented](https://hallucinated.example/bad). Also ftp://untrusted.example/data. Quoted: 'https://hallucinated.example/quoted'.",
+			synthesis: "Finding [verified](https://research.example/one), [parenthesized](https://research.example/source_(one)), and unsupported [invented](https://hallucinated.example/bad). Also ftp://untrusted.example/data. Quoted: 'https://hallucinated.example/quoted'.\nhttps://research.example/version.",
 		});
 
 		const responseBodies: Array<Response> = [];
@@ -146,12 +147,13 @@ describe("copyable blocking web-research workflow", () => {
 		expect(fake.calls[0]?.prompt).toContain(SOURCE_START);
 		expect(fake.calls[0]?.prompt).toContain("not proof of how a URL was discovered");
 		expect(fake.calls[3]?.options).toEqual({ presetId: "review", label: "research synthesis" });
-		expect(fetcher).toHaveBeenCalledTimes(3);
-		expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(sources.slice(0, 3).map(({ url }) => url));
+		expect(fetcher).toHaveBeenCalledTimes(4);
+		expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(sources.slice(0, 4).map(({ url }) => url));
 		expect(responseBodies.every((response) => response.bodyUsed)).toBe(true);
 		expect(fake.calls[3]?.prompt).toContain("https://research.example/one");
 		expect(fake.calls[3]?.prompt).toContain("https://research.example/source_(one)");
 		const allowedCitationSection = fake.calls[3]?.prompt.split("Allowed citation URLs (the only URLs you may cite):\n")[1]?.split("\n\nCite claims")[0] ?? "";
+		expect(allowedCitationSection).toContain("https://research.example/version.");
 		expect(allowedCitationSection).not.toContain("https://research.example/missing");
 		expect(allowedCitationSection).not.toContain("file:///private/notes");
 		expect(fake.calls[3]?.prompt).not.toContain("hallucinated.example");
@@ -161,6 +163,7 @@ describe("copyable blocking web-research workflow", () => {
 			sources: [
 				{ title: "Verified source", url: "https://research.example/one", relevance: "Supports the main finding." },
 				{ title: "Parenthesized URL", url: "https://research.example/source_(one)" },
+				{ title: "Punctuated URL", url: "https://research.example/version.", relevance: "The URL ends in punctuation." },
 			],
 			unavailableSources: [
 				{ title: "Unavailable source", url: "https://research.example/missing", reason: "HTTP 404" },
@@ -169,6 +172,7 @@ describe("copyable blocking web-research workflow", () => {
 		});
 		expect(workflowResult.report).toContain("[verified](https://research.example/one)");
 		expect(workflowResult.report).toContain("[parenthesized](https://research.example/source_(one))");
+		expect(workflowResult.report).toContain("https://research.example/version.");
 		expect(workflowResult.report).toContain("[invented]([unsupported source omitted])");
 		expect(workflowResult.report).toContain("'[unsupported source omitted]'.");
 		expect(workflowResult.report).not.toContain("ftp://untrusted.example/data");

@@ -123,6 +123,8 @@ async function checkSources(
 /** Remove citations not exactly present in the reachable source URL set. */
 function removeUnsupportedCitations(report: string, allowed: ReadonlySet<string>): string {
 	return report.replace(URL_PATTERN, (candidate, offset: number) => {
+		if (allowed.has(candidate)) {return candidate;}
+
 		let url = candidate.replace(/[.,;:!?]+$/, "");
 		const openingParentheses = (url.match(/\(/g) ?? []).length;
 		let closingParentheses = (url.match(/\)/g) ?? []).length;
