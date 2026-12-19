@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
-import { createWorkflowManager, getProjectWorkflowTrustState, loadTrustedProjectWorkflowDefinitions, loadWorkflowDefinitionsFromDirectory, runWorkflowDefinition } from "@ghita-m/agent-workflows";
+import { createWorkflowManager, findTrustedProjectWorkflowDefinition, getProjectWorkflowTrustState, loadWorkflowDefinitionsFromDirectory, runWorkflowDefinition } from "@ghita-m/agent-workflows";
 import type { WorkflowBackend, WorkflowRunOutcome } from "@ghita-m/agent-workflows";
 import type { AgentToolUpdateCallback } from "@earendil-works/pi-coding-agent";
 
@@ -45,11 +45,9 @@ export async function runAvailableWorkflow(options: {
 	const projectDirectory = resolve(options.cwd);
 	const trust = await getProjectWorkflowTrustState(options.agentDirectory, projectDirectory);
 
-	const local = trust === "trusted"
-		? await loadTrustedProjectWorkflowDefinitions(projectDirectory, options.agentDirectory)
-		: [];
-
-	const localDefinition = local.find((definition) => definition.name === options.workflowName);
+	const localDefinition = trust === "trusted"
+		? await findTrustedProjectWorkflowDefinition(projectDirectory, options.agentDirectory, options.workflowName)
+		: undefined;
 
 	const global = localDefinition === undefined
 		? await loadWorkflowDefinitionsFromDirectory(options.globalWorkflowDirectory)

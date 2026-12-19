@@ -1,6 +1,7 @@
 export {
 	createWorkflowManager,
 	discoverWorkflowFiles,
+	findTrustedProjectWorkflowDefinition,
 	getProjectWorkflowTrustState,
 	loadTrustedProjectWorkflowDefinitions,
 	loadWorkflowDefinitionsFromDirectory,

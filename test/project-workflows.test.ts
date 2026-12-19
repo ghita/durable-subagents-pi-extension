@@ -120,6 +120,35 @@ describe("project-local workflow discovery and approval", () => {
 		expect(trust.projects[projectDirectory]).toBe("blocked");
 	});
 
+	it("falls back to a global workflow when unrelated trusted local modules fail and rejects ambiguous local names", async () => {
+		const projectDirectory = await temporaryDirectory("pi-workflow-global-load-errors-");
+		const agentDirectory = await temporaryDirectory("pi-workflow-global-agent-");
+		const globalDirectory = join(agentDirectory, "workflows", "durable-subagents-pi-extension");
+		const localDirectory = join(projectDirectory, ".agents", "workflows");
+		await mkdir(globalDirectory, { recursive: true });
+		await mkdir(localDirectory, { recursive: true });
+		await writeFile(join(globalDirectory, "shared.js"), "export default defineWorkflow({ name: 'shared', description: 'Global version', run: () => 'global' });", "utf8");
+		await writeFile(join(localDirectory, "unrelated-broken.js"), "export default defineWorkflow({ name: 'broken',", "utf8");
+		await writeFile(join(agentDirectory, "project-workflow-trust.json"), JSON.stringify({ version: 1, projects: { [projectDirectory]: "trusted" } }), "utf8");
+		const backend: WorkflowBackend = { async start() {return { async waitForReport() {return null;}, async cancel() {} };} };
+
+		const run = () => runAvailableWorkflow({
+			cwd: projectDirectory,
+			agentDirectory,
+			globalWorkflowDirectory: join(agentDirectory, "workflows"),
+			host: { backend },
+			workflowName: "shared",
+		});
+
+		expect((await run()).result).toBe("global");
+
+		await writeFile(join(localDirectory, "shared.js"), "export default defineWorkflow({ name: 'shared', description: 'Local version', run: () => 'local' });", "utf8");
+		expect((await run()).result).toBe("local");
+
+		await writeFile(join(localDirectory, "duplicate.js"), "export default defineWorkflow({ name: 'shared', description: 'Duplicate local version', run: () => 'ambiguous' });", "utf8");
+		expect((await run()).result).toBe("global");
+	});
+
 	it("validates and brands definitions through defineWorkflow", () => {
 		const definition = defineWorkflow({ name: "review", description: "Review changes", run: async () => "done" });
 		expect(definition.name).toBe("review");
