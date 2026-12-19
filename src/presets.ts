@@ -7,15 +7,12 @@ import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
-export const DURABLE_TOOL_NAMES = ["read", "write", "edit", "bash"] as const;
-
-export type DurableToolName = (typeof DURABLE_TOOL_NAMES)[number];
-
 export interface AgentPreset {
 	id: string;
 	description: string;
 	instructions: string;
-	tools?: ReadonlyArray<DurableToolName>;
+	tools?: ReadonlyArray<string>;
+	skills?: ReadonlyArray<string>;
 	model?: { provider: string; modelId: string };
 	thinking?: ModelThinkingLevel;
 	codemode?: boolean;
@@ -47,6 +44,7 @@ const PRESET_SETTINGS_SCHEMA = Type.Object({
 	effort: Type.Optional(Type.Unknown()),
 	thinking: Type.Optional(Type.Unknown()),
 	tools: Type.Optional(Type.Unknown()),
+	skills: Type.Optional(Type.Unknown()),
 	codemode: Type.Optional(Type.Unknown()),
 }, { additionalProperties: true });
 
@@ -54,7 +52,7 @@ const STRING_SCHEMA = Type.String();
 const STRING_ARRAY_SCHEMA = Type.Array(Type.String());
 const BOOLEAN_SCHEMA = Type.Boolean();
 const NODE_ERROR_SCHEMA = Type.Object({ code: Type.String() });
-const SETTINGS_KEYS = new Set(["name", "description", "tools", "model", "effort", "thinking", "codemode"]);
+const SETTINGS_KEYS = new Set(["name", "description", "tools", "skills", "model", "effort", "thinking", "codemode"]);
 
 export function isValidPresetId(id: string): boolean {
 	return PRESET_ID.test(id);
@@ -74,22 +72,17 @@ function parseModelReference(modelReference: string): AgentPreset["model"] {
 	return { provider: modelReference.slice(0, separator), modelId: modelReference.slice(separator + 1) };
 }
 
-function parseTools(rawTools: ReadonlyArray<string>): ReadonlyArray<DurableToolName> {
+function parseTools(rawTools: ReadonlyArray<string>): ReadonlyArray<string> {
 	const seen = new Set<string>();
-
-	const tools: Array<DurableToolName> = [];
+	const tools: Array<string> = [];
 
 	for (const tool of rawTools) {
-		const supportedTool = DURABLE_TOOL_NAMES.find((name) => name === tool);
+		if (tool === "" || tool.trim() !== tool) {throw new Error('"tools" entries must be non-empty exact tool names');}
 
-		if (supportedTool === undefined) {
-			throw new Error(`Unsupported durable tool "${tool}". Allowed tools: ${DURABLE_TOOL_NAMES.join(", ")}`);
-		}
+		if (seen.has(tool)) {throw new Error(`Duplicate tool "${tool}" in preset`);}
 
-		if (seen.has(supportedTool)) {throw new Error(`Duplicate tool "${tool}" in preset`);}
-
-		seen.add(supportedTool);
-		tools.push(supportedTool);
+		seen.add(tool);
+		tools.push(tool);
 	}
 
 	return tools;
@@ -102,6 +95,7 @@ interface PresetSettings {
 	effort?: unknown;
 	thinking?: unknown;
 	tools?: unknown;
+	skills?: unknown;
 	codemode?: unknown;
 }
 
@@ -162,12 +156,29 @@ export function parseAgentPreset(markdown: string): AgentPreset {
 
 	if (!Value.Check(STRING_SCHEMA, rawEffort)) {throw new Error('"effort" (or the Pi-native "thinking" alias) is required and must be "inherit" or a supported Pi thinking level');}
 
-	let tools: ReadonlyArray<DurableToolName> | undefined;
+	let tools: ReadonlyArray<string> | undefined;
+	let skills: ReadonlyArray<string> | undefined;
 
 	if (Object.hasOwn(settings, "tools")) {
 		if (!Value.Check(STRING_ARRAY_SCHEMA, settings.tools)) {throw new Error('"tools" must be an array of durable-native tool names');}
 
 		tools = parseTools(settings.tools);
+	}
+
+	if (Object.hasOwn(settings, "skills")) {
+		if (!Value.Check(STRING_ARRAY_SCHEMA, settings.skills)) {throw new Error('"skills" must be an array of exact Pi skill names');}
+
+		const seen = new Set<string>();
+
+		for (const skill of settings.skills) {
+			if (skill.trim() !== skill || skill === "") {throw new Error('"skills" entries must be non-empty exact Pi skill names');}
+
+			if (seen.has(skill)) {throw new Error(`Duplicate skill "${skill}" in preset`);}
+
+			seen.add(skill);
+		}
+
+		skills = settings.skills;
 	}
 
 	if (Object.hasOwn(settings, "codemode") && !Value.Check(BOOLEAN_SCHEMA, settings.codemode)) {
@@ -195,6 +206,8 @@ export function parseAgentPreset(markdown: string): AgentPreset {
 	const preset: AgentPreset = { id: rawId, description: settings.description, instructions: body };
 
 	if (tools !== undefined) {preset.tools = tools;}
+
+	if (skills !== undefined) {preset.skills = skills;}
 
 	if (model !== undefined) {preset.model = model;}
 

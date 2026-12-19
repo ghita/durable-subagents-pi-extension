@@ -34,9 +34,10 @@ export function describePresetsForAgent(catalog: PresetCatalog): string {
 	return presets.length === 0
 		? "No configured presets are currently cached."
 		: `Cached presets (ID — purpose; allowed tools; Code Mode): ${presets.map((preset) => {
-			const tools = preset.tools === undefined ? "all durable tools" : preset.tools.length === 0 ? "none" : preset.tools.join(", ");
+			const tools = preset.tools === undefined ? "Coding Tools defaults" : preset.tools.length === 0 ? "none" : preset.tools.join(", ");
+			const skills = preset.skills === undefined || preset.skills.length === 0 ? "none" : preset.skills.join(", ");
 
-			return `${preset.id} — ${preset.description}; tools: ${tools}; Code Mode: ${preset.codemode === true ? "enabled" : "disabled"}`;
+			return `${preset.id} — ${preset.description}; tools: ${tools}; skills: ${skills}; Code Mode: ${preset.codemode === true ? "enabled" : "disabled"}`;
 		}).join(" | ")}.`;
 }
 
@@ -50,9 +51,10 @@ export function formatPresets(catalog: PresetCatalog, packagedPresets: ReadonlyA
 
 			if (preset === undefined) {return `${id} — INVALID: missing parsed preset` ;}
 
-			const tools = preset.tools === undefined ? "all durable tools" : `tools: ${preset.tools.join(", ")}`;
+			const tools = preset.tools === undefined ? "Coding Tools defaults" : `tools: ${preset.tools.join(", ")}`;
+			const skills = preset.skills === undefined || preset.skills.length === 0 ? "" : `, skills: ${preset.skills.join(", ")}`;
 
-			return `${id} — ${preset.description} (${tools})`;
+			return `${id} — ${preset.description} (${tools}${skills})`;
 		});
 
 	const missing = packagedPresets.filter(({ preset }) => !catalog.entries.has(preset.id));

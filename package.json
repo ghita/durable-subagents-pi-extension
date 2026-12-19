@@ -1,9 +1,10 @@
 {
   "name": "pi-durable-subagents-extension",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "workspaces": [
     "packages/pi-durable-subagents",
-    "packages/agent-workflows"
+    "packages/agent-workflows",
+    "packages/pi-durable-tools"
   ],
   "description": "Persistent background agents for Pi",
   "type": "module",
@@ -20,12 +21,14 @@
     "src",
     "presets",
     ".pi/",
+    ".agents/skills/search-method/",
     "CHANGELOG.md",
     "docs/agents/agent-files.md",
     "docs/herdr.md",
     "docs/workflows.md",
     "docs/images",
     "examples/workflows/compare-reports.ts",
+    "examples/workflows/web-research.ts",
     "packages/agent-workflows/README.md",
     "README.md",
     "GLOSSARY.md",
@@ -42,22 +45,26 @@
       "./src/index.ts"
     ],
     "skills": [
-      "./.pi/skills"
+      "./.pi/skills",
+      "./.agents/skills"
     ],
     "prompts": [
       "./.pi/prompts/*.md"
     ]
   },
   "scripts": {
-    "build": "npm run build:runtime && npm run build:workflows && tsc --noEmit",
+    "build": "npm run build:runtime && npm run build:workflows && npm run build:tools && tsc --noEmit",
+    "build:tools": "npm --workspace packages/pi-durable-tools run build",
     "build:runtime": "npm --workspace packages/pi-durable-subagents run build",
     "build:workflows": "npm --workspace packages/agent-workflows run build",
-    "test": "npm run build:runtime && npm run build:workflows && vitest run",
-    "test:watch": "npm run build:runtime && npm run build:workflows && vitest",
-    "typecheck": "npm run build:runtime && npm run build:workflows && tsc --noEmit",
+    "test": "npm run build:runtime && npm run build:workflows && npm run build:tools && vitest run",
+    "test:watch": "npm run build:runtime && npm run build:workflows && npm run build:tools && vitest",
+    "typecheck": "npm run build:runtime && npm run build:workflows && npm run build:tools && tsc --noEmit",
     "lint": "oxlint",
     "check:runtime-package": "npm run build:runtime && node scripts/check-runtime-package.mjs",
     "check:workflows-package": "npm run build:workflows && node scripts/check-workflows-package.mjs",
+    "check:tools-package": "npm run build:tools && node scripts/check-tools-package.mjs",
+    "publish:tools-if-needed": "node scripts/publish-tools-if-needed.mjs",
     "publish:runtime-if-needed": "node scripts/publish-runtime-if-needed.mjs",
     "publish:workflows-if-needed": "node scripts/publish-workflows-if-needed.mjs",
     "publish:extension-if-needed": "node scripts/publish-extension-if-needed.mjs",
@@ -93,7 +100,8 @@
     "@opentelemetry/resources": "^2.12.0",
     "@opentelemetry/sdk-metrics": "^2.12.0",
     "@opentelemetry/sdk-trace": "^2.12.0",
-    "@ghita-m/agent-workflows": "^1.0.0",
+    "@ghita-m/agent-workflows": "^1.1.0",
+    "@ghita-m/pi-durable-tools": "^0.1.0",
     "@ghita-m/pi-durable-subagents": "^1.1.0",
     "yaml": "^2.9.1"
   },

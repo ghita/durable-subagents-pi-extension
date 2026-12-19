@@ -280,6 +280,12 @@ export async function runProjectWorkflow(options: {
 
 			if (!isReport(report)) {throw new TypeError("Workflow backend reports must be text or null.");}
 
+			if (report === null) {
+				outstanding.delete(handle);
+
+				return null;
+			}
+
 			outstanding.delete(handle);
 
 			return report;

@@ -93,3 +93,18 @@ Identical calls in one run share their execution and outcome, including concurre
 An ordinary per-agent failure or missing report resolves to `null` whether or not the call is inside `ctx.parallel`. Invalid arguments, cancellation, and hard Durable runtime failures reject instead of becoming `null`. `ctx.parallel(thunks)` runs calls concurrently, waits for all of them, and preserves successful sibling results when an ordinary per-item failure happens. Cancellation stops unfinished subagents owned by that run, including a subagent whose spawn was still in progress. Workflow-awaited reports are consumed by the workflow and are never delivered as ordinary steering messages, including if they arrive after cancellation. Use `value !== null` when filtering parallel results so valid `false`, `0`, or empty strings are preserved.
 
 See [`examples/workflows/compare-reports.ts`](../examples/workflows/compare-reports.ts) for a workflow that fans out to distinct agents and combines their reports.
+
+## Copyable web-research workflow
+
+The repository also includes [`examples/workflows/web-research.ts`](../examples/workflows/web-research.ts), a blocking workflow that runs at most three preset-backed investigators in parallel and retains successful reports when a sibling fails. Investigators return a clearly delimited `Sources` section in their text report; each entry has a title, exact URL, and brief relevance note. This report-only format is specific to the example and does not provide evidence that a URL came from `web_search`.
+
+The workflow checks at most 15 unique reported URLs, with at most five concurrent GET requests and a five-second timeout per request. It uses ordinary `fetch` redirect behavior, cancels response bodies after headers, and marks a source reachable only for a final 2xx response. These requests may reach private destinations, including through redirects. Only reachable reported URLs are offered to synthesis as citations, and any other URL in the synthesis is replaced with an omission marker. The returned JSON includes `sources`, `unavailableSources`, investigator reports, and a report. Workflow code appends a deterministic `Unavailable sources` section; when no sources are reachable, synthesis is skipped. The included [`researcher` preset](../presets/researcher.md) opts into `web_search` and the `search-method` skill.
+
+To try it in a project:
+
+1. Install the Durable Subagents Pi extension and the `@ghita-m/pi-durable-tools` package. Configure `TAVILY_API_KEY` in the extension host; the host passes the key to the tool package. Install the packaged presets with `/agents install` (or copy `presets/researcher.md` to your Pi agent `agents/` directory). The extension bundles the `search-method` skill from its `.agents/skills` directory.
+2. Copy `examples/workflows/web-research.ts` to `<project>/.agents/workflows/web-research.ts`.
+3. Run `/agents workflows approve` in that project and confirm. This trusts the entire project workflow folder, including future changes and imports.
+4. Run `/agents workflows run web-research {"question":"What changed in ...?","investigators":2}` or use `agent_workflow` with `action: "run"`, `name: "web-research"`, and equivalent JSON arguments.
+
+The `investigators` argument must be an integer from one to three. The `web_search` tool has no per-run quota, and this example does not set `maxTurns`.

@@ -1,15 +1,17 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { getAgentDir } from '@earendil-works/pi-coding-agent';
+import { getAgentDir, loadSkills } from '@earendil-works/pi-coding-agent';
 import type { CustomMessageEntry, ExtensionContext, UsageRecord } from '@earendil-works/pi-coding-agent';
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
+import { createDurableToolsExtension } from "@ghita-m/pi-durable-tools";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { openManagedAgentRuntime } from '@ghita-m/pi-durable-subagents';
 import type { ManagedAgentRuntime } from '@ghita-m/pi-durable-subagents';
 import { AgentService } from "./agent-service.ts";
+import { ToolRegistry } from "./tool-registry.ts";
 import { ManagedAgentActivityFeed } from "./activity-feed.ts";
 import { HcActivityObserver } from "./hc-activity-observer.ts";
 import { HerdrAgentMonitor, herdrApiFromEnvironment } from "./herdr-monitor.ts";
@@ -22,6 +24,8 @@ import { createOptInTelemetry } from './telemetry.ts';
 import type { OptInTelemetry } from './telemetry.ts';
 import { appendManagedModelUsage } from "./usage-accounting.ts";
 import { createCoalescingDrain } from "./coalescing-drain.ts";
+import { BUNDLED_SKILLS_PATH } from "./bundled-skills.ts";
+import { formatSkillCollisionWarnings } from "./skill-collisions.ts";
 
 export { durableDatabasePath, requireSessionFile } from "./storage-path.ts";
 
@@ -38,6 +42,7 @@ export interface ManagedRuntimeContext {
 export interface ManagedRuntimePi {
 	sendMessage<T = unknown>(message: Pick<CustomMessageEntry<T>, "customType" | "content" | "display" | "details">, options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" }): void;
 	getThinkingLevel(): NonNullable<ExtensionContext["thinkingLevel"]>;
+	getSettings?(): { skills?: ReadonlyArray<string> };
 }
 
 export interface ManagedSessionRuntime {
@@ -104,7 +109,26 @@ export async function openManagedSessionRuntime(
 		const sessionFile = requireSessionFile(context.sessionManager.getSessionFile());
 		const databasePath = await resolveDurableDatabasePath(sessionFile);
 		const cwd = context.cwd;
-		const presets = await loadPresetCatalog(getAgentDir());
+		const agentDir = getAgentDir();
+		const presets = await loadPresetCatalog(agentDir);
+		const configuredSkillPaths = pi.getSettings?.().skills ?? [];
+		const skillLoad = loadSkills({ cwd, agentDir, skillPaths: [...configuredSkillPaths, BUNDLED_SKILLS_PATH], includeDefaults: true });
+		const skillConflictMessages = formatSkillCollisionWarnings(skillLoad.diagnostics);
+
+		if (skillConflictMessages.length > 0) {
+			const warning = skillConflictMessages.map((message) => `[durable-subagents] ${message}`).join("\n");
+
+			try {
+				if (context.hasUI) {context.ui.notify(warning, "warning");}
+				else {process.stderr.write(`${warning}\n`);}
+			} catch {
+				try {process.stderr.write(`${warning}\n`);}
+				catch { /* optional diagnostics must not block runtime startup */ }
+			}
+		}
+
+		const skills = skillLoad.skills;
+		const publicToolsExtension = createDurableToolsExtension({ tavilyApiKey: process.env.TAVILY_API_KEY });
 		const parentModel = selectedModel(context);
 		const parentThinking = selectedThinking(pi, context);
 
@@ -118,6 +142,7 @@ export async function openManagedSessionRuntime(
 			storage,
 			models: modelBridge,
 			rootAgent: { model: parentModel, thinkingLevel: parentThinking, extensions: [CodingTools] },
+			extensions: [publicToolsExtension],
 			env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? cwd }),
 			cwd,
 		};
@@ -138,6 +163,8 @@ export async function openManagedSessionRuntime(
 			parentThinking,
 			telemetry: optInTelemetry?.context,
 			codemodeExtension: managedDurable.extensions.codeMode,
+			toolRegistry: new ToolRegistry([managedDurable.extensions.codingTools, ...managedDurable.extensions.additional]),
+			skills,
 		});
 
 		await service.initialize();

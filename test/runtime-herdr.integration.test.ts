@@ -11,6 +11,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { expect, it, vi } from "vitest";
 import { AgentService } from "../src/agent-service.ts";
+import { ToolRegistry } from "../src/tool-registry.ts";
 import { ManagedAgentActivityFeed } from "../src/activity-feed.ts";
 import { SubagentsDoc } from "../src/agent-state.ts";
 import { HerdrAgentMonitor } from '../src/herdr-monitor.ts';
@@ -57,6 +58,7 @@ it("real Durable work yields its display while its completed report is still pen
 		const service = new AgentService({ harness, root, cwd, presets: { entries: new Map(), valid: new Map() },
 			modelRegistry,
 			parentModel, parentThinking: "off",
+			toolRegistry: new ToolRegistry([CodingTools]),
 		});
 
 		feed = new ManagedAgentActivityFeed(harness, service);

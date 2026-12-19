@@ -1,14 +1,15 @@
-import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import type { ModelRegistry, Skill } from "@earendil-works/pi-coding-agent";
+import { readFile } from "node:fs/promises";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { createPiModelBridge } from "./model-bridge.ts";
-import type { AgentChange, Conversation, ConversationId, Harness, ModelRef, ToolRegistration } from '@earendil-works/pi-durable';
+import type { AgentChange, Conversation, ConversationId, Extension, Harness, ModelRef, ToolRegistration } from '@earendil-works/pi-durable';
 import { CodingTools } from "@earendil-works/pi-durable/tools";
-import type { Extension } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { ManagedAgentService, orderStatsRows } from '@ghita-m/pi-durable-subagents';
 import type { AgentFooterSummary as RuntimeAgentFooterSummary, AgentSummary as RuntimeAgentSummary, ManagedAgentActivitySummary, ManagedAgentRequest, ManagedReportRecord, MessageResult, PrivateAgentRequest, SpawnResult, StatsRow, UsageTotals } from '@ghita-m/pi-durable-subagents';
 import { getPresetOrFallback } from './presets.ts';
 import type { AgentPreset, PresetCatalog } from './presets.ts';
+import type { ToolRegistry } from "./tool-registry.ts";
 import { PiManagedAgentsDoc, SubagentsDoc } from './agent-state.ts';
 import type { PiManagedAgentMetadata, PiManagedAgentsState } from './agent-state.ts';
 import { validateAgentName } from "./names.ts";
@@ -37,25 +38,27 @@ export interface AgentServiceOptions {
 	parentThinking: ModelThinkingLevel;
 	telemetry?: ConstructorParameters<typeof ManagedAgentService>[0]["telemetry"];
 	codemodeExtension?: Extension;
+	toolRegistry: ToolRegistry;
+	skills?: ReadonlyArray<Skill>;
 }
 
-const DURABLE_TOOL_NAMES = ["read", "write", "edit", "bash"] as const;
+function skillInstructions(preset: AgentPreset, availableSkills: ReadonlyArray<Skill>): Promise<string> {
+	const selected = preset.skills ?? [];
 
-function toolRegistrations(names: ReadonlyArray<string> | undefined): Array<ToolRegistration> | undefined {
-	if (names === undefined) {return undefined;}
+	if (selected.length === 0) {return Promise.resolve(preset.instructions);}
 
-	const byName = new Map((CodingTools.tools ?? []).map((tool) => [tool.name, tool]));
+	const byName = new Map(availableSkills.map((skill) => [skill.name, skill]));
 
-	return names.map((name) => {
-		// SAFETY: Preserve the validated boundary type for this assertion.
-		if (!(DURABLE_TOOL_NAMES as ReadonlyArray<string>).includes(name)) {throw new Error(`Unsupported durable tool "${name}".`);}
+	return Promise.all(selected.map(async (name) => {
+		const skill = byName.get(name);
 
-		const tool = byName.get(name);
+		if (skill === undefined) {throw new Error(`Preset "${preset.id}" requires Pi skill "${name}", which is unavailable.`);}
 
-		if (tool === undefined) {throw new Error(`Durable coding tool "${name}" is unavailable.`);}
+		const source = await readFile(skill.filePath, "utf8");
+		const instructions = source.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
 
-		return tool;
-	});
+		return `<skill name="${name}" base_directory="${skill.baseDir}">\n${instructions}\n</skill>`;
+	})).then((blocks) => `${preset.instructions}\n\nPreloaded Pi skill instructions:\n${blocks.join("\n\n")}`);
 }
 
 function validateModelReference(registry: ModelRegistry, model: ModelRef, source: string): void {
@@ -106,6 +109,8 @@ export class AgentService {
 	#parentModel: ModelRef;
 	#parentThinking: ModelThinkingLevel;
 	readonly #codemodeExtension?: Extension;
+	readonly #toolRegistry: ToolRegistry;
+	readonly #skills: ReadonlyArray<Skill>;
 	readonly #runtime: ManagedAgentService;
 
 	constructor(options: AgentServiceOptions) {
@@ -113,6 +118,8 @@ export class AgentService {
 		this.presets = options.presets; this.#modelRegistry = options.modelRegistry;
 		this.#parentModel = options.parentModel; this.#parentThinking = options.parentThinking;
 		this.#codemodeExtension = options.codemodeExtension;
+		this.#toolRegistry = options.toolRegistry;
+		this.#skills = options.skills ?? [];
 		this.#runtime = new ManagedAgentService({ harness: options.harness, root: options.root, cwd: options.cwd,
 			models: createPiModelBridge(options.modelRegistry), telemetry: options.telemetry });
 	}
@@ -158,7 +165,7 @@ export class AgentService {
 		}
 
 		const selected = choosePreset(this.presets, undefined, presetId);
-		const config = this.#agentConfiguration(selected.preset);
+		const config = await this.#agentConfiguration(selected.preset);
 
 		return this.#runtime.spawnPrivate({ message, config });
 	}
@@ -173,21 +180,42 @@ export class AgentService {
 		return report;
 	}
 
-	#agentConfiguration(preset: AgentPreset | undefined): AgentChange {
+	async #agentConfiguration(preset: AgentPreset | undefined): Promise<AgentChange> {
 		const model = preset?.model ?? this.#parentModel;
 		const thinkingLevel = preset?.thinking ?? this.#parentThinking;
 		validateModelReference(this.#modelRegistry, model, preset?.model === undefined ? "Inherited" : `Preset "${preset.id}"`);
-		let tools = toolRegistrations(preset?.tools);
-		let extensions: Array<Extension> = [CodingTools];
+		let tools: Array<ToolRegistration> | undefined;
+		let extensions: Array<Extension>;
+		const instructions = preset === undefined ? undefined : await skillInstructions(preset, this.#skills);
+
+		if (preset?.tools !== undefined) {
+			const selection = this.#toolRegistry.resolve(preset.tools);
+			tools = selection.tools;
+			extensions = selection.extensions;
+		} else {
+			extensions = [CodingTools];
+		}
 
 		if (preset?.codemode === true) {
 			const codeMode = this.#codemodeExtension?.tools?.find((tool) => tool.name === "codemode");
 
 			if (codeMode === undefined || this.#codemodeExtension === undefined) {throw new Error(`Preset "${preset.id}" enables Code Mode, but its runtime is unavailable.`);}
 
-			tools ??= [...(CodingTools.tools ?? [])];
+			if (tools === undefined) {
+				const defaults = this.#toolRegistry.resolve((CodingTools.tools ?? []).map((tool) => tool.name));
+				tools = defaults.tools;
+				extensions = defaults.extensions;
+			}
+
+			const conflictingTool = tools.find((tool) => tool.name === codeMode.name);
+
+			if (conflictingTool !== undefined) {
+				const provider = extensions.find((extension) => extension.tools?.includes(conflictingTool))?.name ?? "selected tool provider";
+				throw new Error(`Tool name collision for "${codeMode.name}": extension "${provider}" and Code Mode extension "${this.#codemodeExtension.name}" are both selected.`);
+			}
+
 			tools = [...tools, codeMode];
-			extensions = [CodingTools, this.#codemodeExtension];
+			extensions.push(this.#codemodeExtension);
 		}
 
 		return preset === undefined
@@ -195,12 +223,13 @@ export class AgentService {
 				? { extensions, model, thinkingLevel }
 				: { extensions, model, thinkingLevel, tools, modelTools: tools }
 			: tools === undefined
-				? { extensions, model, thinkingLevel, instructions: preset.instructions }
-				: { extensions, model, thinkingLevel, instructions: preset.instructions, tools, modelTools: tools };
+				? { extensions, model, thinkingLevel, instructions }
+				: { extensions, model, thinkingLevel, instructions, tools, modelTools: tools };
 	}
 
 	async #spawnSelected({ preset, presetId, baseName }: PresetSelection, message: string): Promise<SpawnResult> {
-		const spawned = await this.#runtime.spawn({ name: baseName, message, config: this.#agentConfiguration(preset) });
+		const config = await this.#agentConfiguration(preset);
+		const spawned = await this.#runtime.spawn({ name: baseName, message, config });
 		await this.root.commit(async (tx) => {
 			const state = ensurePiState(await tx.doc(PiManagedAgentsDoc, this.root.id));
 			state.agents[spawned.name] = { ...blankMetadata(presetId, preset?.model === undefined, preset?.thinking === undefined) };
