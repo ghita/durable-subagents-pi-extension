@@ -1,4 +1,5 @@
-const MAX_INVESTIGATORS = 3;
+const MAX_INVESTIGATORS = 5;
+const MAX_FOLLOW_UP_ROUNDS = 5;
 const MAX_SOURCES = 15;
 // Check up to twice the output limit so unreachable early sources do not crowd out later valid ones.
 const MAX_SOURCE_CHECKS = 30;
@@ -16,6 +17,8 @@ type UnavailableSource = { title: string; url?: string; reason: string };
 type SourceValidation = { valid: true; source: CompleteSource } | { valid: false; reason: string };
 type WebResearchResult = {
 	question: string;
+	investigators: number;
+	followUpRounds: number;
 	investigatorReports: Array<string>;
 	sources: Array<ReachableSource>;
 	unavailableSources: Array<UnavailableSource>;
@@ -142,10 +145,26 @@ const agentName_review_synthesisFailedGap =
 	"No findings were returned for failed research task: {{task}}";
 const agentName_review_noSpecificEvidenceGaps = "No specific evidence gaps were identified.";
 
+/**
+ * Substitute `{{identifier}}` placeholders in a prompt template.
+ * Unknown placeholder names become empty strings so no unresolved token reaches an agent.
+ *
+ * @param template - Prompt text containing zero or more placeholders.
+ * @param values - String values keyed by placeholder name.
+ * @returns The prompt with every recognized placeholder replaced.
+ */
 function interpolatePrompt(template: string, values: Readonly<Record<string, string>>): string {
 	return template.replace(/\{\{(\w+)\}\}/g, (_placeholder, key: string) => values[key] ?? "");
 }
 
+/**
+ * Parse and validate the JSON response from the question-clarity agent.
+ * The parser accepts JSON embedded in surrounding text, but requires a boolean `clear`
+ * and string `missingClarification`; an unclear result must include a non-empty question.
+ *
+ * @param report - Agent text, or `null` when the agent returned no report.
+ * @returns The validated clarity decision, or `undefined` for missing or malformed output.
+ */
 function parseResearchQuestionClarity(report: string | null): ResearchQuestionClarity | undefined {
 	if (report === null) {return undefined;}
 
@@ -165,6 +184,13 @@ function parseResearchQuestionClarity(report: string | null): ResearchQuestionCl
 	} catch {return undefined;}
 }
 
+/**
+ * Parse and normalize a planner response containing coverage, tasks, and evidence gaps.
+ * String entries that are blank or not strings are discarded from `tasks` and `evidenceGaps`.
+ *
+ * @param report - Planner text, or `null` when the agent returned no report.
+ * @returns A validated plan, or `undefined` when its required fields are missing or invalid.
+ */
 function parseResearchPlan(report: string | null): ResearchPlan | undefined {
 	if (report === null) {return undefined;}
 
@@ -186,6 +212,15 @@ function parseResearchPlan(report: string | null): ResearchPlan | undefined {
 	} catch {return undefined;}
 }
 
+/**
+ * Filter a planner's proposals to non-empty tasks not already attempted, then apply the round limit.
+ * Duplicate detection is exact after trimming and lowercasing; semantic rewordings are not detected.
+ *
+ * @param proposed - Tasks proposed by the current planner response.
+ * @param attempted - Tasks already recorded in this workflow run.
+ * @param maximum - Maximum tasks allowed in the round (normally the investigator setting).
+ * @returns The selected, trimmed tasks in proposal order, capped at `maximum`.
+ */
 function newTasks(proposed: ReadonlyArray<string>, attempted: ReadonlyArray<ResearchAttempt>, maximum: number): Array<string> {
 	const alreadyAttempted = new Set(attempted.map(({ task }) => task.trim().toLowerCase()));
 	const selected = new Set<string>();
@@ -198,10 +233,29 @@ function newTasks(proposed: ReadonlyArray<string>, attempted: ReadonlyArray<Rese
 	}).slice(0, maximum);
 }
 
+/**
+ * Build the intake prompt that decides whether the research question has enough material scope.
+ *
+ * @param question - The user's normalized research question.
+ * @returns The fully interpolated clarity-assessment prompt.
+ */
 function researchQuestionClarityPrompt(question: string): string {
 	return interpolatePrompt(agentName_review_questionClarity, { question });
 }
 
+/**
+ * Build an initial or follow-up research-planning prompt with the current run's evidence context.
+ * Follow-up prompts include prior task outcomes, successful reports, and accumulated evidence gaps;
+ * the `followUp` flag selects the corresponding instructions.
+ *
+ * @param question - The original normalized research question.
+ * @param investigators - Maximum number of tasks the planner may propose this round.
+ * @param attempts - All tasks attempted so far, including failures.
+ * @param successfulReports - Reports returned by investigators so far.
+ * @param evidenceGaps - Gaps reported by this or previous planning passes.
+ * @param followUp - Whether to use follow-up coverage-check instructions instead of initial planning.
+ * @returns The fully interpolated planner prompt.
+ */
 function planningPrompt(question: string, investigators: number, attempts: ReadonlyArray<ResearchAttempt>, successfulReports: ReadonlyArray<string>, evidenceGaps: ReadonlyArray<string>, followUp: boolean): string {
 	const prior = attempts.length === 0
 		? agentName_review_noAttemptedTasks
@@ -220,6 +274,15 @@ function planningPrompt(question: string, investigators: number, attempts: Reado
 	return interpolatePrompt(template, { question, investigators: String(investigators), prior, findings, knownGaps });
 }
 
+/**
+ * Append deterministic task outcomes and known evidence gaps to the final report text.
+ * Failed attempts are represented as gaps in addition to the planner-provided gap list.
+ *
+ * @param report - Report text to annotate.
+ * @param attempts - Research tasks attempted during this workflow run.
+ * @param evidenceGaps - Gaps returned by the planning agents.
+ * @returns The report followed by task-outcome and known-gap sections.
+ */
 function appendResearchContext(report: string, attempts: ReadonlyArray<ResearchAttempt>, evidenceGaps: ReadonlyArray<string>): string {
 	const failed = attempts.filter(({ report: result }) => result === null);
 	const outcomes = attempts.length === 0 ? ["- No research tasks were attempted."] : attempts.map(({ task, report: result }) => `- ${task}: ${result === null ? "failed; no report was returned" : "completed successfully"}`);
@@ -238,7 +301,14 @@ function appendResearchContext(report: string, attempts: ReadonlyArray<ResearchA
 	return `${report}\n\n${lines.join("\n")}`;
 }
 
-/** Parse the workflow-local, explicitly delimited source blocks from one report. */
+/**
+ * Parse the workflow-local, explicitly delimited source block from an investigator report.
+ * Only lines between the source markers are considered; each `- ` entry starts a source,
+ * and its `Title`, `URL`, and `Relevance` fields are parsed for later validation.
+ *
+ * @param report - Investigator report text.
+ * @returns Parsed source entries; an absent or incomplete marker block yields an empty or partial list.
+ */
 function parseReportedSources(report: string): Array<ReportedSource> {
 	const start = report.indexOf(SOURCES_START);
 	const end = start < 0 ? -1 : report.indexOf(SOURCES_END, start + SOURCES_START.length);
@@ -271,6 +341,13 @@ function parseReportedSources(report: string): Array<ReportedSource> {
 	return sources;
 }
 
+/**
+ * Create a source record from the fields accumulated while parsing one source entry.
+ * Human-readable fields are trimmed; URLs are retained verbatim for exact citation matching.
+ *
+ * @param source - Partially parsed source fields.
+ * @returns A normalized source record that may still require validation.
+ */
 function finishSource(source: { title?: string; url?: string; relevance?: string }): ReportedSource {
 	return {
 		...(source.title === undefined ? {} : { title: source.title.trim() }),
@@ -279,6 +356,12 @@ function finishSource(source: { title?: string; url?: string; relevance?: string
 	};
 }
 
+/**
+ * Require a non-empty title, HTTP(S) URL, and relevance note for a reported source.
+ *
+ * @param source - Source entry parsed from an investigator report.
+ * @returns The complete normalized source, or a specific reason it cannot be used.
+ */
 function validateSource(source: ReportedSource): SourceValidation {
 	const title = source.title?.trim();
 	const url = source.url;
@@ -295,7 +378,12 @@ function validateSource(source: ReportedSource): SourceValidation {
 	return { valid: true, source: { title, url, relevance } };
 }
 
-/** Parse and validate a source URL for an ordinary HTTP(S) fetch. */
+/**
+ * Parse a URL only when it is suitable for the workflow's ordinary HTTP(S) source check.
+ *
+ * @param value - URL text to parse; may be missing or blank.
+ * @returns A parsed HTTP(S) URL, or `undefined` for malformed or unsupported schemes.
+ */
 function parseHttpUrl(value: string | undefined): URL | undefined {
 	if (value === undefined || value.trim() === "") {return undefined;}
 
@@ -306,7 +394,16 @@ function parseHttpUrl(value: string | undefined): URL | undefined {
 	} catch {return undefined;}
 }
 
-/** Check one source with a bounded GET and stop its body as soon as response headers arrive. */
+/**
+ * Check one source with a bounded GET and stop its body as soon as response headers arrive.
+ * A final 2xx response is reachable; HTTP errors and ordinary network/time-out failures are
+ * returned as unavailable reasons. Workflow cancellation is rethrown to abort the run.
+ *
+ * @param source - Validated source to request.
+ * @param fetcher - Fetch implementation, injectable for deterministic tests.
+ * @param signal - Workflow cancellation signal.
+ * @returns Reachability and, when unavailable, a concise failure reason.
+ */
 async function checkSource(source: CompleteSource, fetcher: typeof fetch, signal: AbortSignal): Promise<SourceCheck> {
 	const url = source.url;
 
@@ -329,7 +426,16 @@ async function checkSource(source: CompleteSource, fetcher: typeof fetch, signal
 	}
 }
 
-/** Check up to five source URLs at a time using the provided fetch implementation. */
+/**
+ * Validate, deduplicate, and check a bounded set of reported source URLs.
+ * At most `MAX_SOURCE_CHECKS` URLs are selected and requests are made in batches of
+ * `MAX_CONCURRENT_CHECKS`; invalid and duplicate URLs are not fetched.
+ *
+ * @param sources - Candidate entries reported by investigators.
+ * @param signal - Optional workflow cancellation signal.
+ * @param fetcher - Fetch implementation; defaults to the host's global `fetch`.
+ * @returns Reachability results for selected, valid, unique URLs.
+ */
 async function checkSources(
 	sources: ReadonlyArray<ReportedSource>,
 	signal: AbortSignal = new AbortController().signal,
@@ -353,7 +459,15 @@ async function checkSources(
 	return checks;
 }
 
-/** Remove citations not exactly present in the reachable source URL set. */
+/**
+ * Replace report URLs that do not match a reachable source URL with an omission marker.
+ * Minor trailing punctuation and unmatched closing parentheses are handled before comparison,
+ * while allowed citations are preserved as written.
+ *
+ * @param report - Synthesized report text.
+ * @param allowed - Exact URLs accepted from reachable investigator-reported sources.
+ * @returns Report text with unsupported URL citations removed.
+ */
 function removeUnsupportedCitations(report: string, allowed: ReadonlySet<string>): string {
 	return report.replace(URL_PATTERN, (candidate, offset: number) => {
 		if (allowed.has(candidate)) {return candidate;}
@@ -374,6 +488,15 @@ function removeUnsupportedCitations(report: string, allowed: ReadonlySet<string>
 	});
 }
 
+/**
+ * Explain why reported sources could not be included as reachable sources.
+ * Invalid entries, unchecked URLs beyond the check cap, failed requests, and valid sources
+ * beyond the reachable-source output cap are returned once per applicable source URL.
+ *
+ * @param reported - All source entries parsed from successful investigator reports.
+ * @param checks - Results for valid URLs that were selected for checking.
+ * @returns Source records with an actionable unavailability reason.
+ */
 function unavailableSources(
 	reported: ReadonlyArray<ReportedSource>,
 	checks: ReadonlyArray<SourceCheck>,
@@ -419,6 +542,13 @@ function unavailableSources(
 	return unavailable;
 }
 
+/**
+ * Append a deterministic human-readable list of sources that were not usable.
+ *
+ * @param report - Report text to extend.
+ * @param sources - Sources and reasons returned by `unavailableSources`.
+ * @returns Report text with an `Unavailable sources` section, including `None` when empty.
+ */
 function appendUnavailableSection(report: string, sources: ReadonlyArray<UnavailableSource>): string {
 	const lines = sources.length === 0 ? ["- None."] : sources.flatMap(({ title, url, reason }) => [
 		`- ${title}`,
@@ -429,9 +559,23 @@ function appendUnavailableSection(report: string, sources: ReadonlyArray<Unavail
 	return `${report}\n\nUnavailable sources\n${lines.join("\n")}`;
 }
 
+/**
+ * Blocking research workflow: clarify scope, plan distinct tasks, gather evidence, check citations,
+ * and synthesize a report that preserves known coverage gaps.
+ */
 export default defineWorkflow<WebResearchInput, WebResearchResult>({
 	name: "web-research",
 	description: "Plan bounded, distinct web-research tasks, verify reported URLs, and synthesize a cited report with known gaps.",
+	/**
+	 * Execute one bounded research run using the effective investigator and follow-up settings.
+	 * The workflow checks only that the host key is present; its value is not placed in prompts,
+	 * returned results, or logs. All agent work is delegated through the supplied workflow context.
+	 *
+	 * @param input - User question and optional investigator/follow-up limits.
+	 * @param ctx - Workflow context providing agents, parallel execution, and cancellation.
+	 * @returns Research reports, checked sources, effective settings, and a synthesized report.
+	 * @throws When the search key is absent or input settings are invalid; cancellation may also abort.
+	 */
 	async run(input, ctx) {
 		if (!process.env.TAVILY_API_KEY?.trim()) {
 			throw new Error("Web research requires TAVILY_API_KEY configured in the extension host.");
@@ -446,8 +590,8 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 		if (!Number.isInteger(investigators) || investigators < 1 || investigators > MAX_INVESTIGATORS) {
 			throw new Error(`investigators must be an integer from 1 to ${MAX_INVESTIGATORS}.`);
 		}
-		if (!Number.isInteger(followUpRounds) || followUpRounds < 0 || followUpRounds > 3) {
-			throw new Error("followUpRounds must be an integer from 0 to 3.");
+		if (!Number.isInteger(followUpRounds) || followUpRounds < 0 || followUpRounds > MAX_FOLLOW_UP_ROUNDS) {
+			throw new Error(`followUpRounds must be an integer from 0 to ${MAX_FOLLOW_UP_ROUNDS}.`);
 		}
 
 		const clarityReport = await ctx.agent(researchQuestionClarityPrompt(normalizedQuestion), { presetId: "review", label: "research question clarity" });
@@ -456,6 +600,8 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 			const missingClarification = clarity?.missingClarification ?? "the intended subject, goal, or scope of the research question";
 			return {
 				question: normalizedQuestion,
+				investigators,
+				followUpRounds,
 				investigatorReports: [],
 				sources: [],
 				unavailableSources: [],
@@ -469,10 +615,18 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 		const initialPlan = parseResearchPlan(initialPlanReport);
 		if (initialPlan === undefined) {
 			const report = appendResearchContext("Research planning did not produce a valid plan; no investigators were scheduled.", attempts, ["Research tasks could not be planned."]);
-			return { question: normalizedQuestion, investigatorReports: [], sources: [], unavailableSources: [], report };
+			return { question: normalizedQuestion, investigators, followUpRounds, investigatorReports: [], sources: [], unavailableSources: [], report };
 		}
 		evidenceGaps.push(...initialPlan.evidenceGaps);
 
+		/**
+		 * Run one batch of distinct research tasks concurrently and record each outcome.
+		 * Ordinary agent failures are recorded as `null` reports while successful sibling reports
+		 * are retained; hard runtime failures or workflow cancellation may still reject the batch.
+		 *
+		 * @param tasks - Tasks selected for this research round.
+		 * @param round - Zero for initial investigators; positive values identify follow-up rounds.
+		 */
 		const runRound = async (tasks: ReadonlyArray<string>, round: number): Promise<void> => {
 			const results = await ctx.parallel(tasks.map((task, index) => () => ctx.agent(
 				interpolatePrompt(agentName_researcher_assignment, { question: normalizedQuestion, task, sourcesStart: SOURCES_START, sourcesEnd: SOURCES_END }),
@@ -509,11 +663,14 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 			return [{ title: source.title, url: source.url, relevance: source.relevance }];
 		}).slice(0, MAX_SOURCES);
 		const unavailable = unavailableSources(reported, checks);
+		/** Add deterministic unavailable-source details, task outcomes, and known gaps to any report. */
 		const finalReport = (report: string): string => appendResearchContext(appendUnavailableSection(report, unavailable), attempts, evidenceGaps);
 
 		if (reachable.length === 0) {
 			return {
 				question: normalizedQuestion,
+				investigators,
+				followUpRounds,
 				investigatorReports: successfulReports,
 				sources: [],
 				unavailableSources: unavailable,
@@ -541,6 +698,8 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 
 		return {
 			question: normalizedQuestion,
+			investigators,
+			followUpRounds,
 			investigatorReports: successfulReports,
 			sources: reachable,
 			unavailableSources: unavailable,
