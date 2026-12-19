@@ -135,23 +135,31 @@ afterEach(async () => {
 describe("copyable blocking web-research workflow", () => {
 	it("stops before planning when the question needs clarification", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
-		const fake = fakeBackend({ clarityReport: JSON.stringify({ clear: false, missingClarification: "what 'it' refers to and what kind of improvement you want" }) });
 
-		const result = await runExample({ question: "How should I improve it?" }, fake.backend, projectDirectory, approvalDirectory);
+		const clarificationQuestion = "How old is your child, and what is your budget for the 3D printer?";
+
+		const fake = fakeBackend({
+			clarityReport: JSON.stringify({ clear: false, missingClarification: clarificationQuestion }),
+		});
+
+		const question = "noa ctually I want a research on what a 3D printer i could buy for my kid";
+
+		const result = await runExample({ question }, fake.backend, projectDirectory, approvalDirectory);
 		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
 
 		expect(fake.calls).toHaveLength(1);
 		expect(fake.calls[0]?.options).toEqual({ presetId: "review", label: "research question clarity" });
-		expect(fake.calls[0]?.prompt).toContain("Broad questions are still clear when they can be independently decomposed");
+		expect(fake.calls[0]?.prompt).toContain("deep-research workflow");
+		expect(fake.calls[0]?.prompt).toContain("the child's age and the buyer's budget are material");
 		expect(fake.calls.some(({ options }) => options.label?.includes("planning") || options.label?.includes("investigator") || options.label === "research synthesis")).toBe(false);
 		expect(workflowResult).toEqual({
-			question: "How should I improve it?",
+			question,
 			investigatorReports: [],
 			sources: [],
 			unavailableSources: [],
 			report: expect.stringContaining("Research cannot proceed because the question is not sufficiently clear"),
 		});
-		expect(workflowResult.report).toContain("what 'it' refers to and what kind of improvement you want");
+		expect(workflowResult.report).toContain(`Please clarify: ${clarificationQuestion}`);
 	});
 
 	it("continues to planning and investigator work when the question is clear", async () => {
