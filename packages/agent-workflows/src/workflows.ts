@@ -353,7 +353,7 @@ async function writeWorkflowTrustStore(approvalDirectory: string, store: Workflo
 
 function workflowAbortError(signal: AbortSignal): Error {
 	const reason: unknown = signal.reason;
-	const message = isObject(reason) && "message" in reason && typeof reason.message === "string" ? reason.message : "The workflow run was cancelled.";
+	const message = reason instanceof Error ? reason.message : "The workflow run was cancelled.";
 
 	return new DOMException(message, "AbortError");
 }
