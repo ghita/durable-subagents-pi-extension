@@ -23,7 +23,7 @@ Pi Durable Subagents is a Pi extension for managing named, reusable agents backe
 - **Reuse named agents.** Each agent keeps its own durable conversation. Send follow-up work to the same agent, including after resuming the Pi session.
 - **Choose how to work.** Ask Pi to delegate work to an agent, or manage agents yourself with `/agents`.
 - **See what's happening.** Track active work, requests, usage, and costs in the Pi footer and with agent status commands.
-- **Start with packaged presets.** Run `/agents install` to add the included `scout` and `review` agents without overwriting existing presets; customize their tool allowlist, model, or thinking level as needed.
+- **Start with packaged tools.** Run `/agents install` to add the included presets and the user-global `web-research` workflow without overwriting existing user files; customize preset tool allowlists, models, or thinking levels as needed.
 - **Optionally use live Herdr panes.** In a Herdr-managed terminal, a bounded pool of panes shows agent activity without limiting how many agents can work.
 
 ## How it works
@@ -107,9 +107,9 @@ Or spawn and manage an agent directly:
 
 Pi's agent tool supports `spawn`, `send`, `list`, `status`, `stop`, `stop-all`, `stats`, and `usage`. It shares the same registry, presets, history, and service as `/agents`.
 
-## Project-local workflows — beta, initial support
+## Workflows — beta, initial support
 
-Project-local workflows let you turn a repeatable, multi-agent task into a JavaScript or TypeScript function under `.agents/workflows/`. Discover workflows with `/agents workflows`, then run one with `/agents workflows run <name> [JSON arguments]` or ask the main Pi agent to call the `agent_workflow` tool. In natural language one could just say run `workflowName` workflow. A workflow coordinates private, one-shot agents: it can fan out work in parallel, collect their reports, and return a combined result to the main agent.
+Project-local workflows let you turn a repeatable, multi-agent task into a JavaScript or TypeScript function under `.agents/workflows/`; packaged user-global workflows are installed under the Pi agent directory's `workflows/` library with `/agents install`. Discover both with `/agents workflows`, then run one with `/agents workflows run <name> [JSON arguments]` or ask the main Pi agent to call the `agent_workflow` tool. Approved same-name project-local workflows take precedence in that project; otherwise global workflows are available from any project without project-folder approval. Workflow execution still uses the current project context. A workflow coordinates private, one-shot agents: it can fan out work in parallel, collect their reports, and return a combined result to the main agent.
 
 For example, `compare-reports` asks Review and Scout agents the same question in parallel, then gives both reports to a comparison agent:
 
@@ -130,7 +130,7 @@ flowchart LR
 /agents workflows run compare-reports {"question":"Compare the main approaches in this project."}
 ```
 
-Trust the project's `.agents/workflows/` folder with `/agents workflows approve` before running its code. Trust is scoped to the project folder and stored in user-local Pi configuration; it covers current and future scripts. **Workflow code and its imports are not sandboxed.** Use `/agents workflows block` to disable a folder or `/agents workflows reset` to clear its trust state. The implementation is also published as [`@ghita-m/agent-workflows`](packages/agent-workflows/README.md), allowing other Node.js hosts to supply their own confirmation and agent backend without Pi or Durable. See the [project-local workflows guide](docs/workflows.md) for the `defineWorkflow` API, `ctx.parallel`, and more detail; the [example workflow](examples/workflows/compare-reports.ts) shows this fan-out-and-combine pattern.
+Trust a project's `.agents/workflows/` folder with `/agents workflows approve` before running project-local code. This existing approval policy is scoped to the project folder and stored in user-local Pi configuration; it covers current and future scripts. Installed user-global workflows do not require project approval, and an approved local workflow of the same name wins. **Workflow code and its imports are not sandboxed.** Use `/agents workflows block` to disable project-local workflows or `/agents workflows reset` to clear that folder's trust state. The implementation is also published as [`@ghita-m/agent-workflows`](packages/agent-workflows/README.md), allowing other Node.js hosts to supply their own confirmation and agent backend without Pi or Durable. See the [workflow guide](docs/workflows.md) for the `defineWorkflow` API, `ctx.parallel`, and more detail; the [example workflow](examples/workflows/compare-reports.ts) shows this fan-out-and-combine pattern.
 
 ## Commands
 
@@ -198,7 +198,7 @@ The extension ships these defaults:
 | `scout` | Codebase reconnaissance with evidence and file paths | Inherited | Low | `read`, `bash` | Yes; model helpers disabled |
 | `review` | Reviewing changes for correctness, security, and regressions | Inherited | High | `read`, `bash` | Yes; model helpers disabled |
 
-`/agents presets` identifies missing defaults and recommends `/agents install`. Installation copies all missing packaged presets into the user-global agent library, skips existing IDs without overwriting them, and is safe to repeat. Copies remain after package removal, and upgrades do not replace them. Run `/reload` after installing presets before using them. The preset instructions are Markdown files under `presets/`.
+`/agents presets` identifies missing defaults and recommends `/agents install`. Installation copies missing packaged presets into the user-global agent library and installs the packaged `web-research` workflow into `<Pi agent dir>/workflows/durable-subagents-pi-extension/`. Preset IDs and workflow files are never overwritten, installation is safe to repeat, and copies remain after package removal. Package upgrades do not replace user copies; delete an installed workflow file and run `/agents install` to get its updated packaged version. Run `/reload` after installing presets before using them. The preset instructions are Markdown files under `presets/`; see the [workflow guide](docs/workflows.md) for workflow details.
 
 See [the agent preset file guide](docs/agents/agent-files.md) for the complete schema, installation behavior, and portability caveats.
 

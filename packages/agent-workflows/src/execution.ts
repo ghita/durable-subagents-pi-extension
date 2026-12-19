@@ -1,5 +1,5 @@
 import { loadTrustedProjectWorkflowDefinitions } from "./project-workflows.ts";
-import type { WorkflowAgentOptions, WorkflowBackend, WorkflowBackendRun, WorkflowContext } from "./project-workflows.ts";
+import type { WorkflowAgentOptions, WorkflowBackend, WorkflowBackendRun, WorkflowContext, WorkflowDefinition } from "./project-workflows.ts";
 
 export type WorkflowJsonValue = null | boolean | number | string | Array<WorkflowJsonValue> | { [key: string]: WorkflowJsonValue };
 
@@ -200,7 +200,6 @@ export async function runProjectWorkflow(options: {
 
 	if (signal.aborted) {throw abortError(signal);}
 
-	const args = validateJson(options.args === undefined ? {} : options.args, "Workflow arguments");
 	const workflows = await loadTrustedProjectWorkflowDefinitions(projectDirectory, approvalDirectory);
 
 	if (signal.aborted) {throw abortError(signal);}
@@ -210,6 +209,28 @@ export async function runProjectWorkflow(options: {
 	if (definition === undefined) {
 		throw new Error(`No trusted project workflow named "${workflowName}" was found. List the project workflows to inspect available workflows.`);
 	}
+
+	return runWorkflowDefinition({ backend, workflowName, definition, args: options.args, signal });
+}
+
+/** Run a previously loaded trusted definition with the supplied host backend. */
+export async function runWorkflowDefinition(options: {
+	backend: WorkflowBackend;
+	definition: WorkflowDefinition;
+	workflowName?: string;
+	args?: unknown;
+	signal?: AbortSignal;
+}): Promise<WorkflowRunOutcome> {
+	const { backend, definition } = options;
+	const workflowName = options.workflowName ?? definition.name;
+
+	if (workflowName.trim() === "") {throw new Error("A workflow name is required.");}
+
+	const signal = options.signal ?? new AbortController().signal;
+
+	if (signal.aborted) {throw abortError(signal);}
+
+	const args = validateJson(options.args === undefined ? {} : options.args, "Workflow arguments");
 
 	const outcomes = new Map<string, Promise<string | null>>();
 	const outstanding = new Set<WorkflowBackendRun>();

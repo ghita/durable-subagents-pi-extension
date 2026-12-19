@@ -1,6 +1,7 @@
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
 import { getWorkflowHelp } from "./execution.ts";
-import { createWorkflowManager, defineWorkflow } from "@ghita-m/agent-workflows";
+import { createWorkflowManager, defineWorkflow, loadWorkflowDefinitionsFromDirectory } from "@ghita-m/agent-workflows";
 import type { WorkflowContext, WorkflowAgentOptions, WorkflowDefinition, WorkflowListEntry } from "@ghita-m/agent-workflows";
 
 export { defineWorkflow };
@@ -36,7 +37,11 @@ function formatListingWorkflows(workflows: ReadonlyArray<WorkflowListEntry>): Ar
 	return workflows.map((workflow) => `  ${workflow.name} — ${workflow.description} (${workflow.file})`);
 }
 
-async function inspectWorkflows(context: ProjectWorkflowContext, approvalDirectory: string): Promise<string> {
+async function inspectWorkflows(
+	context: ProjectWorkflowContext,
+	approvalDirectory: string,
+	globalWorkflowDirectory: string,
+): Promise<string> {
 	const listing = await projectManager(context, approvalDirectory).list();
 
 	const lines = [
@@ -48,24 +53,28 @@ async function inspectWorkflows(context: ProjectWorkflowContext, approvalDirecto
 
 	if (listing.state === "blocked") {
 		lines.push("", "No workflow module was evaluated. This folder is blocked; run /agents workflows approve to trust it again.");
-
-		return lines.join("\n");
-	}
-
-	if (listing.state === "untrusted") {
+	} else if (listing.state === "untrusted") {
 		lines.push("", "No workflow module was evaluated. Run /agents workflows approve to trust this folder, including future additions and changes.");
+	} else if (listing.files.length > 0) {
+		lines.push("", "Available trusted workflow definitions:");
 
-		return lines.join("\n");
+		if (listing.workflows.length === 0) {lines.push("  (no defineWorkflow definitions found)");}
+		else {lines.push(...formatListingWorkflows(listing.workflows));}
+
+		for (const error of listing.errors) {lines.push(`  Error: ${error}`);}
 	}
 
-	if (listing.files.length === 0) {return lines.join("\n");}
+	try {
+		const globalWorkflows = await loadWorkflowDefinitionsFromDirectory(globalWorkflowDirectory);
+		const localNames = new Set(listing.state === "trusted" ? listing.workflows.map(({ name }) => name) : []);
+		const availableGlobal = globalWorkflows.filter(({ name }) => !localNames.has(name));
+		lines.push("", "Available user-global workflows:");
 
-	lines.push("", "Available trusted workflow definitions:");
-
-	if (listing.workflows.length === 0) {lines.push("  (no defineWorkflow definitions found)");}
-	else {lines.push(...formatListingWorkflows(listing.workflows));}
-
-	for (const error of listing.errors) {lines.push(`  Error: ${error}`);}
+		if (availableGlobal.length === 0) {lines.push("  (none found)");}
+		else {lines.push(...availableGlobal.map(({ name, description }) => `  ${name} — ${description} (user-global)`));}
+	} catch (error) {
+		lines.push("", `Unable to list user-global workflows: ${error instanceof Error ? error.message : String(error)}`);
+	}
 
 	return lines.join("\n");
 }
@@ -96,6 +105,7 @@ export async function handleProjectWorkflows(
 	args: string,
 	context: ProjectWorkflowContext,
 	approvalDirectory = getAgentDir(),
+	globalWorkflowDirectory = join(approvalDirectory, "workflows"),
 ): Promise<string> {
 	const action = args.trim() || "list";
 
@@ -121,5 +131,5 @@ export async function handleProjectWorkflows(
 		return `Reset project workflow trust for ${result.workflowDirectory}. Approval is required before any workflow module can be evaluated or run.`;
 	}
 
-	return inspectWorkflows(context, approvalDirectory);
+	return inspectWorkflows(context, approvalDirectory, globalWorkflowDirectory);
 }
