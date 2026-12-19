@@ -303,7 +303,7 @@ export async function runProjectWorkflow(options: {
 
 	/** Validate and deduplicate one agent call, sharing identical in-flight or successful outcomes in this invocation. */
 	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Dynamically loaded workflow JS can violate the declared context types.
-	const agentExecution = (prompt: unknown, rawOptions: unknown): Promise<string | null> => {
+	const agent = (prompt: unknown, rawOptions: unknown): Promise<string | null> => {
 		const validated = validateAgent(prompt, rawOptions);
 		const agentOptions = validated.options;
 		const key = JSON.stringify([validated.prompt, agentOptions.presetId, agentOptions.label ?? null]);
@@ -317,10 +317,6 @@ export async function runProjectWorkflow(options: {
 
 		return outcome;
 	};
-
-	/** Keep the standard API text-only and avoid reading optional metadata for calls that do not request it. */
-	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Dynamically loaded workflow JavaScript can violate TypeScript declarations.
-	const agent = (prompt: unknown, rawOptions: unknown): Promise<string | null> => agentExecution(prompt, rawOptions);
 
 	/** Run workflow thunks concurrently and return results in input order, nulling ordinary failures and propagating fatal ones. */
 	const parallel = async <T>(calls: ReadonlyArray<() => T | Promise<T>>): Promise<Array<T | null>> => {
