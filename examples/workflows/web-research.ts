@@ -17,8 +17,9 @@ type UnavailableSource = { title: string; url?: string; reason: string };
 type SourceValidation = { valid: true; source: CompleteSource } | { valid: false; reason: string };
 type WebResearchResult = {
 	question: string;
-	investigators: number;
-	followUpRounds: number;
+	investigatorsUsed: number;
+	followUpPlanningRoundsUsed: number;
+	followUpResearchRoundsUsed: number;
 	investigatorReports: Array<string>;
 	sources: Array<ReachableSource>;
 	unavailableSources: Array<UnavailableSource>;
@@ -567,13 +568,13 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 	name: "web-research",
 	description: "Plan bounded, distinct web-research tasks, verify reported URLs, and synthesize a cited report with known gaps.",
 	/**
-	 * Execute one bounded research run using the effective investigator and follow-up settings.
+	 * Execute one bounded research run using the requested investigator and follow-up limits.
 	 * The workflow checks only that the host key is present; its value is not placed in prompts,
 	 * returned results, or logs. All agent work is delegated through the supplied workflow context.
 	 *
 	 * @param input - User question and optional investigator/follow-up limits.
 	 * @param ctx - Workflow context providing agents, parallel execution, and cancellation.
-	 * @returns Research reports, checked sources, effective settings, and a synthesized report.
+	 * @returns Research reports, checked sources, a synthesized report, and counts of agent work actually run.
 	 * @throws When the search key is absent or input settings are invalid; cancellation may also abort.
 	 */
 	async run(input, ctx) {
@@ -594,14 +595,19 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 			throw new Error(`followUpRounds must be an integer from 0 to ${MAX_FOLLOW_UP_ROUNDS}.`);
 		}
 
+		let investigatorsUsed = 0;
+		let followUpPlanningRoundsUsed = 0;
+		let followUpResearchRoundsUsed = 0;
+
 		const clarityReport = await ctx.agent(researchQuestionClarityPrompt(normalizedQuestion), { presetId: "review", label: "research question clarity" });
 		const clarity = parseResearchQuestionClarity(clarityReport);
 		if (clarity === undefined || !clarity.clear) {
 			const missingClarification = clarity?.missingClarification ?? "the intended subject, goal, or scope of the research question";
 			return {
 				question: normalizedQuestion,
-				investigators,
-				followUpRounds,
+				investigatorsUsed,
+				followUpPlanningRoundsUsed,
+				followUpResearchRoundsUsed,
 				investigatorReports: [],
 				sources: [],
 				unavailableSources: [],
@@ -615,19 +621,22 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 		const initialPlan = parseResearchPlan(initialPlanReport);
 		if (initialPlan === undefined) {
 			const report = appendResearchContext("Research planning did not produce a valid plan; no investigators were scheduled.", attempts, ["Research tasks could not be planned."]);
-			return { question: normalizedQuestion, investigators, followUpRounds, investigatorReports: [], sources: [], unavailableSources: [], report };
+			return { question: normalizedQuestion, investigatorsUsed, followUpPlanningRoundsUsed, followUpResearchRoundsUsed, investigatorReports: [], sources: [], unavailableSources: [], report };
 		}
 		evidenceGaps.push(...initialPlan.evidenceGaps);
 
 		/**
 		 * Run one batch of distinct research tasks concurrently and record each outcome.
-		 * Ordinary agent failures are recorded as `null` reports while successful sibling reports
-		 * are retained; hard runtime failures or workflow cancellation may still reject the batch.
+		 * Counts every scheduled researcher call, including calls that return no report, and counts
+		 * a follow-up research round only when it schedules at least one task. Ordinary agent failures
+		 * are recorded as `null`; hard runtime failures or cancellation may still reject the batch.
 		 *
 		 * @param tasks - Tasks selected for this research round.
 		 * @param round - Zero for initial investigators; positive values identify follow-up rounds.
 		 */
 		const runRound = async (tasks: ReadonlyArray<string>, round: number): Promise<void> => {
+			investigatorsUsed += tasks.length;
+			if (round > 0 && tasks.length > 0) {followUpResearchRoundsUsed++;}
 			const results = await ctx.parallel(tasks.map((task, index) => () => ctx.agent(
 				interpolatePrompt(agentName_researcher_assignment, { question: normalizedQuestion, task, sourcesStart: SOURCES_START, sourcesEnd: SOURCES_END }),
 				{ presetId: "researcher", label: round === 0 ? `investigator ${index + 1}` : `follow-up ${round} investigator ${index + 1}` },
@@ -640,6 +649,7 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 		let successfulReports = attempts.flatMap(({ report }) => report === null ? [] : [report]);
 		let coverageSufficient = false;
 		for (let round = 1; round <= followUpRounds && initialTasks.length > 0 && !coverageSufficient; round++) {
+			followUpPlanningRoundsUsed++;
 			const planReport = await ctx.agent(planningPrompt(normalizedQuestion, investigators, attempts, successfulReports, evidenceGaps, true), { presetId: "review", label: `follow-up planning ${round}` });
 			const plan = parseResearchPlan(planReport);
 			if (plan === undefined) {
@@ -669,8 +679,9 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 		if (reachable.length === 0) {
 			return {
 				question: normalizedQuestion,
-				investigators,
-				followUpRounds,
+				investigatorsUsed,
+				followUpPlanningRoundsUsed,
+				followUpResearchRoundsUsed,
 				investigatorReports: successfulReports,
 				sources: [],
 				unavailableSources: unavailable,
@@ -698,8 +709,9 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 
 		return {
 			question: normalizedQuestion,
-			investigators,
-			followUpRounds,
+			investigatorsUsed,
+			followUpPlanningRoundsUsed,
+			followUpResearchRoundsUsed,
 			investigatorReports: successfulReports,
 			sources: reachable,
 			unavailableSources: unavailable,

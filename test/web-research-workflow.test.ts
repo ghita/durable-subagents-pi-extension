@@ -13,8 +13,9 @@ const SOURCE_END = "--- END SOURCES ---";
 
 const WebResearchResultSchema = Type.Object({
 	question: Type.String(),
-	investigators: Type.Number(),
-	followUpRounds: Type.Number(),
+	investigatorsUsed: Type.Number(),
+	followUpPlanningRoundsUsed: Type.Number(),
+	followUpResearchRoundsUsed: Type.Number(),
 	investigatorReports: Type.Array(Type.String()),
 	sources: Type.Array(Type.Object({ title: Type.String(), url: Type.String(), relevance: Type.String() })),
 	unavailableSources: Type.Array(Type.Object({ title: Type.String(), url: Type.Optional(Type.String()), reason: Type.String() })),
@@ -184,8 +185,9 @@ describe("copyable blocking web-research workflow", () => {
 		expect(fake.calls.some(({ options }) => options.label?.includes("planning") || options.label?.includes("investigator") || options.label === "research synthesis")).toBe(false);
 		expect(workflowResult).toEqual({
 			question,
-			investigators: 5,
-			followUpRounds: 2,
+			investigatorsUsed: 0,
+			followUpPlanningRoundsUsed: 0,
+			followUpResearchRoundsUsed: 0,
 			investigatorReports: [],
 			sources: [],
 			unavailableSources: [],
@@ -229,7 +231,7 @@ describe("copyable blocking web-research workflow", () => {
 		const investigatorCalls = fake.calls.filter(({ options }) => options.label?.match(/^investigator \d+$/));
 
 		expect(investigatorCalls).toHaveLength(5);
-		expect(workflowResult).toMatchObject({ investigators: 5, followUpRounds: 0 });
+		expect(workflowResult).toMatchObject({ investigatorsUsed: 5, followUpPlanningRoundsUsed: 0, followUpResearchRoundsUsed: 0 });
 	});
 
 	it("preserves successful reports, limits citations to reachable reported URLs, and appends unavailable sources", async () => {
@@ -394,8 +396,10 @@ describe("copyable blocking web-research workflow", () => {
 			JSON.stringify({ coverageSufficient: false, tasks: ["Second follow-up task"], evidenceGaps: [] }),
 		] });
 
-		await runExample({ question: "Omitted follow-up count", investigators: 1 }, defaultRounds.backend, projectDirectory, approvalDirectory);
+		const defaultRoundsResult = await runExample({ question: "Omitted follow-up count", investigators: 1 }, defaultRounds.backend, projectDirectory, approvalDirectory);
+		const defaultRoundsWorkflowResult = Value.Parse(WebResearchResultSchema, defaultRoundsResult.result);
 		expect(defaultRounds.calls.filter(({ options }) => options.label?.startsWith("follow-up planning"))).toHaveLength(2);
+		expect(defaultRoundsWorkflowResult).toMatchObject({ investigatorsUsed: 3, followUpPlanningRoundsUsed: 2, followUpResearchRoundsUsed: 2 });
 		expect(defaultRounds.calls.filter(({ options }) => options.label?.includes("investigator"))).toHaveLength(3);
 
 		const disabled = fakeBackend();
@@ -408,7 +412,9 @@ describe("copyable blocking web-research workflow", () => {
 			JSON.stringify({ coverageSufficient: false, tasks: ["task 1"], evidenceGaps: [] }),
 		] });
 
-		await runExample({ question: "No new task remains", investigators: 1, followUpRounds: 3 }, noNewTasks.backend, projectDirectory, approvalDirectory);
+		const noNewTasksResult = await runExample({ question: "No new task remains", investigators: 1, followUpRounds: 3 }, noNewTasks.backend, projectDirectory, approvalDirectory);
+		const noNewTasksWorkflowResult = Value.Parse(WebResearchResultSchema, noNewTasksResult.result);
+		expect(noNewTasksWorkflowResult).toMatchObject({ investigatorsUsed: 1, followUpPlanningRoundsUsed: 1, followUpResearchRoundsUsed: 0 });
 		expect(noNewTasks.calls.filter(({ options }) => options.label?.startsWith("follow-up planning"))).toHaveLength(1);
 		expect(noNewTasks.calls.filter(({ options }) => options.label?.includes("investigator"))).toHaveLength(1);
 
@@ -423,7 +429,7 @@ describe("copyable blocking web-research workflow", () => {
 
 		expect(maximumRounds.calls.filter(({ options }) => options.label?.startsWith("follow-up planning"))).toHaveLength(5);
 		expect(maximumRounds.calls.filter(({ options }) => options.label?.includes("investigator"))).toHaveLength(6);
-		expect(maximumRoundsWorkflowResult).toMatchObject({ investigators: 1, followUpRounds: 5 });
+		expect(maximumRoundsWorkflowResult).toMatchObject({ investigatorsUsed: 6, followUpPlanningRoundsUsed: 5, followUpResearchRoundsUsed: 5 });
 	});
 
 	it("rejects incomplete source entries before fetching them", async () => {
