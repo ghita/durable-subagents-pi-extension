@@ -394,6 +394,7 @@ async function evaluateDefinitions(
 	definitions: Array<WorkflowDefinition>;
 	entries: Array<WorkflowListEntry>;
 	errors: Array<string>;
+	ambiguousNames: Set<string>;
 }> {
 	// SAFETY: Install the validated constructor so trusted modules can register workflow definitions.
 	(globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow }).defineWorkflow = defineWorkflow;
@@ -402,6 +403,7 @@ async function evaluateDefinitions(
 	const entries: Array<WorkflowListEntry> = [];
 	const errors: Array<string> = [];
 	const names = new Set<string>();
+	const ambiguousNames = new Set<string>();
 
 	for (const module of imported) {
 		if (module.error !== undefined) {errors.push(`${module.file}: ${module.error}`); continue;}
@@ -409,7 +411,11 @@ async function evaluateDefinitions(
 		for (const value of Object.values(module.namespace ?? {})) {
 			if (!isWorkflowDefinition(value)) {continue;}
 
-			if (names.has(value.name)) {errors.push(`${module.file}: duplicate workflow name "${value.name}"`); continue;}
+			if (names.has(value.name)) {
+				errors.push(`${module.file}: duplicate workflow name "${value.name}"`);
+				ambiguousNames.add(value.name);
+				continue;
+			}
 
 			names.add(value.name);
 			definitions.push(bindDefinitionToSnapshot(value, module.snapshotId));
@@ -420,7 +426,7 @@ async function evaluateDefinitions(
 	definitions.sort((left, right) => left.name.localeCompare(right.name));
 	entries.sort((left, right) => left.name.localeCompare(right.name));
 
-	return { definitions, entries, errors };
+	return { definitions, entries, errors, ambiguousNames };
 }
 
 export interface WorkflowApprovalPrompt {
@@ -540,6 +546,30 @@ export async function loadTrustedProjectWorkflowDefinitions(
 	if (loaded.errors.length > 0) {throw new Error(`Could not load trusted project workflows:\n${loaded.errors.join("\n")}`);}
 
 	return loaded.definitions;
+}
+
+/** Find one unambiguous definition in an approved project folder, ignoring failures in unrelated modules. */
+export async function findTrustedProjectWorkflowDefinition(
+	projectDirectoryInput: string,
+	approvalDirectory: string,
+	workflowName: string,
+): Promise<WorkflowDefinition | undefined> {
+	const projectDirectory = resolve(projectDirectoryInput);
+	const state = await getProjectWorkflowTrustState(approvalDirectory, projectDirectory);
+
+	if (state === "blocked") {throw new Error(`Project workflows are blocked for ${projectDirectory}. Approve the folder to trust it again.`);}
+
+	if (state !== "trusted") {throw new Error(`Project workflow folder is not trusted for ${projectDirectory}. Approve it before running workflows.`);}
+
+	const files = await discoverProjectWorkflowFiles(projectDirectory);
+
+	if (files.length === 0) {return undefined;}
+
+	const loaded = await evaluateDefinitions(files, join(projectDirectory, ".agents", "workflows"), projectDirectory);
+
+	if (loaded.ambiguousNames.has(workflowName)) {return undefined;}
+
+	return loaded.definitions.find((definition) => definition.name === workflowName);
 }
 
 /** Load workflow definitions from an explicitly trusted library directory without project approval state. */
