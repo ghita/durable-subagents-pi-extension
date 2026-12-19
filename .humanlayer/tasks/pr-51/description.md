@@ -5,11 +5,11 @@ Web research previously gave investigators the same broad question and began wit
 
 ## Special things to note
 - Unclear questions receive a report explaining what is missing; the workflow does not pause for a user response.
-- Planner tests use canned responses and do not verify semantic task diversity against a live model.
+- Prompts are centralized in preset-prefixed constants and wrapped to at most 100 source columns; planner tests use canned responses rather than measuring semantic diversity against a live model.
 - Source validation and citation restrictions remain in effect: only reachable HTTP(S) URLs reported by investigators can be cited.
 
 ## Change outline
-The flow now checks researchability before planning, then performs bounded rounds and synthesis:
+The flow checks researchability before planning, then performs bounded rounds and synthesis:
 
 ```text
 validate inputs
@@ -27,8 +27,8 @@ validate inputs
 
 ```text
 examples/workflows/
-└── web-research.ts             # clarity gate, assignments, bounded follow-ups, gap-aware synthesis
+└── web-research.ts             # preset-prefixed prompt constants and research workflow
 
 test/
-└── web-research-workflow.test.ts # clarity stopping/proceeding, bounds, failures, gaps, and input validation
+└── web-research-workflow.test.ts # clarity, assignments, bounds, failures, gaps, and input validation
 ```
