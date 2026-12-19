@@ -207,6 +207,13 @@ export class AgentService {
 				extensions = defaults.extensions;
 			}
 
+			const conflictingTool = tools.find((tool) => tool.name === codeMode.name);
+
+			if (conflictingTool !== undefined) {
+				const provider = extensions.find((extension) => extension.tools?.includes(conflictingTool))?.name ?? "selected tool provider";
+				throw new Error(`Tool name collision for "${codeMode.name}": extension "${provider}" and Code Mode extension "${this.#codemodeExtension.name}" are both selected.`);
+			}
+
 			tools = [...tools, codeMode];
 			extensions.push(this.#codemodeExtension);
 		}

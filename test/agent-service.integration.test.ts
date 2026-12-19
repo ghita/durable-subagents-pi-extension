@@ -48,6 +48,14 @@ afterEach(async () => {
 	await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
+function fixtureToolExtension(extensionName: string, toolName: string): Extension {
+	const template = CodingTools.tools?.[0];
+
+	if (template === undefined) {throw new Error("Coding Tools fixture registration is unavailable.");}
+
+	return { name: extensionName, tools: [{ ...template, name: toolName }] };
+}
+
 async function setup(
 	responses: Array<string>,
 	tokensPerSecond = 100_000,
@@ -948,6 +956,52 @@ describe("AgentService durable lifecycle", () => {
 		expect(config?.tools).toEqual(["read", "bash", "codemode"]);
 		expect(config?.modelTools).toEqual(config?.tools);
 		expect(agent?.thinkingLevel).toBe("low");
+	});
+
+	it("rejects a selectable codemode tool when Code Mode is also enabled", async () => {
+		const sandbox = new CodemodeSandbox();
+		codemodeSandboxes.push(sandbox);
+		const codemodeExtension = createCodemodeExtension({ sandbox, models: false });
+		const customExtension = fixtureToolExtension("custom-codemode-tools", "codemode");
+
+		const preset: AgentPreset = {
+			id: "ambiguous-codemode",
+			description: "Has a name collision with Code Mode.",
+			instructions: "Never start with ambiguous tools.",
+			tools: ["codemode"],
+			codemode: true,
+		};
+
+		const presets: PresetCatalog = { entries: new Map([[preset.id, { preset }]]), valid: new Map([[preset.id, preset]]) };
+		const { service } = await setup([], 100_000, presets, undefined, codemodeExtension, customExtension);
+
+		await expect(service.spawn(preset.id, undefined, "Try the ambiguous selection."))
+			.rejects.toThrow(/Tool name collision for "codemode".*custom-codemode-tools.*codemode/);
+		expect(await service.list()).toEqual([]);
+	});
+
+	it("allows a selectable custom codemode tool when Code Mode is not enabled", async () => {
+		const customExtension = fixtureToolExtension("custom-codemode-tools", "codemode");
+
+		const preset: AgentPreset = {
+			id: "custom-codemode",
+			description: "Uses a provider's custom codemode tool.",
+			instructions: "Use the provider tool.",
+			tools: ["codemode"],
+		};
+
+		const presets: PresetCatalog = { entries: new Map([[preset.id, { preset }]]), valid: new Map([[preset.id, preset]]) };
+		const { service, harness } = await setup(["Done."], 100_000, presets, undefined, undefined, customExtension);
+		const spawned = await service.spawn(preset.id, undefined, "Use the custom tool if needed.");
+		await harness.waitForTask(spawned.reporterTaskId, BACKGROUND_CONTEXT);
+		const child = await harness.conversation(spawned.conversationId, BACKGROUND_CONTEXT);
+		const agent = await child?.agent(BACKGROUND_CONTEXT);
+		const config = await harness.snapshot(AgentDoc, spawned.conversationId, BACKGROUND_CONTEXT);
+
+		expect(agent?.extensions.map((extension) => extension.name)).toEqual(["custom-codemode-tools"]);
+		expect(agent?.tools.map((tool) => tool.name)).toEqual(["codemode"]);
+		expect(config?.tools).toEqual(["codemode"]);
+		expect(config?.modelTools).toEqual(config?.tools);
 	});
 
 	it("allowlists public tools and injects exact Pi skill instructions for named and workflow-private agents", async () => {
