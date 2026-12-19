@@ -11,6 +11,7 @@ import { dirname } from "node:path";
 import { openManagedAgentRuntime } from '@ghita-m/pi-durable-subagents';
 import type { ManagedAgentRuntime } from '@ghita-m/pi-durable-subagents';
 import { AgentService } from "./agent-service.ts";
+import { ToolRegistry } from "./tool-registry.ts";
 import { ManagedAgentActivityFeed } from "./activity-feed.ts";
 import { HcActivityObserver } from "./hc-activity-observer.ts";
 import { HerdrAgentMonitor, herdrApiFromEnvironment } from "./herdr-monitor.ts";
@@ -162,7 +163,7 @@ export async function openManagedSessionRuntime(
 			parentThinking,
 			telemetry: optInTelemetry?.context,
 			codemodeExtension: managedDurable.extensions.codeMode,
-			publicToolsExtension,
+			toolRegistry: new ToolRegistry([managedDurable.extensions.codingTools, ...managedDurable.extensions.additional]),
 			skills,
 		});
 

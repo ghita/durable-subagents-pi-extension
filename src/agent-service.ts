@@ -2,14 +2,14 @@ import type { ModelRegistry, Skill } from "@earendil-works/pi-coding-agent";
 import { readFile } from "node:fs/promises";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { createPiModelBridge } from "./model-bridge.ts";
-import type { AgentChange, Conversation, ConversationId, Harness, ModelRef, ToolRegistration } from '@earendil-works/pi-durable';
+import type { AgentChange, Conversation, ConversationId, Extension, Harness, ModelRef, ToolRegistration } from '@earendil-works/pi-durable';
 import { CodingTools } from "@earendil-works/pi-durable/tools";
-import type { Extension } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { ManagedAgentService, orderStatsRows } from '@ghita-m/pi-durable-subagents';
 import type { AgentFooterSummary as RuntimeAgentFooterSummary, AgentSummary as RuntimeAgentSummary, ManagedAgentActivitySummary, ManagedAgentRequest, ManagedReportRecord, MessageResult, PrivateAgentRequest, SpawnResult, StatsRow, UsageTotals } from '@ghita-m/pi-durable-subagents';
 import { getPresetOrFallback } from './presets.ts';
 import type { AgentPreset, PresetCatalog } from './presets.ts';
+import type { ToolRegistry } from "./tool-registry.ts";
 import { PiManagedAgentsDoc, SubagentsDoc } from './agent-state.ts';
 import type { PiManagedAgentMetadata, PiManagedAgentsState } from './agent-state.ts';
 import { validateAgentName } from "./names.ts";
@@ -38,51 +38,8 @@ export interface AgentServiceOptions {
 	parentThinking: ModelThinkingLevel;
 	telemetry?: ConstructorParameters<typeof ManagedAgentService>[0]["telemetry"];
 	codemodeExtension?: Extension;
-	publicToolsExtension?: Extension;
+	toolRegistry: ToolRegistry;
 	skills?: ReadonlyArray<Skill>;
-}
-
-const CODING_TOOL_NAMES = ["read", "write", "edit", "bash"] as const;
-const CODING_TOOL_NAME_SET: ReadonlySet<string> = new Set(CODING_TOOL_NAMES);
-
-interface SelectedToolSet {
-	tools: Array<ToolRegistration>;
-	extensions: Array<Extension>;
-}
-
-/**
- * Resolves preset tool IDs against built-in Coding Tools first, then the optional public tools extension.
- * Preserves requested order in `tools`, returns each owning extension once, and throws a clear error for unavailable tools.
- */
-function selectedTools(names: ReadonlyArray<string>, publicToolsExtension: Extension | undefined): SelectedToolSet {
-	const codingByName = new Map((CodingTools.tools ?? []).map((tool) => [tool.name, tool]));
-	const publicByName = new Map((publicToolsExtension?.tools ?? []).map((tool) => [tool.name, tool]));
-	const tools: Array<ToolRegistration> = [];
-	const extensions: Array<Extension> = [];
-
-	for (const name of names) {
-		if (CODING_TOOL_NAME_SET.has(name)) {
-			const tool = codingByName.get(name);
-
-			if (tool === undefined) {throw new Error(`Durable coding tool "${name}" is unavailable.`);}
-
-			tools.push(tool);
-
-			if (!extensions.includes(CodingTools)) {extensions.push(CodingTools);}
-
-			continue;
-		}
-
-		const tool = publicByName.get(name);
-
-		if (tool === undefined || publicToolsExtension === undefined) {throw new Error(`Durable tool "${name}" is unavailable in this runtime.`);}
-
-		tools.push(tool);
-
-		if (!extensions.includes(publicToolsExtension)) {extensions.push(publicToolsExtension);}
-	}
-
-	return { tools, extensions };
 }
 
 function skillInstructions(preset: AgentPreset, availableSkills: ReadonlyArray<Skill>): Promise<string> {
@@ -152,7 +109,7 @@ export class AgentService {
 	#parentModel: ModelRef;
 	#parentThinking: ModelThinkingLevel;
 	readonly #codemodeExtension?: Extension;
-	readonly #publicToolsExtension?: Extension;
+	readonly #toolRegistry: ToolRegistry;
 	readonly #skills: ReadonlyArray<Skill>;
 	readonly #runtime: ManagedAgentService;
 
@@ -161,7 +118,7 @@ export class AgentService {
 		this.presets = options.presets; this.#modelRegistry = options.modelRegistry;
 		this.#parentModel = options.parentModel; this.#parentThinking = options.parentThinking;
 		this.#codemodeExtension = options.codemodeExtension;
-		this.#publicToolsExtension = options.publicToolsExtension;
+		this.#toolRegistry = options.toolRegistry;
 		this.#skills = options.skills ?? [];
 		this.#runtime = new ManagedAgentService({ harness: options.harness, root: options.root, cwd: options.cwd,
 			models: createPiModelBridge(options.modelRegistry), telemetry: options.telemetry });
@@ -232,7 +189,7 @@ export class AgentService {
 		const instructions = preset === undefined ? undefined : await skillInstructions(preset, this.#skills);
 
 		if (preset?.tools !== undefined) {
-			const selection = selectedTools(preset.tools, this.#publicToolsExtension);
+			const selection = this.#toolRegistry.resolve(preset.tools);
 			tools = selection.tools;
 			extensions = selection.extensions;
 		} else {
@@ -245,9 +202,9 @@ export class AgentService {
 			if (codeMode === undefined || this.#codemodeExtension === undefined) {throw new Error(`Preset "${preset.id}" enables Code Mode, but its runtime is unavailable.`);}
 
 			if (tools === undefined) {
-				tools = [...(CodingTools.tools ?? [])];
-
-				if (!extensions.includes(CodingTools)) {extensions.push(CodingTools);}
+				const defaults = this.#toolRegistry.resolve((CodingTools.tools ?? []).map((tool) => tool.name));
+				tools = defaults.tools;
+				extensions = defaults.extensions;
 			}
 
 			tools = [...tools, codeMode];

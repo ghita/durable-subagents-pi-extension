@@ -20,6 +20,7 @@ import { InMemoryTelemetryContext } from '@earendil-works/pi-telemetry';
 import type { TelemetryContext } from '@earendil-works/pi-telemetry';
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentService } from "../src/agent-service.ts";
+import { ToolRegistry } from "../src/tool-registry.ts";
 import { runProjectWorkflow } from "../src/workflows/index.ts";
 import { createDurableWorkflowBackend } from "../src/workflows/durable-adapter.ts";
 import type { AgentPreset, PresetCatalog } from "../src/presets.ts";
@@ -131,7 +132,7 @@ async function setup(
 		parentThinking: "off",
 		telemetry,
 		codemodeExtension,
-		publicToolsExtension,
+		toolRegistry: new ToolRegistry([CodingTools, ...(publicToolsExtension === undefined ? [] : [publicToolsExtension])]),
 		skills,
 	});
 
@@ -758,6 +759,28 @@ describe("AgentService durable lifecycle", () => {
 		expect(agent?.tools.map((tool) => tool.name)).toEqual(["read"]);
 	});
 
+	it("keeps an explicit empty preset allowlist empty in the resolved agent configuration", async () => {
+		const preset: AgentPreset = {
+			id: "no-tools",
+			description: "Has no executable tools.",
+			instructions: "Respond without tools.",
+			tools: [],
+		};
+
+		const presets: PresetCatalog = { entries: new Map([[preset.id, { preset }]]), valid: new Map([[preset.id, preset]]) };
+		const { service, harness } = await setup(["Done."], 100_000, presets);
+		const spawned = await service.spawn(preset.id, undefined, "Finish without tools.");
+		await harness.waitForTask(spawned.reporterTaskId, BACKGROUND_CONTEXT);
+		const child = await harness.conversation(spawned.conversationId, BACKGROUND_CONTEXT);
+		const agent = await child?.agent(BACKGROUND_CONTEXT);
+		const config = await harness.snapshot(AgentDoc, spawned.conversationId, BACKGROUND_CONTEXT);
+
+		expect(config?.tools).toEqual([]);
+		expect(config?.modelTools).toEqual([]);
+		expect(agent?.extensions).toEqual([]);
+		expect(agent?.tools).toEqual([]);
+	});
+
 	it("uses generic configuration when an empty presetId has no matching name", async () => {
 		const sandbox = new CodemodeSandbox();
 		codemodeSandboxes.push(sandbox);
@@ -921,6 +944,9 @@ describe("AgentService durable lifecycle", () => {
 		expect(agent?.extensions.map((extension) => extension.name)).toEqual(["coding-tools", "codemode"]);
 		expect(agent?.tools.map((tool) => tool.name)).toEqual(["read", "bash", "codemode"]);
 		expect(agent?.callable.map((tool) => tool.name)).toEqual(["read", "bash"]);
+		const config = await harness.snapshot(AgentDoc, spawned.conversationId, BACKGROUND_CONTEXT);
+		expect(config?.tools).toEqual(["read", "bash", "codemode"]);
+		expect(config?.modelTools).toEqual(config?.tools);
 		expect(agent?.thinkingLevel).toBe("low");
 	});
 
@@ -966,10 +992,14 @@ Keep the exact source URL and qualify unsupported findings.
 		expect(rootAgent.extensions.map((extension) => extension.name)).toEqual(["coding-tools"]);
 		expect(rootAgent.tools.map((tool) => tool.name)).not.toContain("web_search");
 		expect(namedAgent?.tools.map((tool) => tool.name)).toEqual(["web_search"]);
+		expect(namedConfig?.tools).toEqual(["web_search"]);
+		expect(namedConfig?.modelTools).toEqual(namedConfig?.tools);
 		expect(namedAgent?.extensions.map((extension) => extension.name)).toEqual(["durable-public-tools"]);
 		expect(namedConfig?.instructions).toContain("Keep the exact source URL and qualify unsupported findings.");
 		expect(namedConfig?.instructions).toContain(skills[0]?.baseDir);
 		expect(privateAgent?.tools.map((tool) => tool.name)).toEqual(["web_search"]);
+		expect(privateConfig?.tools).toEqual(["web_search"]);
+		expect(privateConfig?.modelTools).toEqual(privateConfig?.tools);
 		expect(privateAgent?.extensions.map((extension) => extension.name)).toEqual(["durable-public-tools"]);
 		expect(privateConfig?.instructions).toContain("Keep the exact source URL and qualify unsupported findings.");
 		expect(privateConfig?.instructions).toContain(skills[0]?.baseDir);
@@ -1300,6 +1330,7 @@ Keep the exact source URL and qualify unsupported findings.
 			modelRegistry,
 			parentModel: refreshedParent,
 			parentThinking: "high",
+			toolRegistry: new ToolRegistry([CodingTools]),
 		});
 
 		expect(await root.agent(BACKGROUND_CONTEXT)).toMatchObject({ model: parentModel, thinkingLevel: "off" });

@@ -7,15 +7,11 @@ import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
-export const DURABLE_TOOL_NAMES = ["read", "write", "edit", "bash", "web_search"] as const;
-
-export type DurableToolName = (typeof DURABLE_TOOL_NAMES)[number];
-
 export interface AgentPreset {
 	id: string;
 	description: string;
 	instructions: string;
-	tools?: ReadonlyArray<DurableToolName>;
+	tools?: ReadonlyArray<string>;
 	skills?: ReadonlyArray<string>;
 	model?: { provider: string; modelId: string };
 	thinking?: ModelThinkingLevel;
@@ -76,22 +72,17 @@ function parseModelReference(modelReference: string): AgentPreset["model"] {
 	return { provider: modelReference.slice(0, separator), modelId: modelReference.slice(separator + 1) };
 }
 
-function parseTools(rawTools: ReadonlyArray<string>): ReadonlyArray<DurableToolName> {
+function parseTools(rawTools: ReadonlyArray<string>): ReadonlyArray<string> {
 	const seen = new Set<string>();
-
-	const tools: Array<DurableToolName> = [];
+	const tools: Array<string> = [];
 
 	for (const tool of rawTools) {
-		const supportedTool = DURABLE_TOOL_NAMES.find((name) => name === tool);
+		if (tool === "" || tool.trim() !== tool) {throw new Error('"tools" entries must be non-empty exact tool names');}
 
-		if (supportedTool === undefined) {
-			throw new Error(`Unsupported durable tool "${tool}". Allowed tools: ${DURABLE_TOOL_NAMES.join(", ")}`);
-		}
+		if (seen.has(tool)) {throw new Error(`Duplicate tool "${tool}" in preset`);}
 
-		if (seen.has(supportedTool)) {throw new Error(`Duplicate tool "${tool}" in preset`);}
-
-		seen.add(supportedTool);
-		tools.push(supportedTool);
+		seen.add(tool);
+		tools.push(tool);
 	}
 
 	return tools;
@@ -165,7 +156,7 @@ export function parseAgentPreset(markdown: string): AgentPreset {
 
 	if (!Value.Check(STRING_SCHEMA, rawEffort)) {throw new Error('"effort" (or the Pi-native "thinking" alias) is required and must be "inherit" or a supported Pi thinking level');}
 
-	let tools: ReadonlyArray<DurableToolName> | undefined;
+	let tools: ReadonlyArray<string> | undefined;
 	let skills: ReadonlyArray<string> | undefined;
 
 	if (Object.hasOwn(settings, "tools")) {

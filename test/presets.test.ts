@@ -38,8 +38,11 @@ describe("agent presets", () => {
 		});
 	});
 
-	it("rejects unknown tool IDs and duplicate or malformed skill names", () => {
-		expect(() => parseAgentPreset(validDefinition("unknown", "tools: [shell]\n"))).toThrow(/Unsupported durable tool/);
+	it("accepts arbitrary exact tool names and rejects empty, whitespace-padded, or duplicate names", () => {
+		expect(parseAgentPreset(validDefinition("custom", 'tools: ["vendor.custom_tool"]\n')).tools).toEqual(["vendor.custom_tool"]);
+		expect(() => parseAgentPreset(validDefinition("empty-tool", 'tools: [""]\n'))).toThrow(/non-empty exact tool names/);
+		expect(() => parseAgentPreset(validDefinition("padded-tool", 'tools: [" read"]\n'))).toThrow(/non-empty exact tool names/);
+		expect(() => parseAgentPreset(validDefinition("duplicate-tool", "tools: [read, read]\n"))).toThrow(/Duplicate tool/);
 		expect(() => parseAgentPreset(validDefinition("duplicate-skills", "skills: [search, search]\n"))).toThrow(/Duplicate skill/);
 		expect(() => parseAgentPreset(validDefinition("empty-skill", "skills: [\"\"]\n"))).toThrow(/exact Pi skill names/);
 	});
@@ -220,11 +223,11 @@ describe("agent presets", () => {
 		const agentDir = await temporaryDirectory();
 		const file = join(agentDir, "agents", "nested", "broken.md");
 		await mkdir(join(agentDir, "agents", "nested"), { recursive: true });
-		await writeFile(file, validDefinition("broken", "tools: [read, root]\n"), "utf8");
+		await writeFile(file, validDefinition("broken", 'tools: [""]\n'), "utf8");
 		const catalog = await loadPresetCatalog(agentDir);
 
 		expect(getPresetOrFallback(catalog, "not-installed")).toBeUndefined();
-		expect(() => getPresetOrFallback(catalog, "broken")).toThrow(/Unsupported durable tool/);
+		expect(() => getPresetOrFallback(catalog, "broken")).toThrow(/non-empty exact tool names/);
 		expect(catalog.valid.has("broken")).toBe(false);
 	});
 
