@@ -30,6 +30,7 @@
     "examples/workflows/compare-reports.ts",
     "examples/workflows/web-research.ts",
     "packages/agent-workflows/README.md",
+    "packages/pi-durable-tools/README.md",
     "README.md",
     "GLOSSARY.md",
     "LICENSE"
@@ -81,7 +82,7 @@
     "@earendil-works/pi-ai": "^1.8.0",
     "@earendil-works/pi-coding-agent": "^1.8.0",
     "@oxlint/plugins": "^1.96.0",
-    "@types/node": "^22.19.19",
+    "@types/node": "^22.19.19", 
     "oxlint": "^1.96.0",
     "tsrs": "^7.1.0-beta.tsrs9",
     "typebox": "1.4.7",

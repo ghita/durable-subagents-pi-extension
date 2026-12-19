@@ -165,9 +165,12 @@ describe("Pi extension integration", () => {
 		expect(existsSync(databasePath)).toBe(false);
 		await commands.get("agents")!.handler("install", commandContext);
 		expect(notifications.at(-1)).toContain("Installed packaged presets: researcher, review, scout. Run /reload before using the newly installed presets.");
+		expect(notifications.at(-1)).toContain("Installed packaged workflows: web-research.");
 		await commands.get("agents")!.handler("install", commandContext);
 		expect(notifications.at(-1)).toContain("No new packaged presets installed.");
 		expect(notifications.at(-1)).toContain("Skipped existing preset IDs without overwriting them: researcher, review, scout.");
+		expect(notifications.at(-1)).toContain("No new packaged workflows installed.");
+		expect(notifications.at(-1)).toContain("Skipped existing workflow files without overwriting them: web-research.");
 		const tool = tools.get("durable_subagent")!;
 		expect(tool.promptSnippet).toContain("acknowledgments, not results");
 		expect(tool.description).toContain("list/status return state, usage, and message counts only—not report text");

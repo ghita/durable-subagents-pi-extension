@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import { join } from "node:path";
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
 import type { AgentToolUpdateCallback, CustomMessageEntry, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { ConversationId } from "@earendil-works/pi-durable";
@@ -9,6 +10,7 @@ import { describePresetsForAgent, formatAgentList, formatAgentSummary, formatHel
 import { collectSessionUsage, formatSessionUsage } from "./session-usage.ts";
 import { modelReference } from "./model-bridge.ts";
 import { installPackagedPresets, loadPackagedPresets, loadPresetCatalog } from "./presets.ts";
+import { installPackagedWorkflows, loadPackagedWorkflows } from "./workflows/packaged.ts";
 import { openManagedSessionRuntime, requireSessionFile } from './runtime.ts';
 import type { ManagedSessionRuntime } from './runtime.ts';
 import { durableDatabaseExists } from "./storage-path.ts";
@@ -16,7 +18,7 @@ import {
 	getProjectWorkflowCompletions,
 	handleProjectWorkflows,
 	registerProjectWorkflowTool,
-	runProjectWorkflow,
+	runAvailableWorkflow,
 	runWorkflowCommand,
 	parseWorkflowRunArguments,
 } from "./workflows/index.ts";
@@ -349,9 +351,10 @@ export default async function durableSubagents(
 	registerProjectWorkflowTool(pi, async (workflowName, args, signal, context) => {
 		const runtime = await getRuntime(pi, context, dependencies);
 
-		return runProjectWorkflow({
+		return runAvailableWorkflow({
 			cwd: context.cwd,
 			agentDirectory: workflowAgentDirectory,
+			globalWorkflowDirectory: join(workflowAgentDirectory, "workflows"),
 			host: { backend: createDurableWorkflowBackend(runtime.service) },
 			workflowName,
 			args: args === undefined ? {} : args,
@@ -362,6 +365,7 @@ export default async function durableSubagents(
 	const agentDir = getAgentDir();
 	const presetCatalog = await loadPresetCatalog(agentDir);
 	const packagedPresets = await loadPackagedPresets();
+	const packagedWorkflows = await loadPackagedWorkflows();
 	const presetIds = [...presetCatalog.valid.keys()].sort((a, b) => a.localeCompare(b));
 	const presetGuidance = describePresetsForAgent(presetCatalog);
 
@@ -450,17 +454,26 @@ export default async function durableSubagents(
 				if (command.action === "presets") {return formatPresets(presetCatalog, packagedPresets);}
 
 				if (command.action === "install") {
-					const result = await installPackagedPresets(agentDir, packagedPresets);
+					const presetResult = await installPackagedPresets(agentDir, packagedPresets);
+					const workflowResult = await installPackagedWorkflows(agentDir, packagedWorkflows);
 
-					const installed = result.installed.length === 0
+					const presetMessage = presetResult.installed.length === 0
 						? "No new packaged presets installed."
-						: `Installed packaged presets: ${result.installed.join(", ")}. Run /reload before using the newly installed presets.`;
+						: `Installed packaged presets: ${presetResult.installed.join(", ")}. Run /reload before using the newly installed presets.`;
 
-					const skipped = result.skipped.length === 0
+					const skippedPresets = presetResult.skipped.length === 0
 						? ""
-						: ` Skipped existing preset IDs without overwriting them: ${result.skipped.join(", ")}.`;
+						: ` Skipped existing preset IDs without overwriting them: ${presetResult.skipped.join(", ")}.`;
 
-					return `${installed}${skipped}`;
+					const workflowMessage = workflowResult.installed.length === 0
+						? "No new packaged workflows installed."
+						: `Installed packaged workflows: ${workflowResult.installed.join(", ")}.`;
+
+					const skippedWorkflows = workflowResult.skipped.length === 0
+						? ""
+						: ` Skipped existing workflow files without overwriting them: ${workflowResult.skipped.join(", ")}.`;
+
+					return `${presetMessage}${skippedPresets} ${workflowMessage}${skippedWorkflows}`;
 				}
 
 				if (command.action === "herdr-panes") {

@@ -15,12 +15,19 @@ type CompleteSource = { title: string; url: string; relevance: string };
 type ReachableSource = CompleteSource;
 type UnavailableSource = { title: string; url?: string; reason: string };
 type SourceValidation = { valid: true; source: CompleteSource } | { valid: false; reason: string };
+type AgentCallStage = "question-clarity" | "planning" | "research" | "synthesis";
+type AgentCall = {
+	sequence: number;
+	stage: AgentCallStage;
+	round?: number;
+	label: string;
+	presetId: string;
+	prompt: string;
+	response: string | null;
+};
 type WebResearchResult = {
 	question: string;
-	investigatorsUsed: number;
-	followUpPlanningRoundsUsed: number;
-	followUpResearchRoundsUsed: number;
-	investigatorReports: Array<string>;
+	agentCalls: Array<AgentCall>;
 	sources: Array<ReachableSource>;
 	unavailableSources: Array<UnavailableSource>;
 	report: string;
@@ -81,10 +88,20 @@ PREVIOUSLY KNOWN EVIDENCE GAPS
 const agentName_review_followUpPlanning =
 	`Plan web research for the original question: {{question}}
 
-Review the accumulated findings, attempted tasks, and failures. Determine whether the question is
-sufficiently covered. If it is not, propose only distinct, new standalone tasks for uncovered areas;
-do not repeat or rephrase attempted tasks. If coverage is sufficient or there are no new tasks,
-return an empty tasks array.
+Review the accumulated findings, attempted tasks, failures, and previously known evidence gaps.
+Determine whether the question is sufficiently covered. If it is not, propose only distinct, new
+standalone tasks for uncovered areas; do not repeat or rephrase attempted tasks. If coverage is
+sufficient or there are no new tasks, return an empty tasks array.
+
+In evidenceGaps, return the complete current set of unresolved gaps after considering all findings.
+Keep prior gaps that remain unresolved, but remove gaps that the findings have addressed. Do not
+repeat resolved or obsolete gaps.
+
+Set coverageSufficient=false when a material unresolved gap could change the answer or
+recommendation and a distinct, useful research task can reasonably address it within scope. Propose
+one or more tasks that directly investigate those gaps. Set coverageSufficient=true when the
+question is adequately answered and remaining gaps are minor caveats, non-material, or not
+reasonably resolvable by further web research. Do not treat every listed gap as a reason to continue.
 Return exactly one JSON object with this shape:
 {"coverageSufficient": boolean, "tasks": string[], "evidenceGaps": string[]}. List known evidence
 gaps or unresolved areas in evidenceGaps.
@@ -119,8 +136,10 @@ format:
   URL: exact reported URL
   Relevance: one brief note explaining its relevance
 {{sourcesEnd}}
-Include only sources you actually used. This report format is not proof of how a URL was discovered
-or that it came from web_search.`;
+Include only sources you actually used. Every URL cited anywhere in your findings must also appear
+as a separate entry in the source section, with its title, exact URL, and relevance. Do not leave
+the source section empty if you cite URLs. If you have no sources, state that explicitly and do not
+present source-dependent claims.`;
 const agentName_review_synthesis = `Synthesize a concise, balanced report answering: {{question}}
 
 RESEARCH TASK FINDINGS AND FAILURES
@@ -246,8 +265,8 @@ function researchQuestionClarityPrompt(question: string): string {
 
 /**
  * Build an initial or follow-up research-planning prompt with the current run's evidence context.
- * Follow-up prompts include prior task outcomes, successful reports, and accumulated evidence gaps;
- * the `followUp` flag selects the corresponding instructions.
+ * Follow-up prompts include prior task outcomes, successful reports, and the current evidence-gap
+ * snapshot; the `followUp` flag selects the corresponding instructions.
  *
  * @param question - The original normalized research question.
  * @param investigators - Maximum number of tasks the planner may propose this round.
@@ -574,7 +593,7 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 	 *
 	 * @param input - User question and optional investigator/follow-up limits.
 	 * @param ctx - Workflow context providing agents, parallel execution, and cancellation.
-	 * @returns Research reports, checked sources, a synthesized report, and counts of agent work actually run.
+	 * @returns The complete agent-call trace, checked sources, and synthesized report.
 	 * @throws When the search key is absent or input settings are invalid; cancellation may also abort.
 	 */
 	async run(input, ctx) {
@@ -595,20 +614,35 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 			throw new Error(`followUpRounds must be an integer from 0 to ${MAX_FOLLOW_UP_ROUNDS}.`);
 		}
 
-		let investigatorsUsed = 0;
-		let followUpPlanningRoundsUsed = 0;
-		let followUpResearchRoundsUsed = 0;
+		const agentCalls: Array<AgentCall> = [];
+		const runAgent = async (
+			stage: AgentCallStage,
+			prompt: string,
+			options: { presetId: string; label: string },
+			round?: number,
+		): Promise<string | null> => {
+			const call: AgentCall = {
+				sequence: agentCalls.length + 1,
+				stage,
+				...(round === undefined ? {} : { round }),
+				label: options.label,
+				presetId: options.presetId,
+				prompt,
+				response: null,
+			};
+			agentCalls.push(call);
+			call.response = await ctx.agent(prompt, options);
 
-		const clarityReport = await ctx.agent(researchQuestionClarityPrompt(normalizedQuestion), { presetId: "review", label: "research question clarity" });
+			return call.response;
+		};
+
+		const clarityReport = await runAgent("question-clarity", researchQuestionClarityPrompt(normalizedQuestion), { presetId: "review", label: "research question clarity" });
 		const clarity = parseResearchQuestionClarity(clarityReport);
 		if (clarity === undefined || !clarity.clear) {
 			const missingClarification = clarity?.missingClarification ?? "the intended subject, goal, or scope of the research question";
 			return {
 				question: normalizedQuestion,
-				investigatorsUsed,
-				followUpPlanningRoundsUsed,
-				followUpResearchRoundsUsed,
-				investigatorReports: [],
+				agentCalls,
 				sources: [],
 				unavailableSources: [],
 				report: `Research cannot proceed because the question is not sufficiently clear to plan reliable research. Please clarify: ${missingClarification}`,
@@ -617,29 +651,28 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 
 		const attempts: Array<ResearchAttempt> = [];
 		const evidenceGaps: Array<string> = [];
-		const initialPlanReport = await ctx.agent(planningPrompt(normalizedQuestion, investigators, attempts, [], evidenceGaps, false), { presetId: "review", label: "research planning" });
+		const initialPlanReport = await runAgent("planning", planningPrompt(normalizedQuestion, investigators, attempts, [], evidenceGaps, false), { presetId: "review", label: "research planning" }, 0);
 		const initialPlan = parseResearchPlan(initialPlanReport);
 		if (initialPlan === undefined) {
 			const report = appendResearchContext("Research planning did not produce a valid plan; no investigators were scheduled.", attempts, ["Research tasks could not be planned."]);
-			return { question: normalizedQuestion, investigatorsUsed, followUpPlanningRoundsUsed, followUpResearchRoundsUsed, investigatorReports: [], sources: [], unavailableSources: [], report };
+			return { question: normalizedQuestion, agentCalls, sources: [], unavailableSources: [], report };
 		}
 		evidenceGaps.push(...initialPlan.evidenceGaps);
 
 		/**
-		 * Run one batch of distinct research tasks concurrently and record each outcome.
-		 * Counts every scheduled researcher call, including calls that return no report, and counts
-		 * a follow-up research round only when it schedules at least one task. Ordinary agent failures
-		 * are recorded as `null`; hard runtime failures or cancellation may still reject the batch.
+		 * Run one batch of distinct research tasks concurrently. Every call is added to `agentCalls`
+		 * with its exact prompt and response; ordinary agent failures are recorded as `null`, while
+		 * hard runtime failures or cancellation may still reject the batch.
 		 *
 		 * @param tasks - Tasks selected for this research round.
 		 * @param round - Zero for initial investigators; positive values identify follow-up rounds.
 		 */
 		const runRound = async (tasks: ReadonlyArray<string>, round: number): Promise<void> => {
-			investigatorsUsed += tasks.length;
-			if (round > 0 && tasks.length > 0) {followUpResearchRoundsUsed++;}
-			const results = await ctx.parallel(tasks.map((task, index) => () => ctx.agent(
+			const results = await ctx.parallel(tasks.map((task, index) => () => runAgent(
+				"research",
 				interpolatePrompt(agentName_researcher_assignment, { question: normalizedQuestion, task, sourcesStart: SOURCES_START, sourcesEnd: SOURCES_END }),
 				{ presetId: "researcher", label: round === 0 ? `investigator ${index + 1}` : `follow-up ${round} investigator ${index + 1}` },
+				round,
 			)));
 			for (let index = 0; index < tasks.length; index++) {attempts.push({ task: tasks[index]!, report: results[index] ?? null });}
 		};
@@ -649,14 +682,13 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 		let successfulReports = attempts.flatMap(({ report }) => report === null ? [] : [report]);
 		let coverageSufficient = false;
 		for (let round = 1; round <= followUpRounds && initialTasks.length > 0 && !coverageSufficient; round++) {
-			followUpPlanningRoundsUsed++;
-			const planReport = await ctx.agent(planningPrompt(normalizedQuestion, investigators, attempts, successfulReports, evidenceGaps, true), { presetId: "review", label: `follow-up planning ${round}` });
+			const planReport = await runAgent("planning", planningPrompt(normalizedQuestion, investigators, attempts, successfulReports, evidenceGaps, true), { presetId: "review", label: `follow-up planning ${round}` }, round);
 			const plan = parseResearchPlan(planReport);
 			if (plan === undefined) {
 				evidenceGaps.push(`Follow-up round ${round} could not be planned.`);
 				break;
 			}
-			evidenceGaps.push(...plan.evidenceGaps);
+			evidenceGaps.splice(0, evidenceGaps.length, ...plan.evidenceGaps);
 			coverageSufficient = plan.coverageSufficient;
 			if (coverageSufficient) {break;}
 			const tasks = newTasks(plan.tasks, attempts, investigators);
@@ -679,10 +711,7 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 		if (reachable.length === 0) {
 			return {
 				question: normalizedQuestion,
-				investigatorsUsed,
-				followUpPlanningRoundsUsed,
-				followUpResearchRoundsUsed,
-				investigatorReports: successfulReports,
+				agentCalls,
 				sources: [],
 				unavailableSources: unavailable,
 				report: finalReport("No reported sources were reachable; synthesis was skipped."),
@@ -696,7 +725,8 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 			findings: report === null ? "" : interpolatePrompt(agentName_review_synthesisFindings, { report }),
 		})).join("\n\n---\n\n");
 		const knownGaps = [...new Set([...evidenceGaps, ...attempts.filter(({ report }) => report === null).map(({ task }) => interpolatePrompt(agentName_review_synthesisFailedGap, { task }))])];
-		const synthesis = await ctx.agent(
+		const synthesis = await runAgent(
+			"synthesis",
 			interpolatePrompt(agentName_review_synthesis, {
 				question: normalizedQuestion,
 				taskFindings,
@@ -709,10 +739,7 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 
 		return {
 			question: normalizedQuestion,
-			investigatorsUsed,
-			followUpPlanningRoundsUsed,
-			followUpResearchRoundsUsed,
-			investigatorReports: successfulReports,
+			agentCalls,
 			sources: reachable,
 			unavailableSources: unavailable,
 			report: finalReport(synthesisReport),

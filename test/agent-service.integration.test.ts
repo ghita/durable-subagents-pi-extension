@@ -21,7 +21,7 @@ import type { TelemetryContext } from '@earendil-works/pi-telemetry';
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentService } from "../src/agent-service.ts";
 import { ToolRegistry } from "../src/tool-registry.ts";
-import { runProjectWorkflow } from "../src/workflows/index.ts";
+import { runAvailableWorkflow } from "../src/workflows/index.ts";
 import { createDurableWorkflowBackend } from "../src/workflows/durable-adapter.ts";
 import type { AgentPreset, PresetCatalog } from "../src/presets.ts";
 import { PiManagedAgentsDoc, SubagentsDoc } from "../src/agent-state.ts";
@@ -703,7 +703,7 @@ describe("AgentService durable lifecycle", () => {
 
 		const host = { backend: createDurableWorkflowBackend(service) };
 
-		const workflowOutcome = await runProjectWorkflow({ cwd: projectDirectory, agentDirectory, host, workflowName: "isolation" });
+		const workflowOutcome = await runAvailableWorkflow({ cwd: projectDirectory, agentDirectory, globalWorkflowDirectory: join(agentDirectory, "workflows"), host, workflowName: "isolation" });
 		expect(workflowOutcome.result).toBe("Private workflow report.");
 		expect((await service.list()).map(({ name }) => name)).toEqual(["workflow-label"]);
 		expect(await service.status("workflow-label")).toMatchObject({ incomingCount: 1, outgoingCount: 0 });
@@ -910,9 +910,10 @@ describe("AgentService durable lifecycle", () => {
 
 		const host = { backend: createDurableWorkflowBackend(service) };
 
-		await expect(runProjectWorkflow({
+		await expect(runAvailableWorkflow({
 			cwd: projectDirectory,
 			agentDirectory,
+			globalWorkflowDirectory: join(agentDirectory, "workflows"),
 			host,
 			workflowName: "private-auth-check",
 		})).rejects.toMatchObject({

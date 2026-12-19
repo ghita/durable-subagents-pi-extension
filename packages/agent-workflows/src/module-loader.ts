@@ -26,8 +26,9 @@ export interface ImportedWorkflowModule {
 
 interface WorkflowSnapshot {
 	id: string;
-	projectDirectory: string;
 	workflowDirectory: string;
+	/** Root used for containment and symlink checks; may be the project root or workflow root. */
+	pathBoundary: string;
 	byPath: Map<string, WorkflowSourceFile>;
 	initialImporting: boolean;
 }
@@ -75,13 +76,37 @@ function isWorkflowScript(path: string): boolean {
 	return WORKFLOW_FILE_EXTENSIONS.has(extname(path).toLowerCase()) && !/\.d\.(?:ts|mts|cts)$/i.test(path);
 }
 
-function assertWorkflowPath(path: string, projectDirectory: string, requireFile: boolean): void {
-	const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+/**
+ * Validate a workflow path against its source root and filesystem boundary.
+ *
+ * The resolved path must be inside both `workflowDirectory` and `pathBoundary`. Every component
+ * from the boundary to the target is checked with `lstatSync` so symlinks are rejected; intermediate
+ * components must be directories. When `requireFile` is true, the target must be a regular file. When
+ * false, the boundary itself may be the target if it is a regular directory. Callers should pass an
+ * ancestor as `pathBoundary` (it defaults to `workflowDirectory`).
+ *
+ * @param path Candidate workflow file or directory to validate.
+ * @param workflowDirectory Root of the allowed workflow source tree.
+ * @param requireFile Whether the target must be a regular file rather than the boundary directory.
+ * @param pathBoundary Ancestor from which to walk and check path components; defaults to the workflow root.
+ * @throws {Error} If the path escapes either root, traverses a symlink, or has an unexpected file type.
+ */
+function assertWorkflowPath(path: string, workflowDirectory: string, requireFile: boolean, pathBoundary = workflowDirectory): void {
+	const absolutePath = resolve(path);
+	const relativePath = relative(pathBoundary, absolutePath);
 
-	if (!isInside(workflowDirectory, resolve(path))) {throw new Error(`Workflow path escaped its project directory: ${path}`);}
+	if (!isInside(workflowDirectory, absolutePath) || !isInside(pathBoundary, absolutePath) || (relativePath === "" && requireFile)) {throw new Error(`Workflow path escaped its workflow directory: ${path}`);}
 
-	const components = relative(projectDirectory, resolve(path)).split(sep).filter(Boolean);
-	let current = projectDirectory;
+	if (relativePath === "") {
+		const stat = lstatSync(absolutePath);
+
+		if (stat.isSymbolicLink() || !stat.isDirectory()) {throw new Error(`Workflow path is no longer a regular directory: ${absolutePath}`);}
+
+		return;
+	}
+
+	const components = relativePath.split(sep).filter(Boolean);
+	let current = pathBoundary;
 
 	for (let index = 0; index < components.length; index++) {
 		current = join(current, components[index]);
@@ -97,9 +122,9 @@ function assertWorkflowPath(path: string, projectDirectory: string, requireFile:
 	}
 }
 
-function assertNoSymlinkAncestors(path: string, projectDirectory: string): void {
-	const components = relative(projectDirectory, resolve(path)).split(sep).filter(Boolean);
-	let current = projectDirectory;
+function assertNoSymlinkAncestors(path: string, pathBoundary: string): void {
+	const components = relative(pathBoundary, resolve(path)).split(sep).filter(Boolean);
+	let current = pathBoundary;
 
 	for (const component of components) {
 		current = join(current, component);
@@ -202,7 +227,7 @@ function contentAddressedUrl(path: string, baseUrl: string, snapshot: WorkflowSn
 
 /** Validate that a deferred import still points to the exact bytes captured for this run. */
 function assertCurrentSnapshotSource(path: string, snapshot: WorkflowSnapshot, source: WorkflowSourceFile): void {
-	assertWorkflowPath(path, snapshot.projectDirectory, true);
+	assertWorkflowPath(path, snapshot.workflowDirectory, true, snapshot.pathBoundary);
 
 	if (snapshot.initialImporting) {return;}
 
@@ -212,7 +237,7 @@ function assertCurrentSnapshotSource(path: string, snapshot: WorkflowSnapshot, s
 		throw new Error(`Workflow contents changed after this run's source snapshot was captured; start a new run to load the updated file: ${path}`);
 	}
 
-	assertWorkflowPath(path, snapshot.projectDirectory, true);
+	assertWorkflowPath(path, snapshot.workflowDirectory, true, snapshot.pathBoundary);
 }
 
 function snapshotSourceUrl(path: string, baseUrl: string, snapshot: WorkflowSnapshot, source: WorkflowSourceFile): string {
@@ -241,7 +266,7 @@ function registerPersistentHooks(state: WorkflowLoaderState): void {
 					const relevantSnapshot = snapshot;
 
 					if (relevantSnapshot !== undefined && isInside(relevantSnapshot.workflowDirectory, candidatePath)) {
-						assertNoSymlinkAncestors(candidatePath, relevantSnapshot.projectDirectory);
+						assertNoSymlinkAncestors(candidatePath, relevantSnapshot.pathBoundary);
 						const source = relevantSnapshot.byPath.get(normalizedPath(candidatePath));
 
 						if (source !== undefined) {
@@ -348,18 +373,20 @@ function registerPersistentHooks(state: WorkflowLoaderState): void {
  * failure to register the loader hook rejects the operation.
  *
  * @param files Discovered workflow source files whose bytes and hashes have already been captured.
- * @param projectDirectory Root directory that owns the `.agents/workflows` tree.
+ * @param workflowDirectory Root directory that owns the workflow source tree; imported files must be inside it.
+ * @param pathBoundary Optional ancestor used as the containment and symlink-check root. Paths must also remain inside this directory; for project workflows this is typically the project root, so ancestors such as `.agents/` are checked. Defaults to `workflowDirectory` for standalone workflow directories.
  * @returns One imported-module result per input file, including its namespace or import error.
  * @throws {Error} If the persistent Node loader hook cannot be registered.
  */
 export async function importWorkflowModuleSnapshots(
 	files: ReadonlyArray<WorkflowSourceFile>,
-	projectDirectory: string,
+	workflowDirectoryInput: string,
+	pathBoundaryInput?: string,
 ): Promise<Array<ImportedWorkflowModule>> {
 	if (files.length === 0) {return [];}
 
-	const directory = resolve(projectDirectory);
-	const workflowDirectory = join(directory, ".agents", "workflows");
+	const workflowDirectory = resolve(workflowDirectoryInput);
+	const pathBoundary = resolve(pathBoundaryInput ?? workflowDirectory);
 	const byPath = new Map(files.map((file) => [normalizedPath(file.path), file]));
 
 	const fileSet = files
@@ -367,8 +394,8 @@ export async function importWorkflowModuleSnapshots(
 		.sort()
 		.join("\n");
 
-	const id = createHash("sha256").update(directory).update("\0").update(fileSet).digest("hex");
-	const snapshot: WorkflowSnapshot = { id, projectDirectory: directory, workflowDirectory, byPath, initialImporting: true };
+	const id = createHash("sha256").update(workflowDirectory).update("\0").update(fileSet).digest("hex");
+	const snapshot: WorkflowSnapshot = { id, workflowDirectory, pathBoundary, byPath, initialImporting: true };
 	const state = loaderState();
 	state.snapshots.set(id, snapshot);
 	registerPersistentHooks(state);
@@ -377,17 +404,17 @@ export async function importWorkflowModuleSnapshots(
 
 	try {
 		// Node's CommonJS cache keys by resolved filename, not the content-addressed file URL query.
-		const workflowRequire = createRequire(join(directory, "package.json"));
+		const workflowRequire = createRequire(join(workflowDirectory, "package.json"));
 
 		for (const file of files) {
-			assertWorkflowPath(file.path, directory, true);
+			assertWorkflowPath(file.path, workflowDirectory, true, pathBoundary);
 			delete workflowRequire.cache[resolve(file.path)];
 			delete workflowRequire.cache[realpathSync(file.path)];
 		}
 
 		for (const file of files) {
 			try {
-				assertWorkflowPath(file.path, directory, true);
+				assertWorkflowPath(file.path, workflowDirectory, true, pathBoundary);
 				const url = contentAddressedUrl(file.path, pathToFileURL(file.path).href, snapshot, file);
 				const namespaceValue: unknown = await state.snapshotContext.run(snapshot.id, () => import(url));
 
