@@ -27,6 +27,7 @@ export interface ImportedWorkflowModule {
 interface WorkflowSnapshot {
 	id: string;
 	workflowDirectory: string;
+	/** Root used for containment and symlink checks; may be the project root or workflow root. */
 	pathBoundary: string;
 	byPath: Map<string, WorkflowSourceFile>;
 	initialImporting: boolean;
@@ -75,6 +76,21 @@ function isWorkflowScript(path: string): boolean {
 	return WORKFLOW_FILE_EXTENSIONS.has(extname(path).toLowerCase()) && !/\.d\.(?:ts|mts|cts)$/i.test(path);
 }
 
+/**
+ * Validate a workflow path against its source root and filesystem boundary.
+ *
+ * The resolved path must be inside both `workflowDirectory` and `pathBoundary`. Every component
+ * from the boundary to the target is checked with `lstatSync` so symlinks are rejected; intermediate
+ * components must be directories. When `requireFile` is true, the target must be a regular file. When
+ * false, the boundary itself may be the target if it is a regular directory. Callers should pass an
+ * ancestor as `pathBoundary` (it defaults to `workflowDirectory`).
+ *
+ * @param path Candidate workflow file or directory to validate.
+ * @param workflowDirectory Root of the allowed workflow source tree.
+ * @param requireFile Whether the target must be a regular file rather than the boundary directory.
+ * @param pathBoundary Ancestor from which to walk and check path components; defaults to the workflow root.
+ * @throws {Error} If the path escapes either root, traverses a symlink, or has an unexpected file type.
+ */
 function assertWorkflowPath(path: string, workflowDirectory: string, requireFile: boolean, pathBoundary = workflowDirectory): void {
 	const absolutePath = resolve(path);
 	const relativePath = relative(pathBoundary, absolutePath);
@@ -357,8 +373,8 @@ function registerPersistentHooks(state: WorkflowLoaderState): void {
  * failure to register the loader hook rejects the operation.
  *
  * @param files Discovered workflow source files whose bytes and hashes have already been captured.
- * @param workflowDirectory Root directory that owns the workflow source tree.
- * @param pathBoundary Optional ancestor to validate for symlinks; defaults to the workflow root.
+ * @param workflowDirectory Root directory that owns the workflow source tree; imported files must be inside it.
+ * @param pathBoundary Optional ancestor used as the containment and symlink-check root. Paths must also remain inside this directory; for project workflows this is typically the project root, so ancestors such as `.agents/` are checked. Defaults to `workflowDirectory` for standalone workflow directories.
  * @returns One imported-module result per input file, including its namespace or import error.
  * @throws {Error} If the persistent Node loader hook cannot be registered.
  */

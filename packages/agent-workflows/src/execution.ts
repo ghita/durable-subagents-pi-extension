@@ -1,5 +1,4 @@
-import { loadTrustedProjectWorkflowDefinitions } from "./project-workflows.ts";
-import type { WorkflowAgentOptions, WorkflowBackend, WorkflowBackendRun, WorkflowContext, WorkflowDefinition } from "./project-workflows.ts";
+import type { WorkflowAgentOptions, WorkflowBackend, WorkflowBackendRun, WorkflowContext, WorkflowDefinition } from "./workflows.ts";
 
 export type WorkflowJsonValue = null | boolean | number | string | Array<WorkflowJsonValue> | { [key: string]: WorkflowJsonValue };
 
@@ -172,45 +171,6 @@ function failedStart(error: unknown): Error {
 	return Object.assign(new Error(`Workflow backend failed to start a run: ${error instanceof Error ? error.message : String(error)}`, { cause: error }), {
 		code: "workflow_backend_start_failure",
 	});
-}
-
-/**
- * Load and run one trusted project workflow using the host-provided backend.
- *
- * Validates JSON arguments and results, exposes agent/parallel helpers to the workflow,
- * and cancels outstanding backend runs when execution finishes or the signal aborts.
- *
- * @param options Project and approval directories, backend, workflow name, optional JSON arguments, and optional cancellation signal.
- * @returns The selected workflow name and its JSON-compatible result (or `undefined`).
- * @throws If the workflow is missing/untrusted, inputs or outputs are invalid, execution fails, or the signal aborts.
- */
-export async function runProjectWorkflow(options: {
-	projectDirectory: string;
-	approvalDirectory: string;
-	backend: WorkflowBackend;
-	workflowName: string;
-	args?: unknown;
-	signal?: AbortSignal;
-}): Promise<WorkflowRunOutcome> {
-	const { projectDirectory, approvalDirectory, backend, workflowName } = options;
-
-	if (workflowName.trim() === "") {throw new Error("A workflow name is required.");}
-
-	const signal = options.signal ?? new AbortController().signal;
-
-	if (signal.aborted) {throw abortError(signal);}
-
-	const workflows = await loadTrustedProjectWorkflowDefinitions(projectDirectory, approvalDirectory);
-
-	if (signal.aborted) {throw abortError(signal);}
-
-	const definition = workflows.find((candidate) => candidate.name === workflowName);
-
-	if (definition === undefined) {
-		throw new Error(`No trusted project workflow named "${workflowName}" was found. List the project workflows to inspect available workflows.`);
-	}
-
-	return runWorkflowDefinition({ backend, workflowName, definition, args: options.args, signal });
 }
 
 /** Run a previously loaded trusted definition with the supplied host backend. */

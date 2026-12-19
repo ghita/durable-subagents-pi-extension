@@ -106,7 +106,7 @@ Before starting any agent work, the workflow checks that `TAVILY_API_KEY` is non
 
 To try it from any project:
 
-1. Install the Durable Subagents Pi extension and the `@ghita-m/pi-durable-tools` package. Configure `TAVILY_API_KEY` in the extension host; the host passes the key to the tool package. Run `/agents install` to install the packaged presets and user-global `web-research` workflow. (Alternatively, copy `presets/researcher.md` to your Pi agent `agents/` directory.) The extension bundles the `durable-subagents-search-method` skill from its `.agents/skills` directory.
-2. Run `/agents workflows run web-research {"question":"What changed in ...?","investigators":2}` or use `agent_workflow` with `action: "run"`, `name: "web-research"`, and equivalent JSON arguments. No project workflow copy or project-folder approval is needed for the installed global workflow. An approved project-local workflow named `web-research`, if present, takes precedence.
+1. Run `/agents install` to install the packaged presets and user-global `web-research` workflow. (Alternatively, copy `presets/researcher.md` to your Pi agent `agents/` directory.) The extension bundles the `durable-subagents-search-method` skill from its `.agents/skills` directory.
+2. Run `/agents workflows run web-research {"question":"What changed in ...?","investigators":2}` or use `agent_workflow` with `action: "run"`, `name: "web-research"`, and equivalent JSON arguments.
 
-The `investigators` argument must be an integer from one to five (default five), and `followUpRounds` must be an integer from zero to five (default two). The `web_search` tool has no per-run quota, and this example does not set `maxTurns`.
+The `investigators` argument must be an integer from one to five (default five), and `followUpRounds` must be an integer from zero to five (default two).

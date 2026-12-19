@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import { defineWorkflow, getProjectWorkflowCompletions, getWorkflowGuidePath, handleProjectWorkflows } from "../src/workflows/index.ts";
-import { discoverProjectWorkflowFiles } from "../packages/agent-workflows/src/project-workflows.ts";
+import { discoverProjectWorkflowFiles } from "../packages/agent-workflows/src/workflows.ts";
 import type { WorkflowBackend } from "@ghita-m/agent-workflows";
 import { runAvailableWorkflow } from "../src/workflows/execution.ts";
 

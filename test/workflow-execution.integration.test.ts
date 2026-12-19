@@ -6,7 +6,7 @@ import type { ManagedReportRecord, PrivateAgentRequest } from "@ghita-m/pi-durab
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	parseWorkflowRunArguments,
-	runProjectWorkflow,
+	runAvailableWorkflow,
 } from "../src/workflows/index.ts";
 import type {
 	ProjectWorkflowHost,
@@ -147,7 +147,15 @@ async function runApproved(
 	args?: JsonValue,
 	signal?: AbortSignal,
 ) {
-	return runProjectWorkflow({ cwd: projectDirectory, agentDirectory, host: hostFor(backend), workflowName, args, signal });
+	return runAvailableWorkflow({
+		cwd: projectDirectory,
+		agentDirectory,
+		globalWorkflowDirectory: join(agentDirectory, "workflows"),
+		host: hostFor(backend),
+		workflowName,
+		args,
+		signal,
+	});
 }
 
 afterEach(async () => {
@@ -168,7 +176,7 @@ describe("blocking project workflow execution", () => {
 		}), "utf8");
 		const mock = fakeAgentRuntime();
 
-		await expect(runApproved(projectDirectory, agentDirectory, mock.runtime, "blocked")).rejects.toThrow(/Project workflows are blocked/);
+		await expect(runApproved(projectDirectory, agentDirectory, mock.runtime, "blocked")).rejects.toThrow(/No available workflow named/);
 		expect(mock.calls).toEqual([]);
 	});
 
@@ -427,7 +435,7 @@ describe("blocking project workflow execution", () => {
 		await expect(runApproved(projectDirectory, agentDirectory, mock.runtime, "approved", { path: "src" }))
 			.resolves.toEqual({ workflowName: "approved", result: { path: "src" } });
 		await expect(runApproved(projectDirectory, agentDirectory, mock.runtime, "not-approved"))
-			.rejects.toThrow(/No trusted project workflow/);
+			.rejects.toThrow(/No available workflow named/);
 
 	});
 });

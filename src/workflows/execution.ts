@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
-import { createWorkflowManager, findTrustedProjectWorkflowDefinition, getProjectWorkflowTrustState, loadWorkflowDefinitionsFromDirectory, runWorkflowDefinition } from "@ghita-m/agent-workflows";
+import { findTrustedProjectWorkflowDefinition, getProjectWorkflowTrustState, loadWorkflowDefinitionsFromDirectory, runWorkflowDefinition } from "@ghita-m/agent-workflows";
 import type { WorkflowBackend, WorkflowRunOutcome } from "@ghita-m/agent-workflows";
 import type { AgentToolUpdateCallback } from "@earendil-works/pi-coding-agent";
 
@@ -20,28 +20,9 @@ function hasMessage(value: unknown): value is { message: string } {
 
 function workflowAbortError(signal: AbortSignal): Error {
 	const reason: unknown = signal.reason;
-
 	const message = hasMessage(reason) ? reason.message : "The workflow run was cancelled.";
 
 	return new DOMException(message, "AbortError");
-}
-
-export async function runProjectWorkflow(options: {
-	cwd: string;
-	agentDirectory: string;
-	host: ProjectWorkflowHost;
-	workflowName: string;
-	args?: unknown;
-	signal?: AbortSignal;
-}): Promise<WorkflowRunOutcome> {
-	const manager = createWorkflowManager({
-		projectDirectory: options.cwd,
-		approvalDirectory: options.agentDirectory,
-		backend: options.host.backend,
-		confirm: async () => false,
-	});
-
-	return manager.run(options.workflowName, options.args, options.signal);
 }
 
 /** Resolve approved project workflows before user-global packaged definitions. */

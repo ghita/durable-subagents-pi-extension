@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
-import { runProjectWorkflow } from "../packages/agent-workflows/src/execution.ts";
-import type { WorkflowBackend, WorkflowBackendRun, WorkflowAgentOptions } from "../packages/agent-workflows/src/project-workflows.ts";
+import { createWorkflowManager } from "@ghita-m/agent-workflows";
+import type { WorkflowBackend, WorkflowBackendRun, WorkflowAgentOptions } from "../packages/agent-workflows/src/workflows.ts";
 
 const directories: Array<string> = [];
 const SOURCE_START = "--- SOURCES ---";
@@ -126,7 +126,9 @@ async function runExample(
 	approvalDirectory: string,
 	signal?: AbortSignal,
 ) {
-	return runProjectWorkflow({ projectDirectory, approvalDirectory, backend, workflowName: "web-research", args, signal });
+	const manager = createWorkflowManager({ projectDirectory, approvalDirectory, backend, confirm: async () => false });
+
+	return manager.run("web-research", args, signal);
 }
 
 afterEach(async () => {
