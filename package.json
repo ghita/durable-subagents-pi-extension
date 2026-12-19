@@ -21,7 +21,7 @@
     "src",
     "presets",
     ".pi/",
-    ".agents/skills/search-method/",
+    ".agents/skills/durable-subagents-search-method/",
     "CHANGELOG.md",
     "docs/agents/agent-files.md",
     "docs/herdr.md",

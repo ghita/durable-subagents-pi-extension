@@ -27,27 +27,27 @@ afterEach(async () => {
 });
 
 describe("bundled skills", () => {
-	it("registers the extension skill folder and publishes only the search-method bundle", async () => {
+	it("registers the extension skill folder and publishes only the durable-subagents-search-method bundle", async () => {
 		const packagePath = fileURLToPath(new URL("../package.json", import.meta.url));
 		const packageJson = await readFile(packagePath, "utf8");
 
 		expect(packageJson).toContain('"./.agents/skills"');
-		expect(packageJson).toContain('".agents/skills/search-method/"');
+		expect(packageJson).toContain('".agents/skills/durable-subagents-search-method/"');
 		expect(packageJson).not.toContain('".agents/skills/"');
 	});
 
 	it("reports which skill path wins when names collide", async () => {
 		const cwd = await temporaryDirectory();
 		const agentDir = await temporaryDirectory();
-		await writeSkill(join(agentDir, "skills"), "search-method");
+		await writeSkill(join(agentDir, "skills"), "durable-subagents-search-method");
 
 		const result = loadSkills({ cwd, agentDir, skillPaths: [BUNDLED_SKILLS_PATH], includeDefaults: true });
 		const warnings = formatSkillCollisionWarnings(result.diagnostics);
 
 		expect(warnings).toHaveLength(1);
-		expect(warnings[0]).toContain('Skill "search-method" is defined at multiple paths');
-		expect(warnings[0]).toContain(join(agentDir, "skills", "search-method", "SKILL.md"));
-		expect(warnings[0]).toContain(join(BUNDLED_SKILLS_PATH, "search-method", "SKILL.md"));
+		expect(warnings[0]).toContain('Skill "durable-subagents-search-method" is defined at multiple paths');
+		expect(warnings[0]).toContain(join(agentDir, "skills", "durable-subagents-search-method", "SKILL.md"));
+		expect(warnings[0]).toContain(join(BUNDLED_SKILLS_PATH, "durable-subagents-search-method", "SKILL.md"));
 	});
 
 	it("loads the bundled skill without dropping Pi's global or project default skill sources", async () => {
@@ -64,9 +64,9 @@ describe("bundled skills", () => {
 		});
 
 		expect(result.skills.map(({ name }) => name).sort()).toEqual([
+			"durable-subagents-search-method",
 			"global-fixture",
 			"project-fixture",
-			"search-method",
 		]);
 		expect(result.diagnostics).toEqual([]);
 	});

@@ -1,5 +1,5 @@
 ---
-name: search-method
+name: durable-subagents-search-method
 description: Search method for evidence-based web research with durable web_search.
 ---
 

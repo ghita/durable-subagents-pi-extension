@@ -223,7 +223,7 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 		}
 
 		const investigations = await ctx.parallel(Array.from({ length: investigators }, (_unused, index) => () => ctx.agent(
-			`Research this question: ${normalizedQuestion}\n\nUse web_search and follow the search-method skill. Return concise findings grounded in your research. Do not invent sources or claims. End your report with a clearly delimited source section using exactly this format:\n${SOURCES_START}\n- Title: source title\n  URL: exact reported URL\n  Relevance: one brief note explaining its relevance\n${SOURCES_END}\nInclude only sources you actually used. This report format is not proof of how a URL was discovered or that it came from web_search.`,
+			`Research this question: ${normalizedQuestion}\n\nUse web_search and follow the durable-subagents-search-method skill. Return concise findings grounded in your research. Do not invent sources or claims. End your report with a clearly delimited source section using exactly this format:\n${SOURCES_START}\n- Title: source title\n  URL: exact reported URL\n  Relevance: one brief note explaining its relevance\n${SOURCES_END}\nInclude only sources you actually used. This report format is not proof of how a URL was discovered or that it came from web_search.`,
 			{ presetId: "researcher", label: `investigator ${index + 1}` },
 		)));
 		const successfulReports = investigations.filter((report): report is string => report !== null);
