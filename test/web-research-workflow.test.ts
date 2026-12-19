@@ -69,7 +69,7 @@ function abortableFetch() {
 	return { fetcher, started, requestSignal: () => signal };
 }
 
-function fakeBackend(options: { sourceReports?: ReadonlyArray<string | null>; planReports?: ReadonlyArray<string | null>; synthesis?: string | null } = {}) {
+function fakeBackend(options: { clarityReport?: string | null; sourceReports?: ReadonlyArray<string | null>; planReports?: ReadonlyArray<string | null>; synthesis?: string | null } = {}) {
 	const calls: Array<{ prompt: string; options: WorkflowAgentOptions }> = [];
 	let activeReports = 0;
 	let maximumConcurrentReports = 0;
@@ -88,6 +88,12 @@ function fakeBackend(options: { sourceReports?: ReadonlyArray<string | null>; pl
 
 					try {
 						await new Promise<void>((resolve) => { setImmediate(resolve); });
+
+						if (label === "research question clarity") {
+							return options.clarityReport === undefined
+								? JSON.stringify({ clear: true, missingClarification: "" })
+								: options.clarityReport;
+						}
 
 						if (planIndex >= 0) {
 							return options.planReports?.[planIndex] ?? (planIndex === 0
@@ -127,6 +133,46 @@ afterEach(async () => {
 });
 
 describe("copyable blocking web-research workflow", () => {
+	it("stops before planning when the question needs clarification", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
+		const fake = fakeBackend({ clarityReport: JSON.stringify({ clear: false, missingClarification: "what 'it' refers to and what kind of improvement you want" }) });
+
+		const result = await runExample({ question: "How should I improve it?" }, fake.backend, projectDirectory, approvalDirectory);
+		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+
+		expect(fake.calls).toHaveLength(1);
+		expect(fake.calls[0]?.options).toEqual({ presetId: "review", label: "research question clarity" });
+		expect(fake.calls[0]?.prompt).toContain("Broad questions are still clear when they can be independently decomposed");
+		expect(fake.calls.some(({ options }) => options.label?.includes("planning") || options.label?.includes("investigator") || options.label === "research synthesis")).toBe(false);
+		expect(workflowResult).toEqual({
+			question: "How should I improve it?",
+			investigatorReports: [],
+			sources: [],
+			unavailableSources: [],
+			report: expect.stringContaining("Research cannot proceed because the question is not sufficiently clear"),
+		});
+		expect(workflowResult.report).toContain("what 'it' refers to and what kind of improvement you want");
+	});
+
+	it("continues to planning and investigator work when the question is clear", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
+
+		const fake = fakeBackend({
+			clarityReport: JSON.stringify({ clear: true, missingClarification: "" }),
+			planReports: [JSON.stringify({ coverageSufficient: false, tasks: ["Assess effects on human communities"], evidenceGaps: [] })],
+		});
+
+		await runExample({ question: "How is climate change affecting people and natural systems?", investigators: 1, followUpRounds: 0 }, fake.backend, projectDirectory, approvalDirectory);
+
+		expect(fake.calls.map(({ options }) => options.label)).toEqual([
+			"research question clarity",
+			"research planning",
+			"investigator 1",
+		]);
+		expect(fake.calls[1]?.prompt).toContain("How is climate change affecting people and natural systems?");
+		expect(fake.calls[2]?.prompt).toContain("Your assigned standalone research task: Assess effects on human communities");
+	});
+
 	it("preserves successful reports, limits citations to reachable reported URLs, and appends unavailable sources", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
 
@@ -166,35 +212,35 @@ describe("copyable blocking web-research workflow", () => {
 		const result = await runExample({ question: "What is the evidence?", investigators: 3 }, fake.backend, projectDirectory, approvalDirectory);
 		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
 
-		expect(fake.calls).toHaveLength(6);
+		expect(fake.calls).toHaveLength(7);
 		expect(fake.maximumConcurrentReports()).toBeGreaterThan(1);
-		expect(fake.calls.slice(1, 4).map(({ options }) => options)).toEqual([
+		expect(fake.calls.slice(2, 5).map(({ options }) => options)).toEqual([
 			{ presetId: "researcher", label: "investigator 1" },
 			{ presetId: "researcher", label: "investigator 2" },
 			{ presetId: "researcher", label: "investigator 3" },
 		]);
-		expect(fake.calls[0]?.options).toEqual({ presetId: "review", label: "research planning" });
-		expect(fake.calls[0]?.prompt).toContain("What is the evidence?");
-		expect(fake.calls[1]?.prompt).toContain("Original question: What is the evidence?");
-		expect(fake.calls[1]?.prompt).toContain("Your assigned standalone research task: Investigate primary evidence");
-		expect(fake.calls[2]?.prompt).toContain("Your assigned standalone research task: Investigate limitations and counterevidence");
-		expect(fake.calls[1]?.prompt).not.toBe(fake.calls[2]?.prompt);
-		expect(fake.calls[1]?.prompt).toContain(SOURCE_START);
-		expect(fake.calls[1]?.prompt).toContain("not proof of how a URL was discovered");
-		expect(fake.calls[5]?.options).toEqual({ presetId: "review", label: "research synthesis" });
+		expect(fake.calls[1]?.options).toEqual({ presetId: "review", label: "research planning" });
+		expect(fake.calls[1]?.prompt).toContain("What is the evidence?");
+		expect(fake.calls[2]?.prompt).toContain("Original question: What is the evidence?");
+		expect(fake.calls[2]?.prompt).toContain("Your assigned standalone research task: Investigate primary evidence");
+		expect(fake.calls[3]?.prompt).toContain("Your assigned standalone research task: Investigate limitations and counterevidence");
+		expect(fake.calls[2]?.prompt).not.toBe(fake.calls[3]?.prompt);
+		expect(fake.calls[2]?.prompt).toContain(SOURCE_START);
+		expect(fake.calls[2]?.prompt).toContain("not proof of how a URL was discovered");
+		expect(fake.calls[6]?.options).toEqual({ presetId: "review", label: "research synthesis" });
 		expect(fetcher).toHaveBeenCalledTimes(4);
 		expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(sources.slice(0, 4).map(({ url }) => url));
 		expect(responseBodies.every((response) => response.bodyUsed)).toBe(true);
-		expect(fake.calls[5]?.prompt).toContain("https://research.example/one");
-		expect(fake.calls[5]?.prompt).toContain("https://research.example/source_(one)");
-		expect(fake.calls[5]?.prompt).toContain("Assigned task: Investigate limitations and counterevidence\nOutcome: FAILED; no report returned");
-		expect(fake.calls[5]?.prompt).toContain("Investigator one found evidence.");
-		expect(fake.calls[5]?.prompt).toContain("No findings were returned for failed research task: Investigate limitations and counterevidence");
-		const allowedCitationSection = fake.calls[5]?.prompt.split("Allowed citation URLs (the only URLs you may cite):\n")[1]?.split("\n\nCite claims")[0] ?? "";
+		expect(fake.calls[6]?.prompt).toContain("https://research.example/one");
+		expect(fake.calls[6]?.prompt).toContain("https://research.example/source_(one)");
+		expect(fake.calls[6]?.prompt).toContain("Assigned task: Investigate limitations and counterevidence\nOutcome: FAILED; no report returned");
+		expect(fake.calls[6]?.prompt).toContain("Investigator one found evidence.");
+		expect(fake.calls[6]?.prompt).toContain("No findings were returned for failed research task: Investigate limitations and counterevidence");
+		const allowedCitationSection = fake.calls[6]?.prompt.split("Allowed citation URLs (the only URLs you may cite):\n")[1]?.split("\n\nCite claims")[0] ?? "";
 		expect(allowedCitationSection).toContain("https://research.example/version.");
 		expect(allowedCitationSection).not.toContain("https://research.example/missing");
 		expect(allowedCitationSection).not.toContain("file:///private/notes");
-		expect(fake.calls[5]?.prompt).not.toContain("hallucinated.example");
+		expect(fake.calls[6]?.prompt).not.toContain("hallucinated.example");
 		expect(workflowResult).toMatchObject({
 			question: "What is the evidence?",
 			investigatorReports: expect.arrayContaining([expect.stringContaining("Investigator one"), expect.stringContaining("Investigator three")]),
@@ -379,8 +425,8 @@ describe("copyable blocking web-research workflow", () => {
 		const result = await runExample({ question: "No evidence", investigators: 1 }, fake.backend, projectDirectory, approvalDirectory);
 		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
 
-		expect(fake.calls).toHaveLength(3);
-		expect(fake.calls[1]?.options.label).toBe("investigator 1");
+		expect(fake.calls).toHaveLength(4);
+		expect(fake.calls[2]?.options.label).toBe("investigator 1");
 		expect(workflowResult.investigatorReports).toHaveLength(1);
 		expect(workflowResult.sources).toEqual([]);
 		expect(workflowResult.unavailableSources).toEqual([
