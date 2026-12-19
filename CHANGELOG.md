@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.7.0] - 2026-12-19
+
+### Added
+
+- Track managed-agent usage in the owning Pi session and report usage by agent, provider, and model, including usage from private workflow agents.
+- Make project, user-configured, default, and bundled skills selectable by agent presets, and include extension-registered custom tools in agent tool selection.
+- Add a bundled web-research workflow and researcher preset, backed by the new `@ghita-m/pi-durable-tools` package.
+- Give parallel research agents distinct assignments, clarify underspecified questions, and support bounded follow-up rounds.
+
+### Changed
+
+- Validate web-search setup before starting research and prioritize reachable sources during synthesis.
+- Verify research citations against tool results and reject incomplete source reports.
+
+### Developer tooling
+
+- Add build, package-validation, and publishing support for the durable-tools workspace package.
+
 ## [0.6.1] - 2026-12-12
 
 ### Added

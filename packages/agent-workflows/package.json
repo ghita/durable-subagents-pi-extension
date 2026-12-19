@@ -10,7 +10,7 @@
     "directory": "packages/agent-workflows"
   },
   "homepage": "https://github.com/ghita/durable-subagents-pi-extension#readme",
-  "files": ["dist", "README.md", "LICENSE"],
+  "files": ["dist", "README.md", "CHANGELOG.md", "LICENSE"],
   "engines": { "node": ">=22.19.0" },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
