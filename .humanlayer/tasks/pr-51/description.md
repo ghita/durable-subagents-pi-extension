@@ -1,17 +1,21 @@
 [Issue #50](https://github.com/ghita/durable-subagents-pi-extension/issues/50)
 
 ## Why the change
-Web research currently gives every investigator the same broad question, so it cannot deliberately cover distinct angles or fill identified evidence gaps.
+Web research previously gave investigators the same broad question and began without checking whether the request was researchable, so distinct assignments, bounded follow-ups, and clear reports for ambiguous requests are now possible.
 
 ## Special things to note
-- The planner is prompt-driven; tests use canned plans and do not measure semantic diversity against a live model.
+- Unclear questions receive a report explaining what is missing; the workflow does not pause for a user response.
+- Planner tests use canned responses and do not verify semantic task diversity against a live model.
 - Source validation and citation restrictions remain in effect: only reachable HTTP(S) URLs reported by investigators can be cited.
 
 ## Change outline
-Research flow now separates planning, bounded investigation rounds, and synthesis:
+The flow now checks researchability before planning, then performs bounded rounds and synthesis:
 
 ```text
-plan initial tasks (at most investigators)
+validate inputs
+  -> assess question clarity
+       unclear: report missing detail and stop before planning/research
+       clear: plan distinct initial tasks (at most investigators)
   -> run assigned tasks in parallel
   -> repeat up to followUpRounds (0–3, default 2):
        plan from findings, attempts, failures, and gaps
@@ -23,8 +27,8 @@ plan initial tasks (at most investigators)
 
 ```text
 examples/workflows/
-└── web-research.ts             # distinct assignments, follow-up planning, bounded synthesis context
+└── web-research.ts             # clarity gate, assignments, bounded follow-ups, gap-aware synthesis
 
 test/
-└── web-research-workflow.test.ts # assignment, bounds, stopping, failures, gaps, and input validation
+└── web-research-workflow.test.ts # clarity stopping/proceeding, bounds, failures, gaps, and input validation
 ```
