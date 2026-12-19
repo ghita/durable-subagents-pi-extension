@@ -23,7 +23,7 @@ Pi Durable Subagents is a Pi extension for managing named, reusable agents backe
 - **Reuse named agents.** Each agent keeps its own durable conversation. Send follow-up work to the same agent, including after resuming the Pi session.
 - **Choose how to work.** Ask Pi to delegate work to an agent, or manage agents yourself with `/agents`.
 - **See what's happening.** Track active work, requests, usage, and costs in the Pi footer and with agent status commands.
-- **Start with packaged tools.** Run `/agents install` to add the included presets and the user-global `web-research` workflow without overwriting existing user files; customize preset tool allowlists, models, or thinking levels as needed.
+- **Start with packaged tools.** Run `/agents install` to add the included presets and the user-global `web-research` workflow; customize preset tool allowlists, models, or thinking levels as needed.
 - **Optionally use live Herdr panes.** In a Herdr-managed terminal, a bounded pool of panes shows agent activity without limiting how many agents can work.
 
 ## How it works
