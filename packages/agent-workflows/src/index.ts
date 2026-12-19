@@ -1,4 +1,11 @@
-export { createWorkflowManager } from "./project-workflows.ts";
+export {
+	createWorkflowManager,
+	discoverWorkflowFiles,
+	findTrustedProjectWorkflowDefinition,
+	getProjectWorkflowTrustState,
+	loadTrustedProjectWorkflowDefinitions,
+	loadWorkflowDefinitionsFromDirectory,
+} from "./project-workflows.ts";
 
 export { defineWorkflow } from "./project-workflows.ts";
 
@@ -17,4 +24,4 @@ export type {
 	WorkflowTrustState,
 } from "./project-workflows.ts";
 
-export type { WorkflowJsonValue, WorkflowRunOutcome } from "./execution.ts";
+export { runWorkflowDefinition, type WorkflowJsonValue, type WorkflowRunOutcome } from "./execution.ts";

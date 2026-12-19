@@ -3,7 +3,8 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { fileURLToPath } from "node:url";
-import { createWorkflowManager } from "@ghita-m/agent-workflows";
+import { join, resolve } from "node:path";
+import { createWorkflowManager, findTrustedProjectWorkflowDefinition, getProjectWorkflowTrustState, loadWorkflowDefinitionsFromDirectory, runWorkflowDefinition } from "@ghita-m/agent-workflows";
 import type { WorkflowBackend, WorkflowRunOutcome } from "@ghita-m/agent-workflows";
 import type { AgentToolUpdateCallback } from "@earendil-works/pi-coding-agent";
 
@@ -12,6 +13,18 @@ export interface ProjectWorkflowHost {
 }
 
 export { type WorkflowRunOutcome };
+
+function hasMessage(value: unknown): value is { message: string } {
+	return value !== null && typeof value === "object" && "message" in value && typeof value.message === "string";
+}
+
+function workflowAbortError(signal: AbortSignal): Error {
+	const reason: unknown = signal.reason;
+
+	const message = hasMessage(reason) ? reason.message : "The workflow run was cancelled.";
+
+	return new DOMException(message, "AbortError");
+}
 
 export async function runProjectWorkflow(options: {
 	cwd: string;
@@ -29,6 +42,45 @@ export async function runProjectWorkflow(options: {
 	});
 
 	return manager.run(options.workflowName, options.args, options.signal);
+}
+
+/** Resolve approved project workflows before user-global packaged definitions. */
+export async function runAvailableWorkflow(options: {
+	cwd: string;
+	agentDirectory: string;
+	globalWorkflowDirectory: string;
+	host: ProjectWorkflowHost;
+	workflowName: string;
+	args?: unknown;
+	signal?: AbortSignal;
+}): Promise<WorkflowRunOutcome> {
+	const signal = options.signal ?? new AbortController().signal;
+
+	if (signal.aborted) {throw workflowAbortError(signal);}
+
+	const projectDirectory = resolve(options.cwd);
+	const trust = await getProjectWorkflowTrustState(options.agentDirectory, projectDirectory);
+
+	const localDefinition = trust === "trusted"
+		? await findTrustedProjectWorkflowDefinition(projectDirectory, options.agentDirectory, options.workflowName)
+		: undefined;
+
+	const global = localDefinition === undefined
+		? await loadWorkflowDefinitionsFromDirectory(options.globalWorkflowDirectory)
+		: [];
+
+	const definition = localDefinition ?? global.find((candidate) => candidate.name === options.workflowName);
+
+	if (definition === undefined) {
+		throw new Error(`No available workflow named "${options.workflowName}" was found. List /agents workflows to inspect available workflows.`);
+	}
+
+	return runWorkflowDefinition({
+		backend: options.host.backend,
+		definition,
+		args: options.args,
+		signal,
+	});
 }
 
 export interface ParsedWorkflowRun {
@@ -114,7 +166,16 @@ export async function runWorkflowCommand(
 	host: ProjectWorkflowHost,
 ): Promise<string> {
 	const { workflowName, args } = parseWorkflowRunArguments(rawArguments);
-	const outcome = await runProjectWorkflow({ cwd: context.cwd, agentDirectory, host, workflowName, args, signal: context.signal });
+
+	const outcome = await runAvailableWorkflow({
+		cwd: context.cwd,
+		agentDirectory,
+		globalWorkflowDirectory: join(agentDirectory, "workflows"),
+		host,
+		workflowName,
+		args,
+		signal: context.signal,
+	});
 
 	return formatWorkflowResult(outcome);
 }
@@ -128,7 +189,7 @@ type ProjectWorkflowToolResult = { content?: Array<{ type: "text"; text: string 
 const ProjectWorkflowToolParameters = Type.Union([
 	Type.Object({
 		action: Type.Literal("run"),
-		name: Type.String({ description: "The exact name of a workflow in the trusted project folder to run." }),
+		name: Type.String({ description: "The exact name of an approved project-local or user-global workflow to run." }),
 		args: Type.Optional(Type.Any({ description: "JSON-compatible workflow arguments passed as the workflow input; defaults to an empty object." })),
 	}),
 	Type.Object({
@@ -169,8 +230,8 @@ export function registerProjectWorkflowTool<TContext extends ProjectWorkflowTool
 	pi.registerTool({
 		name: "agent_workflow",
 		label: "Agent Workflow",
-		promptSnippet: "Run a trusted project workflow, or use action=help to find the workflow authoring guide.",
-		description: "Run one project-local JavaScript/TypeScript workflow, or use action=help to get the extension's workflow authoring guide path. For action=run, provide the exact workflow name and optional JSON arguments. Workflow modules are trusted executable project code; trust the folder with /agents workflows approve first.",
+		promptSnippet: "Run an approved project-local or user-global workflow, or use action=help to find the workflow authoring guide.",
+		description: "Run one approved project-local or user-global JavaScript/TypeScript workflow, or use action=help to get the extension's workflow authoring guide path. For action=run, provide the exact workflow name and optional JSON arguments. Project-local modules require /agents workflows approve; installed user-global workflows do not require project approval.",
 		parameters: ProjectWorkflowToolParameters,
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 		execute: async (_toolCallId, rawArguments, signal, onUpdate, context) => {

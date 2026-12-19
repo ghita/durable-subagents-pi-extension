@@ -7,6 +7,8 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import { defineWorkflow, getProjectWorkflowCompletions, getWorkflowGuidePath, handleProjectWorkflows } from "../src/workflows/index.ts";
 import { discoverProjectWorkflowFiles } from "../packages/agent-workflows/src/project-workflows.ts";
+import type { WorkflowBackend } from "@ghita-m/agent-workflows";
+import { runAvailableWorkflow } from "../src/workflows/execution.ts";
 
 /* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/require-safety-comment-for-type-assertion, quality/no-chained-type-assertions, typescript/no-unsafe-type-assertion, typescript/no-unsafe-type-assertion */
 const temporaryDirectories: Array<string> = [];
@@ -70,6 +72,120 @@ describe("project-local workflow discovery and approval", () => {
 
 		expect(result).toContain(getWorkflowGuidePath());
 		expect(await readFile(getWorkflowGuidePath(), "utf8")).toContain("`args` is passed as the `input` parameter");
+	});
+
+	it("lists installed global workflows without requiring project approval", async () => {
+		const projectDirectory = await temporaryDirectory("pi-workflow-global-list-");
+		const agentDirectory = await temporaryDirectory("pi-workflow-global-agent-");
+		const globalDirectory = join(agentDirectory, "workflows", "durable-subagents-pi-extension");
+		await mkdir(globalDirectory, { recursive: true });
+		await writeFile(join(globalDirectory, "available.js"), "export default defineWorkflow({ name: 'available', description: 'A global workflow', run: () => 'available' });", "utf8");
+
+		const commands = extension(projectDirectory, agentDirectory);
+		const listing = await commands.run();
+		expect(listing).toContain("Trust state: untrusted");
+		expect(listing).toContain("Available user-global workflows:");
+		expect(listing).toContain("available — A global workflow");
+	});
+
+	it("uses approved local definitions first and falls back to global definitions without changing trust", async () => {
+		const projectDirectory = await temporaryDirectory("pi-workflow-global-precedence-");
+		const agentDirectory = await temporaryDirectory("pi-workflow-global-agent-");
+		const globalDirectory = join(agentDirectory, "workflows");
+		const localDirectory = join(projectDirectory, ".agents", "workflows");
+		await mkdir(join(globalDirectory, "durable-subagents-pi-extension"), { recursive: true });
+		await mkdir(localDirectory, { recursive: true });
+		await writeFile(join(globalDirectory, "durable-subagents-pi-extension", "shared.js"), "export default defineWorkflow({ name: 'shared', description: 'Global version', run: () => 'global' });", "utf8");
+		await writeFile(join(localDirectory, "shared.js"), "export default defineWorkflow({ name: 'shared', description: 'Local version', run: () => 'local' });", "utf8");
+		const backend: WorkflowBackend = { async start() {return { async waitForReport() {return null;}, async cancel() {} };} };
+
+		const run = () => runAvailableWorkflow({
+			cwd: projectDirectory,
+			agentDirectory,
+			globalWorkflowDirectory: globalDirectory,
+			host: { backend },
+			workflowName: "shared",
+		});
+
+		const untrusted = await run();
+		expect(untrusted.result).toBe("global");
+		await expect(readFile(join(agentDirectory, "project-workflow-trust.json"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+		await writeFile(join(agentDirectory, "project-workflow-trust.json"), JSON.stringify({ version: 1, projects: { [projectDirectory]: "trusted" } }), "utf8");
+		expect((await run()).result).toBe("local");
+
+		await writeFile(join(agentDirectory, "project-workflow-trust.json"), JSON.stringify({ version: 1, projects: { [projectDirectory]: "blocked" } }), "utf8");
+		expect((await run()).result).toBe("global");
+		const trust = JSON.parse(await readFile(join(agentDirectory, "project-workflow-trust.json"), "utf8"));
+		expect(trust.projects[projectDirectory]).toBe("blocked");
+	});
+
+	it("falls back to a global workflow when unrelated trusted local modules fail and rejects ambiguous local names", async () => {
+		const projectDirectory = await temporaryDirectory("pi-workflow-global-load-errors-");
+		const agentDirectory = await temporaryDirectory("pi-workflow-global-agent-");
+		const globalDirectory = join(agentDirectory, "workflows", "durable-subagents-pi-extension");
+		const localDirectory = join(projectDirectory, ".agents", "workflows");
+		await mkdir(globalDirectory, { recursive: true });
+		await mkdir(localDirectory, { recursive: true });
+		await writeFile(join(globalDirectory, "shared.js"), "export default defineWorkflow({ name: 'shared', description: 'Global version', run: () => 'global' });", "utf8");
+		await writeFile(join(localDirectory, "unrelated-broken.js"), "export default defineWorkflow({ name: 'broken',", "utf8");
+		await writeFile(join(agentDirectory, "project-workflow-trust.json"), JSON.stringify({ version: 1, projects: { [projectDirectory]: "trusted" } }), "utf8");
+		const backend: WorkflowBackend = { async start() {return { async waitForReport() {return null;}, async cancel() {} };} };
+
+		const run = () => runAvailableWorkflow({
+			cwd: projectDirectory,
+			agentDirectory,
+			globalWorkflowDirectory: join(agentDirectory, "workflows"),
+			host: { backend },
+			workflowName: "shared",
+		});
+
+		expect((await run()).result).toBe("global");
+
+		await writeFile(join(localDirectory, "shared.js"), "export default defineWorkflow({ name: 'shared', description: 'Local version', run: () => 'local' });", "utf8");
+		expect((await run()).result).toBe("local");
+
+		await writeFile(join(localDirectory, "duplicate.js"), "export default defineWorkflow({ name: 'shared', description: 'Duplicate local version', run: () => 'ambiguous' });", "utf8");
+		expect((await run()).result).toBe("global");
+	});
+
+	it("rejects pre-aborted runs before loading local or user-global modules", async () => {
+		const localProject = await temporaryDirectory("pi-workflow-abort-local-");
+		const globalProject = await temporaryDirectory("pi-workflow-abort-global-");
+		const agentDirectory = await temporaryDirectory("pi-workflow-abort-agent-");
+		const globalDirectory = join(agentDirectory, "workflows", "durable-subagents-pi-extension");
+		const localDirectory = join(localProject, ".agents", "workflows");
+		const localMarker = join(localProject, "local-imported.txt");
+		const globalMarker = join(globalProject, "global-imported.txt");
+		await mkdir(globalDirectory, { recursive: true });
+		await mkdir(localDirectory, { recursive: true });
+		await writeFile(join(agentDirectory, "project-workflow-trust.json"), JSON.stringify({ version: 1, projects: { [localProject]: "trusted" } }), "utf8");
+		await writeFile(join(localDirectory, "local.js"), [
+			`import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(localMarker)}, "loaded");`,
+			"export default defineWorkflow({ name: 'local-abort', description: 'Local workflow', run: () => 'local' });",
+		].join("\n"), "utf8");
+		await writeFile(join(globalDirectory, "global.js"), [
+			`import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(globalMarker)}, "loaded");`,
+			"export default defineWorkflow({ name: 'global-abort', description: 'Global workflow', run: () => 'global' });",
+		].join("\n"), "utf8");
+		const backend: WorkflowBackend = { async start() {return { async waitForReport() {return null;}, async cancel() {} };} };
+		const controller = new AbortController();
+		controller.abort(new Error("cancel before workflow discovery"));
+
+		const run = (cwd: string, workflowName: string) => runAvailableWorkflow({
+			cwd,
+			agentDirectory,
+			globalWorkflowDirectory: join(agentDirectory, "workflows"),
+			host: { backend },
+			workflowName,
+			signal: controller.signal,
+		});
+
+		await expect(run(localProject, "local-abort")).rejects.toMatchObject({ name: "AbortError", message: "cancel before workflow discovery" });
+		await expect(readFile(localMarker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+		await expect(run(globalProject, "global-abort")).rejects.toMatchObject({ name: "AbortError", message: "cancel before workflow discovery" });
+		await expect(readFile(globalMarker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 	});
 
 	it("validates and brands definitions through defineWorkflow", () => {
