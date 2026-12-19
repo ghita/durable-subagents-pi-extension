@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { createWorkflowManager } from "@ghita-m/agent-workflows";
@@ -144,6 +144,8 @@ afterEach(async () => {
 });
 
 describe("copyable blocking web-research workflow", () => {
+	beforeEach(() => {vi.stubEnv("TAVILY_API_KEY", "test-tavily-key");});
+
 	it("requires the Tavily key before starting any agent work", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
 		const fake = fakeBackend();
