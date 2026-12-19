@@ -149,6 +149,45 @@ describe("project-local workflow discovery and approval", () => {
 		expect((await run()).result).toBe("global");
 	});
 
+	it("rejects pre-aborted runs before loading local or user-global modules", async () => {
+		const localProject = await temporaryDirectory("pi-workflow-abort-local-");
+		const globalProject = await temporaryDirectory("pi-workflow-abort-global-");
+		const agentDirectory = await temporaryDirectory("pi-workflow-abort-agent-");
+		const globalDirectory = join(agentDirectory, "workflows", "durable-subagents-pi-extension");
+		const localDirectory = join(localProject, ".agents", "workflows");
+		const localMarker = join(localProject, "local-imported.txt");
+		const globalMarker = join(globalProject, "global-imported.txt");
+		await mkdir(globalDirectory, { recursive: true });
+		await mkdir(localDirectory, { recursive: true });
+		await writeFile(join(agentDirectory, "project-workflow-trust.json"), JSON.stringify({ version: 1, projects: { [localProject]: "trusted" } }), "utf8");
+		await writeFile(join(localDirectory, "local.js"), [
+			`import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(localMarker)}, "loaded");`,
+			"export default defineWorkflow({ name: 'local-abort', description: 'Local workflow', run: () => 'local' });",
+		].join("\n"), "utf8");
+		await writeFile(join(globalDirectory, "global.js"), [
+			`import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(globalMarker)}, "loaded");`,
+			"export default defineWorkflow({ name: 'global-abort', description: 'Global workflow', run: () => 'global' });",
+		].join("\n"), "utf8");
+		const backend: WorkflowBackend = { async start() {return { async waitForReport() {return null;}, async cancel() {} };} };
+		const controller = new AbortController();
+		controller.abort(new Error("cancel before workflow discovery"));
+
+		const run = (cwd: string, workflowName: string) => runAvailableWorkflow({
+			cwd,
+			agentDirectory,
+			globalWorkflowDirectory: join(agentDirectory, "workflows"),
+			host: { backend },
+			workflowName,
+			signal: controller.signal,
+		});
+
+		await expect(run(localProject, "local-abort")).rejects.toMatchObject({ name: "AbortError", message: "cancel before workflow discovery" });
+		await expect(readFile(localMarker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+		await expect(run(globalProject, "global-abort")).rejects.toMatchObject({ name: "AbortError", message: "cancel before workflow discovery" });
+		await expect(readFile(globalMarker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+	});
+
 	it("validates and brands definitions through defineWorkflow", () => {
 		const definition = defineWorkflow({ name: "review", description: "Review changes", run: async () => "done" });
 		expect(definition.name).toBe("review");

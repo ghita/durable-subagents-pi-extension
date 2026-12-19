@@ -14,6 +14,18 @@ export interface ProjectWorkflowHost {
 
 export { type WorkflowRunOutcome };
 
+function hasMessage(value: unknown): value is { message: string } {
+	return value !== null && typeof value === "object" && "message" in value && typeof value.message === "string";
+}
+
+function workflowAbortError(signal: AbortSignal): Error {
+	const reason: unknown = signal.reason;
+
+	const message = hasMessage(reason) ? reason.message : "The workflow run was cancelled.";
+
+	return new DOMException(message, "AbortError");
+}
+
 export async function runProjectWorkflow(options: {
 	cwd: string;
 	agentDirectory: string;
@@ -42,6 +54,10 @@ export async function runAvailableWorkflow(options: {
 	args?: unknown;
 	signal?: AbortSignal;
 }): Promise<WorkflowRunOutcome> {
+	const signal = options.signal ?? new AbortController().signal;
+
+	if (signal.aborted) {throw workflowAbortError(signal);}
+
 	const projectDirectory = resolve(options.cwd);
 	const trust = await getProjectWorkflowTrustState(options.agentDirectory, projectDirectory);
 
@@ -63,7 +79,7 @@ export async function runAvailableWorkflow(options: {
 		backend: options.host.backend,
 		definition,
 		args: options.args,
-		signal: options.signal,
+		signal,
 	});
 }
 
