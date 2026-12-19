@@ -129,10 +129,38 @@ async function runExample(
 afterEach(async () => {
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
 	await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
 describe("copyable blocking web-research workflow", () => {
+	it("requires the Tavily key before starting any agent work", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
+		const fake = fakeBackend();
+		vi.stubEnv("TAVILY_API_KEY", "");
+
+		await expect(runExample({ question: "Research a topic" }, fake.backend, projectDirectory, approvalDirectory))
+			.rejects.toThrow("Web research requires TAVILY_API_KEY configured in the extension host.");
+		expect(fake.calls).toEqual([]);
+	});
+
+	it("checks only key presence and never includes the key in agent prompts or workflow output", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
+
+		const fake = fakeBackend({
+			planReports: [JSON.stringify({ coverageSufficient: false, tasks: ["Investigate the topic"], evidenceGaps: [] })],
+		});
+
+		const testSecret = "test-tavily-secret-value";
+		vi.stubEnv("TAVILY_API_KEY", testSecret);
+
+		const result = await runExample({ question: "Research a topic", investigators: 1, followUpRounds: 0 }, fake.backend, projectDirectory, approvalDirectory);
+
+		expect(fake.calls.length).toBeGreaterThan(0);
+		expect(fake.calls.every(({ prompt }) => !prompt.includes(testSecret))).toBe(true);
+		expect(JSON.stringify(result.result)).not.toContain(testSecret);
+	});
+
 	it("stops before planning when the question needs clarification", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
 
@@ -449,7 +477,7 @@ describe("copyable blocking web-research workflow", () => {
 		expect(workflowResult.report).toContain("network error");
 	});
 
-	it("checks only the first 15 unique URLs and keeps request concurrency at five", async () => {
+	it("checks beyond 15 URLs to prioritize reachable sources and keeps request concurrency at five", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
 
 		const sourceEntries = Array.from({ length: 16 }, (_unused, index) => sourceBlock(
@@ -476,11 +504,36 @@ describe("copyable blocking web-research workflow", () => {
 		const result = await runExample({ question: "Bounded checks", investigators: 1 }, fake.backend, projectDirectory, approvalDirectory);
 		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
 
-		expect(fetcher).toHaveBeenCalledTimes(15);
+		expect(fetcher).toHaveBeenCalledTimes(16);
 		expect(maximum).toBeLessThanOrEqual(5);
 		expect(maximum).toBeGreaterThan(1);
 		expect(workflowResult.sources).toHaveLength(15);
 		expect(workflowResult.unavailableSources).toEqual([expect.objectContaining({ reason: "source limit exceeded" })]);
+	});
+
+	it("continues checking after unavailable sources so later reachable URLs can be included", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
+
+		const sourceEntries = Array.from({ length: 16 }, (_unused, index) => sourceBlock(
+			`Source ${index + 1}`,
+			`https://research.example/${index + 1}`,
+		));
+
+		const fake = fakeBackend({ sourceReports: [`Research report.\n${SOURCE_START}\n${sourceEntries.join("\n")}\n${SOURCE_END}`], synthesis: "Evidence." });
+
+		const fetcher = vi.fn<typeof fetch>(async (input) => String(input).endsWith("/16")
+			? new Response("response body", { status: 200 })
+			: new Response("unavailable", { status: 503 }));
+
+		vi.stubGlobal("fetch", fetcher);
+
+		const result = await runExample({ question: "Prioritize reachable sources", investigators: 1 }, fake.backend, projectDirectory, approvalDirectory);
+		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+
+		expect(fetcher).toHaveBeenCalledTimes(16);
+		expect(workflowResult.sources).toEqual([{ title: "Source 16", url: "https://research.example/16", relevance: "Supports the finding." }]);
+		expect(workflowResult.unavailableSources).toHaveLength(15);
+		expect(workflowResult.unavailableSources.every(({ reason }) => reason === "HTTP 503")).toBe(true);
 	});
 
 	it("aborts a source fetch at its five-second timeout", async () => {

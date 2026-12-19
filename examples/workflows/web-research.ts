@@ -1,5 +1,7 @@
 const MAX_INVESTIGATORS = 3;
 const MAX_SOURCES = 15;
+// Check up to twice the output limit so unreachable early sources do not crowd out later valid ones.
+const MAX_SOURCE_CHECKS = 30;
 const MAX_CONCURRENT_CHECKS = 5;
 const SOURCE_TIMEOUT_MS = 5_000;
 const URL_PATTERN = /\b[a-z][a-z\d+.-]*:\/\/[^\s<>"`]+/gi;
@@ -341,7 +343,7 @@ async function checkSources(
 		if (validation.valid && !unique.has(validation.source.url)) {unique.set(validation.source.url, validation.source);}
 	}
 
-	const selected = [...unique.values()].slice(0, MAX_SOURCES);
+	const selected = [...unique.values()].slice(0, MAX_SOURCE_CHECKS);
 	const checks: Array<SourceCheck> = [];
 
 	for (let index = 0; index < selected.length; index += MAX_CONCURRENT_CHECKS) {
@@ -379,7 +381,7 @@ function unavailableSources(
 	const checked = new Map(checks.map((check) => [check.source.url, check]));
 	const seen = new Set<string>();
 	const unavailable: Array<UnavailableSource> = [];
-	let uniqueUrlCount = 0;
+	let reachableUrlCount = 0;
 
 	for (const source of reported) {
 		const validation = validateSource(source);
@@ -398,16 +400,20 @@ function unavailableSources(
 		if (seen.has(url)) {continue;}
 
 		seen.add(url);
-		uniqueUrlCount++;
-
-		if (uniqueUrlCount > MAX_SOURCES) {
-			unavailable.push({ title, url, reason: "source limit exceeded" });
-			continue;
-		}
 
 		const check = checked.get(url);
 
-		if (check !== undefined && !check.reachable) {unavailable.push({ title, url, reason: check.reason ?? "unavailable" });}
+		if (check === undefined) {
+			unavailable.push({ title, url, reason: "source check limit exceeded" });
+			continue;
+		}
+		if (!check.reachable) {
+			unavailable.push({ title, url, reason: check.reason ?? "unavailable" });
+			continue;
+		}
+
+		reachableUrlCount++;
+		if (reachableUrlCount > MAX_SOURCES) {unavailable.push({ title, url, reason: "source limit exceeded" });}
 	}
 
 	return unavailable;
@@ -427,6 +433,10 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 	name: "web-research",
 	description: "Plan bounded, distinct web-research tasks, verify reported URLs, and synthesize a cited report with known gaps.",
 	async run(input, ctx) {
+		if (!process.env.TAVILY_API_KEY?.trim()) {
+			throw new Error("Web research requires TAVILY_API_KEY configured in the extension host.");
+		}
+
 		const question = input?.question;
 		const investigators = input?.investigators ?? MAX_INVESTIGATORS;
 		const followUpRounds = input?.followUpRounds === undefined ? 2 : input.followUpRounds;
@@ -492,23 +502,13 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 		}
 		successfulReports = attempts.flatMap(({ report }) => report === null ? [] : [report]);
 		const reported = successfulReports.flatMap(parseReportedSources);
-		const uniqueSources = new Map<string, CompleteSource>();
-
-		for (const source of reported) {
-			const validation = validateSource(source);
-
-			if (validation.valid && !uniqueSources.has(validation.source.url)) {uniqueSources.set(validation.source.url, validation.source);}
-		}
-
-		const overflowSources = [...uniqueSources.values()].slice(MAX_SOURCES).map((source): SourceCheck => ({ source, reachable: false, reason: "source limit exceeded" }));
 		const checks = await checkSources(reported, ctx.signal);
-		const allChecks = [...checks, ...overflowSources];
-		const reachable = allChecks.flatMap(({ source, reachable: isReachable }) => {
+		const reachable = checks.flatMap(({ source, reachable: isReachable }) => {
 			if (!isReachable) {return [];}
 
 			return [{ title: source.title, url: source.url, relevance: source.relevance }];
-		});
-		const unavailable = unavailableSources(reported, allChecks);
+		}).slice(0, MAX_SOURCES);
+		const unavailable = unavailableSources(reported, checks);
 		const finalReport = (report: string): string => appendResearchContext(appendUnavailableSection(report, unavailable), attempts, evidenceGaps);
 
 		if (reachable.length === 0) {
