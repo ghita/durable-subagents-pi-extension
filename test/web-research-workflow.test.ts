@@ -13,10 +13,15 @@ const SOURCE_END = "--- END SOURCES ---";
 
 const WebResearchResultSchema = Type.Object({
 	question: Type.String(),
-	investigatorsUsed: Type.Number(),
-	followUpPlanningRoundsUsed: Type.Number(),
-	followUpResearchRoundsUsed: Type.Number(),
-	investigatorReports: Type.Array(Type.String()),
+	agentCalls: Type.Array(Type.Object({
+		sequence: Type.Number(),
+		stage: Type.String(),
+		round: Type.Optional(Type.Number()),
+		label: Type.String(),
+		presetId: Type.String(),
+		prompt: Type.String(),
+		response: Type.Union([Type.String(), Type.Null()]),
+	})),
 	sources: Type.Array(Type.Object({ title: Type.String(), url: Type.String(), relevance: Type.String() })),
 	unavailableSources: Type.Array(Type.Object({ title: Type.String(), url: Type.Optional(Type.String()), reason: Type.String() })),
 	report: Type.String(),
@@ -187,10 +192,11 @@ describe("copyable blocking web-research workflow", () => {
 		expect(fake.calls.some(({ options }) => options.label?.includes("planning") || options.label?.includes("investigator") || options.label === "research synthesis")).toBe(false);
 		expect(workflowResult).toEqual({
 			question,
-			investigatorsUsed: 0,
-			followUpPlanningRoundsUsed: 0,
-			followUpResearchRoundsUsed: 0,
-			investigatorReports: [],
+			agentCalls: [expect.objectContaining({
+				sequence: 1,
+				stage: "question-clarity",
+				response: JSON.stringify({ clear: false, missingClarification: clarificationQuestion }),
+			})],
 			sources: [],
 			unavailableSources: [],
 			report: expect.stringContaining("Research cannot proceed because the question is not sufficiently clear"),
@@ -233,7 +239,8 @@ describe("copyable blocking web-research workflow", () => {
 		const investigatorCalls = fake.calls.filter(({ options }) => options.label?.match(/^investigator \d+$/));
 
 		expect(investigatorCalls).toHaveLength(5);
-		expect(workflowResult).toMatchObject({ investigatorsUsed: 5, followUpPlanningRoundsUsed: 0, followUpResearchRoundsUsed: 0 });
+		expect(workflowResult.agentCalls.filter(({ stage }) => stage === "research")).toHaveLength(5);
+		expect(workflowResult.agentCalls.filter(({ stage, round }) => stage === "planning" && round !== 0)).toHaveLength(0);
 	});
 
 	it("preserves successful reports, limits citations to reachable reported URLs, and appends unavailable sources", async () => {
@@ -289,7 +296,8 @@ describe("copyable blocking web-research workflow", () => {
 		expect(fake.calls[3]?.prompt).toContain("Your assigned standalone research task: Investigate limitations and counterevidence");
 		expect(fake.calls[2]?.prompt).not.toBe(fake.calls[3]?.prompt);
 		expect(fake.calls[2]?.prompt).toContain(SOURCE_START);
-		expect(fake.calls[2]?.prompt).toContain("not proof of how a URL was discovered");
+		expect(fake.calls[2]?.prompt).toContain("Every URL cited anywhere in your findings must also appear");
+		expect(fake.calls[2]?.prompt).toContain("source section empty if you cite URLs.");
 		expect(fake.calls[6]?.options).toEqual({ presetId: "review", label: "research synthesis" });
 		expect(fetcher).toHaveBeenCalledTimes(4);
 		expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(sources.slice(0, 4).map(({ url }) => url));
@@ -306,7 +314,10 @@ describe("copyable blocking web-research workflow", () => {
 		expect(fake.calls[6]?.prompt).not.toContain("hallucinated.example");
 		expect(workflowResult).toMatchObject({
 			question: "What is the evidence?",
-			investigatorReports: expect.arrayContaining([expect.stringContaining("Investigator one"), expect.stringContaining("Investigator three")]),
+			agentCalls: expect.arrayContaining([
+				expect.objectContaining({ stage: "research", response: expect.stringContaining("Investigator one found evidence.") }),
+				expect.objectContaining({ stage: "research", response: null }),
+			]),
 			sources: [
 				{ title: "Verified source", url: "https://research.example/one", relevance: "Supports the main finding." },
 				{ title: "Parenthesized URL", url: "https://research.example/source_(one)" },
@@ -342,9 +353,9 @@ describe("copyable blocking web-research workflow", () => {
 
 		const fake = fakeBackend({
 			planReports: [
-				JSON.stringify({ coverageSufficient: false, tasks: ["Task alpha", "Task beta", "Task not scheduled"], evidenceGaps: ["Initial evidence gap"] }),
+				JSON.stringify({ coverageSufficient: false, tasks: ["Task alpha", "Task beta", "Task not scheduled"], evidenceGaps: ["Initial pre-research gap"] }),
 				JSON.stringify({ coverageSufficient: false, tasks: ["Task alpha", "Task gamma"], evidenceGaps: ["Gap after initial findings"] }),
-				JSON.stringify({ coverageSufficient: true, tasks: ["Task delta"], evidenceGaps: ["Unresolved evidence gap"] }),
+				JSON.stringify({ coverageSufficient: true, tasks: ["Task delta"], evidenceGaps: ["Current unresolved evidence gap"] }),
 			],
 			sourceReports: [report, null],
 			synthesis: "Evidence supports a qualified finding: https://research.example/evidence",
@@ -356,6 +367,13 @@ describe("copyable blocking web-research workflow", () => {
 		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
 		const labels = fake.calls.map(({ options }) => options.label);
 		const researchCalls = fake.calls.filter(({ options }) => options.label?.includes("investigator"));
+		expect(workflowResult.agentCalls.map(({ sequence }) => sequence)).toEqual(fake.calls.map((_call, index) => index + 1));
+		expect(workflowResult.agentCalls.map(({ prompt, label, presetId }) => ({ prompt, label, presetId }))).toEqual(
+			fake.calls.map(({ prompt, options }) => ({ prompt, label: options.label, presetId: options.presetId })),
+		);
+		expect(workflowResult.agentCalls.map(({ stage }) => stage)).toEqual([
+			"question-clarity", "planning", "research", "research", "planning", "research", "planning", "synthesis",
+		]);
 		const planningCalls = fake.calls.filter(({ options }) => options.label?.includes("planning"));
 		const synthesisCall = fake.calls.find(({ options }) => options.label === "research synthesis");
 
@@ -370,16 +388,20 @@ describe("copyable blocking web-research workflow", () => {
 		expect(planningCalls[1]?.prompt).toContain("Task beta: FAILED (no report returned)");
 		expect(planningCalls[1]?.prompt).toContain("Alpha findings.");
 		expect(planningCalls[2]?.prompt).toContain("Task gamma: completed successfully");
+		expect(planningCalls[1]?.prompt).toContain("Initial pre-research gap");
+		expect(planningCalls[1]?.prompt).toContain("Set coverageSufficient=false when a material unresolved gap");
 		expect(planningCalls[2]?.prompt).toContain("Gap after initial findings");
 		expect(researchCalls[2]?.prompt).toContain("Your assigned standalone research task: Task gamma");
 		expect(researchCalls[2]?.prompt).not.toContain("Task alpha");
 		expect(synthesisCall?.prompt).toContain("Assigned task: Task beta\nOutcome: FAILED; no report returned");
-		expect(synthesisCall?.prompt).toContain("Initial evidence gap");
-		expect(synthesisCall?.prompt).toContain("Gap after initial findings");
-		expect(synthesisCall?.prompt).toContain("Unresolved evidence gap");
+		expect(synthesisCall?.prompt).not.toContain("Initial pre-research gap");
+		expect(synthesisCall?.prompt).not.toContain("Gap after initial findings");
+		expect(synthesisCall?.prompt).toContain("Current unresolved evidence gap");
 		expect(synthesisCall?.prompt).toContain("Alpha findings.");
 		expect(workflowResult.report).toContain("Known evidence gaps");
-		expect(workflowResult.report).toContain("Unresolved evidence gap");
+		expect(workflowResult.report).toContain("Current unresolved evidence gap");
+		expect(workflowResult.report).not.toContain("Initial pre-research gap");
+		expect(workflowResult.report).not.toContain("Gap after initial findings");
 		expect(workflowResult.report).toContain("No findings were returned for failed research task: Task beta");
 	});
 
@@ -401,7 +423,8 @@ describe("copyable blocking web-research workflow", () => {
 		const defaultRoundsResult = await runExample({ question: "Omitted follow-up count", investigators: 1 }, defaultRounds.backend, projectDirectory, approvalDirectory);
 		const defaultRoundsWorkflowResult = Value.Parse(WebResearchResultSchema, defaultRoundsResult.result);
 		expect(defaultRounds.calls.filter(({ options }) => options.label?.startsWith("follow-up planning"))).toHaveLength(2);
-		expect(defaultRoundsWorkflowResult).toMatchObject({ investigatorsUsed: 3, followUpPlanningRoundsUsed: 2, followUpResearchRoundsUsed: 2 });
+		expect(defaultRoundsWorkflowResult.agentCalls.filter(({ stage }) => stage === "research")).toHaveLength(3);
+		expect(defaultRoundsWorkflowResult.agentCalls.filter(({ stage, round }) => stage === "planning" && (round ?? 0) > 0)).toHaveLength(2);
 		expect(defaultRounds.calls.filter(({ options }) => options.label?.includes("investigator"))).toHaveLength(3);
 
 		const disabled = fakeBackend();
@@ -416,7 +439,8 @@ describe("copyable blocking web-research workflow", () => {
 
 		const noNewTasksResult = await runExample({ question: "No new task remains", investigators: 1, followUpRounds: 3 }, noNewTasks.backend, projectDirectory, approvalDirectory);
 		const noNewTasksWorkflowResult = Value.Parse(WebResearchResultSchema, noNewTasksResult.result);
-		expect(noNewTasksWorkflowResult).toMatchObject({ investigatorsUsed: 1, followUpPlanningRoundsUsed: 1, followUpResearchRoundsUsed: 0 });
+		expect(noNewTasksWorkflowResult.agentCalls.filter(({ stage }) => stage === "research")).toHaveLength(1);
+		expect(noNewTasksWorkflowResult.agentCalls.filter(({ stage, round }) => stage === "planning" && (round ?? 0) > 0)).toHaveLength(1);
 		expect(noNewTasks.calls.filter(({ options }) => options.label?.startsWith("follow-up planning"))).toHaveLength(1);
 		expect(noNewTasks.calls.filter(({ options }) => options.label?.includes("investigator"))).toHaveLength(1);
 
@@ -431,7 +455,8 @@ describe("copyable blocking web-research workflow", () => {
 
 		expect(maximumRounds.calls.filter(({ options }) => options.label?.startsWith("follow-up planning"))).toHaveLength(5);
 		expect(maximumRounds.calls.filter(({ options }) => options.label?.includes("investigator"))).toHaveLength(6);
-		expect(maximumRoundsWorkflowResult).toMatchObject({ investigatorsUsed: 6, followUpPlanningRoundsUsed: 5, followUpResearchRoundsUsed: 5 });
+		expect(maximumRoundsWorkflowResult.agentCalls.filter(({ stage }) => stage === "research")).toHaveLength(6);
+		expect(maximumRoundsWorkflowResult.agentCalls.filter(({ stage, round }) => stage === "planning" && (round ?? 0) > 0)).toHaveLength(5);
 	});
 
 	it("rejects incomplete source entries before fetching them", async () => {
@@ -496,7 +521,7 @@ describe("copyable blocking web-research workflow", () => {
 
 		expect(fake.calls).toHaveLength(4);
 		expect(fake.calls[2]?.options.label).toBe("investigator 1");
-		expect(workflowResult.investigatorReports).toHaveLength(1);
+		expect(workflowResult.agentCalls.filter(({ stage }) => stage === "research")).toHaveLength(1);
 		expect(workflowResult.sources).toEqual([]);
 		expect(workflowResult.unavailableSources).toEqual([
 			expect.objectContaining({ title: "Unavailable", reason: "HTTP 503" }),
