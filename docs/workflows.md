@@ -1,6 +1,6 @@
-# Project-local workflows
+# Workflows
 
-This extension discovers JavaScript and TypeScript workflow modules recursively under the current project's `.agents/workflows/` directory. It does not follow symlinks, and it ignores TypeScript declaration files (`*.d.ts`, `*.d.mts`, and `*.d.cts`).
+This extension discovers JavaScript and TypeScript workflow modules recursively under the current project's `.agents/workflows/` directory and the user's Pi workflow library at `<Pi agent dir>/workflows/`. It does not follow symlinks, and it ignores TypeScript declaration files (`*.d.ts`, `*.d.mts`, and `*.d.cts`).
 
 ## Discover and approve
 
@@ -26,7 +26,11 @@ Because trust is stored separately from prior per-file approvals, folders begin 
 
 The same discovery, trust, and execution implementation is available as [`@ghita-m/agent-workflows`](../packages/agent-workflows/README.md). A Node.js host supplies its project directory, approval-state directory, interactive confirmation callback, and backend; the package does not import Pi or Durable. The Durable-backed private agent implementation and error mapping remain in this extension adapter. The published package README documents the ESM API, run-handle contract, cancellation, and standalone in-memory example.
 
-The extension's `/agents workflows` controls and `agent_workflow` tool both delegate to this package with the same project and approval directories, so they observe identical trust and block state.
+The extension's `/agents workflows` controls and `agent_workflow` tool both delegate project-local discovery and execution to this package with the same project and approval directories, so they observe identical trust and block state.
+
+## User-global workflows
+
+`/agents install` copies packaged workflows into `<Pi agent dir>/workflows/durable-subagents-pi-extension/`. These user-global scripts are listed by `/agents workflows` and can be run with `/agents workflows run <name> [JSON arguments]` from any project without project-folder approval. They run through the current project's agent runtime and context. Existing `.agents/workflows/` approval, block, and reset behavior is unchanged: when the current project folder is approved, a same-name local definition takes precedence; otherwise, the user-global definition remains available. Global workflow files are not overwritten on re-install or package upgrade; delete an installed file and run `/agents install` to install the updated packaged copy.
 
 ## Define and run a workflow
 
@@ -100,11 +104,9 @@ The repository also includes [`examples/workflows/web-research.ts`](../examples/
 
 Before starting any agent work, the workflow checks that `TAVILY_API_KEY` is non-empty in the extension host environment. It checks presence only; it does not validate the key or include its value in agent prompts, workflow results, or logs. If it is missing, the workflow stops with an actionable error. The workflow checks at most 30 unique reported URLs, with at most five concurrent GET requests and a five-second timeout per request, then includes at most 15 reachable sources in synthesis and citations. Unreachable URLs do not consume the 15-source limit. It uses ordinary `fetch` redirect behavior, cancels response bodies after headers, and marks a source reachable only for a final 2xx response. These requests may reach private destinations, including through redirects. Only reachable reported URLs are offered to synthesis as citations, and any other URL in the synthesis is replaced with an omission marker. The returned JSON includes actual usage counters: `investigatorsUsed` counts researcher calls scheduled across all rounds (including calls that return no report); `followUpPlanningRoundsUsed` counts follow-up gap-planning calls made; and `followUpResearchRoundsUsed` counts follow-up rounds that scheduled at least one researcher task. These counts can be lower than the configured limits. The JSON also includes `sources`, `unavailableSources`, investigator reports, and the final report. Workflow code appends a deterministic `Unavailable sources` section; when no sources are reachable, synthesis is skipped. The included [`researcher` preset](../presets/researcher.md) opts into `web_search` and the `durable-subagents-search-method` skill.
 
-To try it in a project:
+To try it from any project:
 
-1. Install the Durable Subagents Pi extension and the `@ghita-m/pi-durable-tools` package. Configure `TAVILY_API_KEY` in the extension host; the host passes the key to the tool package. Install the packaged presets with `/agents install` (or copy `presets/researcher.md` to your Pi agent `agents/` directory). The extension bundles the `durable-subagents-search-method` skill from its `.agents/skills` directory.
-2. Copy `examples/workflows/web-research.ts` to `<project>/.agents/workflows/web-research.ts`.
-3. Run `/agents workflows approve` in that project and confirm. This trusts the entire project workflow folder, including future changes and imports.
-4. Run `/agents workflows run web-research {"question":"What changed in ...?","investigators":2}` or use `agent_workflow` with `action: "run"`, `name: "web-research"`, and equivalent JSON arguments.
+1. Install the Durable Subagents Pi extension and the `@ghita-m/pi-durable-tools` package. Configure `TAVILY_API_KEY` in the extension host; the host passes the key to the tool package. Run `/agents install` to install the packaged presets and user-global `web-research` workflow. (Alternatively, copy `presets/researcher.md` to your Pi agent `agents/` directory.) The extension bundles the `durable-subagents-search-method` skill from its `.agents/skills` directory.
+2. Run `/agents workflows run web-research {"question":"What changed in ...?","investigators":2}` or use `agent_workflow` with `action: "run"`, `name: "web-research"`, and equivalent JSON arguments. No project workflow copy or project-folder approval is needed for the installed global workflow. An approved project-local workflow named `web-research`, if present, takes precedence.
 
 The `investigators` argument must be an integer from one to five (default five), and `followUpRounds` must be an integer from zero to five (default two). The `web_search` tool has no per-run quota, and this example does not set `maxTurns`.
