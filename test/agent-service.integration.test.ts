@@ -6,7 +6,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { AgentDoc, AssistantEntry, createRegistry, defineTask, LiveDoc, UserEntry, Harness, UsageDoc } from '@earendil-works/pi-durable';
+import { AgentDoc, AssistantEntry, createRegistry, defineTask, LiveDoc, UserEntry, Harness, ToolResultEntry, UsageDoc } from '@earendil-works/pi-durable';
 import type { ModelRef, Extension } from '@earendil-works/pi-durable';
 import type { Skill } from "@earendil-works/pi-coding-agent";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
@@ -26,6 +26,8 @@ import { createDurableWorkflowBackend } from "../src/workflows/durable-adapter.t
 import type { AgentPreset, PresetCatalog } from "../src/presets.ts";
 import { PiManagedAgentsDoc, SubagentsDoc } from "../src/agent-state.ts";
 import { SubagentTasksExtension } from "../src/tasks.ts";
+import { createManagedAgentToolsExtension, readManagedAgentExecutionPolicy } from "../src/managed-agent-policy.ts";
+import type { ManagedAgentExecutionPolicy } from "../src/managed-agent-policy.ts";
 
 const directories: Array<string> = [];
 const openHarnesses: Array<Harness> = [];
@@ -65,6 +67,7 @@ async function setup(
 	publicToolsExtension?: Extension,
 	skills: ReadonlyArray<Skill> = [],
 	scriptedResponses?: Array<AssistantMessage>,
+	executionPolicy: ManagedAgentExecutionPolicy = readManagedAgentExecutionPolicy(undefined),
 ) {
 	const directory = await mkdtemp(join(tmpdir(), "durable-subagents-integration-"));
 	directories.push(directory);
@@ -79,7 +82,9 @@ async function setup(
 	const models = createModels();
 	models.setProvider(faux.provider);
 	const durableRegistry = createRegistry();
+	const managedAgentToolsExtension = createManagedAgentToolsExtension(executionPolicy);
 	durableRegistry.install(CodingTools);
+	durableRegistry.install(managedAgentToolsExtension);
 
 	if (codemodeExtension !== undefined) {durableRegistry.install(codemodeExtension);}
 
@@ -142,11 +147,13 @@ async function setup(
 		codemodeExtension,
 		toolRegistry: new ToolRegistry([CodingTools, ...(publicToolsExtension === undefined ? [] : [publicToolsExtension])]),
 		skills,
+		executionPolicy,
+		managedAgentToolsExtension,
 	});
 
 	harness.resume();
 
-	return { service, harness, root, modelRegistry, find, hasConfiguredAuth, model, directory, faux, models, durableRegistry, cwd, parentModel, presets };
+	return { service, harness, root, modelRegistry, find, hasConfiguredAuth, model, directory, faux, models, durableRegistry, cwd, parentModel, presets, executionPolicy, managedAgentToolsExtension };
 }
 
 describe("AgentService durable lifecycle", () => {
@@ -390,6 +397,82 @@ describe("AgentService durable lifecycle", () => {
 		await harness.abortTask(queuedTaskId, BACKGROUND_CONTEXT);
 		await harness.waitForTask(queuedTaskId, BACKGROUND_CONTEXT);
 		expect((await service.herdrDisplayAgents())[0]?.active).toBe(false);
+	});
+
+	it("bounds named and workflow-private runs and settles timeout/turn-limit reports", async () => {
+		const preset: AgentPreset = {
+			id: "bounded",
+			description: "A preset with an explicit run bound.",
+			instructions: "Use the available tools and report the result.",
+			tools: ["read", "bash"],
+			maxTurns: 1,
+		};
+
+		const presets: PresetCatalog = { entries: new Map([[preset.id, { preset }]]), valid: new Map([[preset.id, preset]]) };
+		const executionPolicy: ManagedAgentExecutionPolicy = { maxTurns: 9, bashTimeoutSeconds: 0.1, bashMaxTimeoutSeconds: 0.2 };
+		const { service, harness, root, faux, directory } = await setup([], 100_000, presets, undefined, undefined, undefined, [], undefined, executionPolicy);
+
+		expect((await root.agent(BACKGROUND_CONTEXT))?.maxTurns).toBeUndefined();
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("bash", { command: "sleep 5 & echo childpid=$!; wait", timeout: 120_000 }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("This answer must not be requested after turn_limit."),
+		]);
+		const startedAt = Date.now();
+		const named = await service.spawn("bounded-named", preset.id, "Run a Bash command that cannot finish quickly.");
+		await harness.waitForTask(named.reporterTaskId, BACKGROUND_CONTEXT);
+		expect(Date.now() - startedAt).toBeLessThan(3000);
+		expect(await harness.snapshot(AgentDoc, named.conversationId, BACKGROUND_CONTEXT)).toMatchObject({ maxTurns: 1 });
+		expect(await service.waitForReport(named)).toMatchObject({ text: "The request ended without an answer (turn_limit)." });
+		const namedConversation = await harness.conversation(named.conversationId, BACKGROUND_CONTEXT);
+		const namedEntries = await namedConversation?.entries({ order: "ascending" }, 100, undefined, BACKGROUND_CONTEXT);
+		const bashResult = namedEntries?.items.find(ToolResultEntry.is)?.model?.[0];
+
+		const bashResultText = bashResult?.role === "toolResult"
+			? bashResult.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n")
+			: "";
+
+		expect(bashResult?.role === "toolResult" && bashResult.isError).toBe(true);
+		expect(bashResultText).toContain("Command timed out after 0.2 seconds");
+		const childPid = Number(bashResultText.match(/childpid=(\d+)/)?.[1]);
+		expect(Number.isInteger(childPid) && childPid > 0).toBe(true);
+		expect(() => process.kill(childPid, 0)).toThrow();
+
+		const projectDirectory = join(directory, "workflow-project");
+		const agentDirectory = join(directory, "workflow-agent");
+		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+		await mkdir(workflowDirectory, { recursive: true });
+		await mkdir(agentDirectory, { recursive: true });
+		await writeFile(join(workflowDirectory, "bounded.js"), [
+			"export default defineWorkflow({",
+			"  name: 'bounded-workflow', description: 'Wait for a bounded private run.',",
+			"  run(_input, ctx) { return ctx.agent('Bound the private request.', { presetId: 'bounded', label: 'bounded worker' }); },",
+			"});",
+		].join("\n"), "utf8");
+		await writeFile(join(agentDirectory, "project-workflow-trust.json"), JSON.stringify({
+			version: 1,
+			projects: { [projectDirectory]: "trusted" },
+		}), "utf8");
+
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("read", { path: "README.md" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("This private answer must not be requested after turn_limit."),
+		]);
+
+		const outcome = await runAvailableWorkflow({
+			cwd: projectDirectory,
+			agentDirectory,
+			globalWorkflowDirectory: join(agentDirectory, "workflows"),
+			host: { backend: createDurableWorkflowBackend(service) },
+			workflowName: "bounded-workflow",
+		});
+
+		expect(JSON.stringify(outcome.result)).toContain("turn_limit");
+		const privateConversationId = (await harness.snapshot(SubagentsDoc, root.id, BACKGROUND_CONTEXT))?.workflowPrivateConversations?.at(-1);
+		expect(privateConversationId).toBeDefined();
+
+		if (privateConversationId !== undefined) {
+			expect(await harness.snapshot(AgentDoc, privateConversationId, BACKGROUND_CONTEXT)).toMatchObject({ maxTurns: 1 });
+		}
 	});
 
 	it("captures request-local tool activity when a child submission ends unanswered", async () => {
@@ -818,7 +901,7 @@ describe("AgentService durable lifecycle", () => {
 		expect(config).toMatchObject({ model: parentModel, thinkingLevel: "off" });
 		expect(config?.tools).toBeUndefined();
 		expect(config?.modelTools).toBeUndefined();
-		expect(agent?.extensions.map((extension) => extension.name)).toEqual(["coding-tools"]);
+		expect(agent?.extensions.map((extension) => extension.name)).toEqual(["coding-tools", "managed-agent-execution-policy"]);
 		expect(agent?.tools.map((tool) => tool.name)).toEqual(["read", "write", "edit", "bash"]);
 	});
 
@@ -950,7 +1033,7 @@ describe("AgentService durable lifecycle", () => {
 		const agent = await child?.agent(BACKGROUND_CONTEXT);
 
 		expect(codemodeExtension.tools?.map((tool) => tool.name)).toEqual(["codemode"]);
-		expect(agent?.extensions.map((extension) => extension.name)).toEqual(["coding-tools", "codemode"]);
+		expect(agent?.extensions.map((extension) => extension.name)).toEqual(["coding-tools", "codemode", "managed-agent-execution-policy"]);
 		expect(agent?.tools.map((tool) => tool.name)).toEqual(["read", "bash", "codemode"]);
 		expect(agent?.callable.map((tool) => tool.name)).toEqual(["read", "bash"]);
 		const config = await harness.snapshot(AgentDoc, spawned.conversationId, BACKGROUND_CONTEXT);
@@ -1334,7 +1417,7 @@ Keep the exact source URL and qualify unsupported findings.
 
 		const presets: PresetCatalog = { entries: new Map([[pinnedPreset.id, { preset: pinnedPreset }]]), valid: new Map([[pinnedPreset.id, pinnedPreset]]) };
 		const setupResult = await setup([slowAnswer], 1, presets);
-		const { service, harness, faux, models, durableRegistry, cwd, directory, modelRegistry, parentModel } = setupResult;
+		const { service, harness, faux, models, durableRegistry, cwd, directory, modelRegistry, parentModel, executionPolicy, managedAgentToolsExtension } = setupResult;
 		const spawned = await service.spawn("resumable", undefined, "Keep working across restart.");
 		const pinned = await service.spawn("pinned-agent", pinnedPreset.id, "Keep this agent pinned across restart.");
 		await service.stop("pinned-agent");
@@ -1386,6 +1469,8 @@ Keep the exact source URL and qualify unsupported findings.
 			parentModel: refreshedParent,
 			parentThinking: "high",
 			toolRegistry: new ToolRegistry([CodingTools]),
+			executionPolicy,
+			managedAgentToolsExtension,
 		});
 
 		expect(await root.agent(BACKGROUND_CONTEXT)).toMatchObject({ model: parentModel, thinkingLevel: "off" });

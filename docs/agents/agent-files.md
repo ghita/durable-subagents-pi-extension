@@ -64,9 +64,13 @@ The supported names are `read`, `write`, `edit`, and `bash`. Listing tools is an
 
 `codemode` is an optional boolean. When `true`, the managed agent receives Pi Durable's Code Mode tool, which can compose calls only to the tools enabled for that preset. It does not expand the preset's `tools` allowlist. Code Mode's `models.*` helpers are disabled for managed agents. Omit the field or set it to `false` to disable Code Mode.
 
+### Optional `maxTurns`
+
+`maxTurns` is an optional positive integer that overrides `durableSubagents.maxTurns` for newly spawned agents using this preset. It limits Durable model/tool rounds in each run, not the agent's lifetime or elapsed wall-clock time; the tool calls in the last allowed round still execute before the run ends unanswered with `turn_limit`.
+
 ### Unsupported fields and validation
 
-Only `name`, `description`, `tools`, `model`, `codemode`, and one of `effort` or `thinking` are supported. Unknown frontmatter fields are errors; Claude-specific options such as `disallowedTools`, `permissionMode`, `hooks`, or `mcpServers` are not silently ignored. Malformed frontmatter, missing required fields, invalid values, duplicate IDs, and an empty instruction body must produce clear preset errors and must not silently broaden tool access or substitute another model.
+Only `name`, `description`, `tools`, `model`, `codemode`, `maxTurns`, and one of `effort` or `thinking` are supported. Unknown frontmatter fields are errors; Claude-specific options such as `disallowedTools`, `permissionMode`, `hooks`, or `mcpServers` are not silently ignored. Malformed frontmatter, missing required fields, invalid values, duplicate IDs, and an empty instruction body must produce clear preset errors and must not silently broaden tool access or substitute another model.
 
 The field names follow Claude Code's custom-subagent convention, but this is not full value/runtime compatibility. In particular, tool names are Pi-specific; `provider/model-id` is Pi-specific; and Pi's `effort: inherit`, `off`, and `minimal` values are outside Claude Code's documented effort values.
 

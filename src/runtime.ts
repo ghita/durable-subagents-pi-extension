@@ -25,6 +25,7 @@ import type { OptInTelemetry } from './telemetry.ts';
 import { appendManagedModelUsage } from "./usage-accounting.ts";
 import { createCoalescingDrain } from "./coalescing-drain.ts";
 import { formatSkillCollisionWarnings } from "./skill-collisions.ts";
+import { createManagedAgentToolsExtension, readManagedAgentExecutionPolicy } from "./managed-agent-policy.ts";
 
 export { durableDatabasePath, requireSessionFile } from "./storage-path.ts";
 
@@ -41,7 +42,7 @@ export interface ManagedRuntimeContext {
 export interface ManagedRuntimePi {
 	sendMessage<T = unknown>(message: Pick<CustomMessageEntry<T>, "customType" | "content" | "display" | "details">, options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" }): void;
 	getThinkingLevel(): NonNullable<ExtensionContext["thinkingLevel"]>;
-	getSettings?(): { skills?: ReadonlyArray<string> };
+	getSettings?(): { skills?: ReadonlyArray<string>; durableSubagents?: unknown };
 }
 
 export interface ManagedSessionRuntime {
@@ -110,7 +111,10 @@ export async function openManagedSessionRuntime(
 		const cwd = context.cwd;
 		const agentDir = getAgentDir();
 		const presets = await loadPresetCatalog(agentDir);
-		const configuredSkillPaths = pi.getSettings?.().skills ?? [];
+		const extensionSettings = pi.getSettings?.();
+		const configuredSkillPaths = extensionSettings?.skills ?? [];
+		const executionPolicy = readManagedAgentExecutionPolicy(extensionSettings);
+		const managedAgentToolsExtension = createManagedAgentToolsExtension(executionPolicy);
 		const skillLoad = loadSkills({ cwd, agentDir, skillPaths: [...configuredSkillPaths], includeDefaults: true });
 		const skillConflictMessages = formatSkillCollisionWarnings(skillLoad.diagnostics);
 
@@ -141,7 +145,7 @@ export async function openManagedSessionRuntime(
 			storage,
 			models: modelBridge,
 			rootAgent: { model: parentModel, thinkingLevel: parentThinking, extensions: [CodingTools] },
-			extensions: [publicToolsExtension],
+			extensions: [publicToolsExtension, managedAgentToolsExtension],
 			env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? cwd }),
 			cwd,
 		};
@@ -164,6 +168,8 @@ export async function openManagedSessionRuntime(
 			codemodeExtension: managedDurable.extensions.codeMode,
 			toolRegistry: new ToolRegistry([managedDurable.extensions.codingTools, ...managedDurable.extensions.additional]),
 			skills,
+			executionPolicy,
+			managedAgentToolsExtension,
 		});
 
 		await service.initialize();
