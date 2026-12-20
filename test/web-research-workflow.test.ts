@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { createWorkflowManager } from "@ghita-m/agent-workflows";
@@ -144,33 +144,37 @@ afterEach(async () => {
 });
 
 describe("copyable blocking web-research workflow", () => {
-	beforeEach(() => {vi.stubEnv("TAVILY_API_KEY", "test-tavily-key");});
+	it("keeps the shipped Tavily setup without duplicating the workflow's source format in the preset", async () => {
+		const preset = await readFile(new URL("../presets/researcher.md", import.meta.url), "utf8");
 
-	it("requires the Tavily key before starting any agent work", async () => {
-		const { projectDirectory, approvalDirectory } = await approvedExample();
-		const fake = fakeBackend();
-		vi.stubEnv("TAVILY_API_KEY", "");
-
-		await expect(runExample({ question: "Research a topic" }, fake.backend, projectDirectory, approvalDirectory))
-			.rejects.toThrow("Web research requires TAVILY_API_KEY configured in the extension host.");
-		expect(fake.calls).toEqual([]);
+		expect(preset).toContain("tools: [web_search]");
+		expect(preset).toContain("skills: [durable-subagents-search-method]");
+		expect(preset).toContain("configured search tools and skills");
+		expect(preset).not.toContain(SOURCE_START);
+		expect(preset).not.toContain(SOURCE_END);
 	});
 
-	it("checks only key presence and never includes the key in agent prompts or workflow output", async () => {
+	it("does not preflight Tavily credentials and defers search method to the researcher preset", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
 
 		const fake = fakeBackend({
 			planReports: [JSON.stringify({ coverageSufficient: false, tasks: ["Investigate the topic"], evidenceGaps: [] })],
 		});
 
-		const testSecret = "test-tavily-secret-value";
-		vi.stubEnv("TAVILY_API_KEY", testSecret);
+		vi.stubEnv("TAVILY_API_KEY", "");
 
 		const result = await runExample({ question: "Research a topic", investigators: 1, followUpRounds: 0 }, fake.backend, projectDirectory, approvalDirectory);
+		const investigatorCall = fake.calls.find(({ options }) => options.label === "investigator 1");
 
-		expect(fake.calls.length).toBeGreaterThan(0);
-		expect(fake.calls.every(({ prompt }) => !prompt.includes(testSecret))).toBe(true);
-		expect(JSON.stringify(result.result)).not.toContain(testSecret);
+		expect(fake.calls.map(({ options }) => options.label)).toEqual([
+			"research question clarity", "research planning", "investigator 1",
+		]);
+		expect(investigatorCall?.options.presetId).toBe("researcher");
+		expect(investigatorCall?.prompt).toContain("search tools and skills configured in the researcher");
+		expect(investigatorCall?.prompt).toContain("report that limitation clearly");
+		expect(investigatorCall?.prompt).not.toContain("web_search");
+		expect(investigatorCall?.prompt).not.toContain("durable-subagents-search-method");
+		expect(result.result).toBeDefined();
 	});
 
 	it("stops before planning when the question needs clarification", async () => {

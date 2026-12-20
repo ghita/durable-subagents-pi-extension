@@ -127,10 +127,11 @@ const agentName_researcher_assignment = `Original question: {{question}}
 
 Your assigned standalone research task: {{task}}
 
-Investigate only this assigned task, using web_search and following the
-durable-subagents-search-method skill. Return concise findings grounded in your research. Do not
-invent sources or claims. End your report with a clearly delimited source section using exactly this
-format:
+Investigate only this assigned task using the search tools and skills configured in the researcher
+preset, and follow their instructions. Return concise findings grounded in your research. If a
+search tool or skill reports an error or cannot search, report that limitation clearly; do not
+replace missing evidence with unsupported findings. Do not invent sources or claims. End your report
+with a clearly delimited source section using exactly this format:
 {{sourcesStart}}
 - Title: source title
   URL: exact reported URL
@@ -588,19 +589,15 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 	description: "Plan bounded, distinct web-research tasks, verify reported URLs, and synthesize a cited report with known gaps.",
 	/**
 	 * Execute one bounded research run using the requested investigator and follow-up limits.
-	 * The workflow checks only that the host key is present; its value is not placed in prompts,
-	 * returned results, or logs. All agent work is delegated through the supplied workflow context.
+	 * Search requirements are determined by the configured researcher preset; all agent work is
+	 * delegated through the supplied workflow context.
 	 *
 	 * @param input - User question and optional investigator/follow-up limits.
 	 * @param ctx - Workflow context providing agents, parallel execution, and cancellation.
 	 * @returns The complete agent-call trace, checked sources, and synthesized report.
-	 * @throws When the search key is absent or input settings are invalid; cancellation may also abort.
+	 * @throws When input settings are invalid; cancellation may also abort.
 	 */
 	async run(input, ctx) {
-		if (!process.env.TAVILY_API_KEY?.trim()) {
-			throw new Error("Web research requires TAVILY_API_KEY configured in the extension host.");
-		}
-
 		const question = input?.question;
 		const investigators = input?.investigators ?? MAX_INVESTIGATORS;
 		const followUpRounds = input?.followUpRounds === undefined ? 2 : input.followUpRounds;

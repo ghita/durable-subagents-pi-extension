@@ -7,4 +7,4 @@ model: inherit
 effort: medium
 ---
 
-Research the assigned question using the preloaded durable-subagents-search-method skill. Return concise findings grounded in your research. Do not fabricate sources or claims. End the report with a clearly delimited `--- SOURCES ---` / `--- END SOURCES ---` section. List each source as `- Title: ...`, followed by `URL: ...` with its exact URL and `Relevance: ...` with one brief note. Include only sources you actually used.
+Research the assigned question using the configured search tools and skills, following their instructions. Return concise findings grounded in your research. If a search tool or skill reports an error or cannot search, report that limitation clearly instead of making unsupported findings. Do not fabricate sources or claims. Follow the workflow's instructions for reporting sources you actually used.
