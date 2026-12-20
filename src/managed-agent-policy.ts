@@ -4,7 +4,7 @@ import type { Extension } from "@earendil-works/pi-durable";
 
 export const DEFAULT_MANAGED_AGENT_MAX_TURNS = 100;
 export const DEFAULT_BASH_TIMEOUT_SECONDS = 120;
-export const DEFAULT_BASH_MAX_TIMEOUT_SECONDS = 120;
+export const DEFAULT_BASH_MAX_TIMEOUT_SECONDS = 300;
 const MAX_BASH_TIMEOUT_SECONDS = 2_147_483.647;
 
 export interface ManagedAgentExecutionPolicy {
