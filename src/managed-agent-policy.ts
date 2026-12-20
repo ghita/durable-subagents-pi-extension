@@ -27,8 +27,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: The caller passes raw settings values and validates their runtime representation here.
 function positiveNumber(value: unknown, key: string, integer: boolean): number {
 	// oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: Extension settings are external values; reject non-number JSON values before applying numeric policy.
-	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || (integer && !Number.isInteger(value))) {
-		const expected = integer ? "a positive integer" : "a finite number greater than zero";
+	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || (integer && !Number.isSafeInteger(value))) {
+		const expected = integer ? "a positive safe integer" : "a finite number greater than zero";
 		throw new TypeError(`Pi setting "durableSubagents.${key}" must be ${expected}.`);
 	}
 

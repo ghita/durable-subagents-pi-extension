@@ -184,8 +184,8 @@ export function parseAgentPreset(markdown: string): AgentPreset {
 		skills = settings.skills;
 	}
 
-	if (Object.hasOwn(settings, "maxTurns") && (!Value.Check(Type.Integer(), settings.maxTurns) || settings.maxTurns < 1)) {
-		throw new Error('"maxTurns" must be an integer greater than zero');
+	if (Object.hasOwn(settings, "maxTurns") && (!Value.Check(Type.Integer(), settings.maxTurns) || !Number.isSafeInteger(settings.maxTurns) || settings.maxTurns < 1)) {
+		throw new Error('"maxTurns" must be a safe integer greater than zero');
 	}
 
 	if (Object.hasOwn(settings, "codemode") && !Value.Check(BOOLEAN_SCHEMA, settings.codemode)) {
@@ -220,7 +220,7 @@ export function parseAgentPreset(markdown: string): AgentPreset {
 
 	if (thinking !== undefined) {preset.thinking = thinking;}
 
-	if (Value.Check(Type.Integer(), settings.maxTurns) && settings.maxTurns >= 1) {preset.maxTurns = settings.maxTurns;}
+	if (Value.Check(Type.Integer(), settings.maxTurns) && Number.isSafeInteger(settings.maxTurns) && settings.maxTurns >= 1) {preset.maxTurns = settings.maxTurns;}
 
 	if (Value.Check(BOOLEAN_SCHEMA, settings.codemode)) {preset.codemode = settings.codemode;}
 

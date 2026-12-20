@@ -17,6 +17,8 @@ describe("managed-agent execution policy", () => {
 		expect(readManagedAgentExecutionPolicy({ durableSubagents: { maxTurns: 8, bashTimeoutSeconds: 30, bashMaxTimeoutSeconds: 45 } }))
 			.toEqual({ maxTurns: 8, bashTimeoutSeconds: 30, bashMaxTimeoutSeconds: 45 });
 		expect(() => readManagedAgentExecutionPolicy({ durableSubagents: { maxTurns: 0 } })).toThrow(/maxTurns/);
+		expect(() => readManagedAgentExecutionPolicy({ durableSubagents: { maxTurns: 9_007_199_254_740_992 } }))
+			.toThrow(/maxTurns.*positive safe integer/);
 		expect(() => readManagedAgentExecutionPolicy({ durableSubagents: { bashTimeoutSeconds: Infinity } })).toThrow(/bashTimeoutSeconds/);
 		expect(() => readManagedAgentExecutionPolicy({ durableSubagents: null })).toThrow(/must be an object/);
 	});

@@ -56,6 +56,8 @@ describe("agent presets", () => {
 		expect(parseAgentPreset(validDefinition("bounded", "maxTurns: 7\n")).maxTurns).toBe(7);
 		expect(() => parseAgentPreset(validDefinition("zero-turns", "maxTurns: 0\n"))).toThrow(/maxTurns.*integer greater than zero/);
 		expect(() => parseAgentPreset(validDefinition("fractional-turns", "maxTurns: 1.5\n"))).toThrow(/maxTurns.*integer greater than zero/);
+		expect(() => parseAgentPreset(validDefinition("unsafe-turns", "maxTurns: 9007199254740992\n")))
+			.toThrow(/maxTurns.*safe integer greater than zero/);
 	});
 
 	it("accepts the codemode opt-in and rejects non-boolean values", () => {
