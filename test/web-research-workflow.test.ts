@@ -309,6 +309,8 @@ describe("copyable blocking web-research workflow", () => {
 		expect(fake.calls[3]?.prompt).toContain("Your assigned standalone research task: Investigate limitations and counterevidence");
 		expect(fake.calls[2]?.prompt).not.toBe(fake.calls[3]?.prompt);
 		expect(fake.calls[2]?.prompt).toContain(SOURCE_START);
+		expect(fake.calls[2]?.prompt).toContain(SOURCE_END);
+		expect(fake.calls[2]?.prompt).toContain("including the space before the final dashes");
 		expect(fake.calls[2]?.prompt).toContain("Every URL cited anywhere in your findings must also appear");
 		expect(fake.calls[2]?.prompt).toContain("source section empty if you cite URLs.");
 		expect(fake.calls[6]?.options).toEqual({ presetId: "review", label: "research synthesis" });

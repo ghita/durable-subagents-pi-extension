@@ -133,7 +133,10 @@ refine them only when results leave a material gap. Read the titles, snippets, a
 the search method, preserve exact URLs, and ground claims in actual results. Any query-count advice
 is guidance, not a quota. If a search tool or skill reports an error or cannot search, report that
 limitation clearly; do not replace missing evidence with unsupported findings. Do not invent URLs,
-sources, or claims. End your report with a clearly delimited source section using exactly this format:
+sources, or claims. End your report with a clearly delimited source section. Copy both delimiter
+lines below verbatim, each on its own line. Whitespace is significant: the closing line must exactly
+match "{{sourcesEnd}}", including the space before the final dashes. Do not remove or add spaces, or
+add quotation marks around the delimiter in your report.
 {{sourcesStart}}
 - Title: source title
   URL: exact reported URL
