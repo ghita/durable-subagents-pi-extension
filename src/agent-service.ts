@@ -15,6 +15,8 @@ import type { PiManagedAgentMetadata, PiManagedAgentsState } from './agent-state
 import { validateAgentName } from "./names.ts";
 import { collectManagedModelUsage } from "./usage-accounting.ts";
 import type { ManagedModelUsage } from "./usage-accounting.ts";
+import { managedAgentMaxTurns } from "./managed-agent-policy.ts";
+import type { ManagedAgentExecutionPolicy } from "./managed-agent-policy.ts";
 
 export interface AgentSummary extends RuntimeAgentSummary { presetId: string | null }
 
@@ -40,6 +42,8 @@ export interface AgentServiceOptions {
 	codemodeExtension?: Extension;
 	toolRegistry: ToolRegistry;
 	skills?: ReadonlyArray<Skill>;
+	executionPolicy: ManagedAgentExecutionPolicy;
+	managedAgentToolsExtension: Extension;
 }
 
 function skillInstructions(preset: AgentPreset, availableSkills: ReadonlyArray<Skill>): Promise<string> {
@@ -111,6 +115,8 @@ export class AgentService {
 	readonly #codemodeExtension?: Extension;
 	readonly #toolRegistry: ToolRegistry;
 	readonly #skills: ReadonlyArray<Skill>;
+	readonly #executionPolicy: ManagedAgentExecutionPolicy;
+	readonly #managedAgentToolsExtension: Extension;
 	readonly #runtime: ManagedAgentService;
 
 	constructor(options: AgentServiceOptions) {
@@ -120,6 +126,8 @@ export class AgentService {
 		this.#codemodeExtension = options.codemodeExtension;
 		this.#toolRegistry = options.toolRegistry;
 		this.#skills = options.skills ?? [];
+		this.#executionPolicy = options.executionPolicy;
+		this.#managedAgentToolsExtension = options.managedAgentToolsExtension;
 		this.#runtime = new ManagedAgentService({ harness: options.harness, root: options.root, cwd: options.cwd,
 			models: createPiModelBridge(options.modelRegistry), telemetry: options.telemetry });
 	}
@@ -218,13 +226,19 @@ export class AgentService {
 			extensions.push(this.#codemodeExtension);
 		}
 
+		if (tools === undefined || tools.some(({ name }) => name === "bash")) {
+			extensions.push(this.#managedAgentToolsExtension);
+		}
+
+		const maxTurns = managedAgentMaxTurns(this.#executionPolicy, preset?.maxTurns);
+
 		return preset === undefined
 			? tools === undefined
-				? { extensions, model, thinkingLevel }
-				: { extensions, model, thinkingLevel, tools, modelTools: tools }
+				? { extensions, model, thinkingLevel, maxTurns }
+				: { extensions, model, thinkingLevel, maxTurns, tools, modelTools: tools }
 			: tools === undefined
-				? { extensions, model, thinkingLevel, instructions }
-				: { extensions, model, thinkingLevel, instructions, tools, modelTools: tools };
+				? { extensions, model, thinkingLevel, maxTurns, instructions }
+				: { extensions, model, thinkingLevel, maxTurns, instructions, tools, modelTools: tools };
 	}
 
 	async #spawnSelected({ preset, presetId, baseName }: PresetSelection, message: string): Promise<SpawnResult> {

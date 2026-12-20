@@ -163,6 +163,24 @@ Reports are extension-authored custom steering messages, not user commands. When
 
 Named-agent status remains scoped to registered managed agents; workflow-private agents stay absent from `/agents list`, `status`, and other management actions. `/agents stats` includes named managed-agent usage plus a grouped `Workflow-private` row, while excluding the main Pi conversation. `/agents usage` reports model-response usage from the current Pi transcript, grouped by main agent, named managed agent, or workflow-private agents and then provider/model. Private conversation ownership is recorded atomically with child/task creation in the session's Durable sidecar, and usage is recovered from child conversation entries rather than report delivery. The session footer and `/agents usage` include the appended named/private model-response usage. Usage includes input, output, reasoning, image-output, cache-read/cache-write (including 1-hour cache writes), total tokens, and the corresponding cost categories. Each scope also shows `CH` (cache-read divided by input + cache-read + cache-write). Compaction, branch-summary, and tool-result usage is shown separately as session maintenance when the transcript records it. Usage cost uses the best available provider-reported or model-catalog value, so aggregate costs may mix those sources.
 
+### Managed-agent execution limits
+
+Every newly spawned named or workflow-private agent is configured with a finite Durable turn limit and a bounded Bash command timeout. These limits apply only to child agents, never the outer Pi conversation. Configure the extension-specific values in Pi's effective `~/.pi/agent/settings.json` or project `.pi/settings.json`:
+
+```json
+{
+  "durableSubagents": {
+    "maxTurns": 100,
+    "bashTimeoutSeconds": 120,
+    "bashMaxTimeoutSeconds": 120
+  }
+}
+```
+
+`maxTurns` is a positive integer number of model/tool rounds **per run** (default `100`); a preset may override it with its own positive-integer `maxTurns`. A run that reaches the limit ends unanswered with a `turn_limit` outcome and a clear no-answer report. This is not a wall-clock limit or a lifetime cap: the final round's tools still execute.
+
+`bashTimeoutSeconds` and `bashMaxTimeoutSeconds` are positive finite durations in **seconds**, both defaulting to `120`. The first supplies the timeout if the model omits one; the second is a hard cap on model-requested Bash timeouts. Shorter valid requested timeouts are preserved. An expired command is terminated and returned as a normal tool error. The Bash timeout bounds one command, while `maxTurns` bounds repeated model/tool rounds; both are needed because a turn limit does not interrupt an already-running command. Invalid settings fail managed runtime initialization with the setting name and expected value. Settings are read from Pi's effective settings when the managed runtime opens and apply to newly spawned agents.
+
 ### Presets
 
 Presets are user-global Markdown files discovered recursively under:
@@ -187,7 +205,7 @@ Search the project and return a concise summary with file references.
 
 `name`, `description`, and either `effort` or Pi-native `thinking` are required. `model` is optional and defaults to the parent model; it also accepts `inherit` or `provider/model-id`. Explicit model references must resolve through Pi's model registry and configured provider authentication. `effort` (or its `thinking` alias) accepts `inherit` or `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` (mapped to Pi's thinking level). Inherited model and effort follow later parent changes; explicit values remain fixed for existing agents.
 
-`tools` is optional and Pi-specific. Supported durable-native tools are `read`, `write`, `edit`, and `bash`; an explicit list (including an empty list) is an exact allowlist. If omitted, all four tools are available. Claude Code tool names and Claude-only settings are not supported. Unknown frontmatter fields, malformed definitions, duplicate IDs, invalid settings, and empty instruction bodies are reported as preset errors and never silently broaden tool access or substitute another model. The `/agents presets` listing includes each description and its available tools; the main agent receives the descriptions to help it select a useful preset.
+`tools` is optional and Pi-specific. Supported durable-native tools are `read`, `write`, `edit`, and `bash`; an explicit list (including an empty list) is an exact allowlist. If omitted, all four tools are available. Optional `maxTurns` overrides the extension-wide managed-agent turn limit for this preset and must be a positive integer. Claude Code tool names and Claude-only settings are not supported. Unknown frontmatter fields, malformed definitions, duplicate IDs, invalid settings, and empty instruction bodies are reported as preset errors and never silently broaden tool access or substitute another model. The `/agents presets` listing includes each description and its available tools; the main agent receives the descriptions to help it select a useful preset.
 
 Preset files are read and cached when the extension loads. Changes apply to new agents after Pi `/reload`; they do not rewrite existing agents.
 

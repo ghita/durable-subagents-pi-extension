@@ -17,6 +17,7 @@ import { SubagentsDoc } from "../src/agent-state.ts";
 import { HerdrAgentMonitor } from '../src/herdr-monitor.ts';
 import type { HerdrApi } from '../src/herdr-monitor.ts';
 import { SubagentTasksExtension } from "../src/tasks.ts";
+import { createManagedAgentToolsExtension, readManagedAgentExecutionPolicy } from "../src/managed-agent-policy.ts";
 
 it("real Durable work yields its display while its completed report is still pending; unchanged refreshes do not write the root", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "durable-herdr-integration-"));
@@ -25,7 +26,10 @@ it("real Durable work yields its display while its completed report is still pen
 	const models = createModels();
 	models.setProvider(faux.provider);
 	const registry = createRegistry();
+	const executionPolicy = readManagedAgentExecutionPolicy(undefined);
+	const managedAgentToolsExtension = createManagedAgentToolsExtension(executionPolicy);
 	registry.install(CodingTools);
+	registry.install(managedAgentToolsExtension);
 	registry.install(SubagentTasksExtension);
 	const cwd = process.cwd();
 
@@ -59,6 +63,8 @@ it("real Durable work yields its display while its completed report is still pen
 			modelRegistry,
 			parentModel, parentThinking: "off",
 			toolRegistry: new ToolRegistry([CodingTools]),
+			executionPolicy,
+			managedAgentToolsExtension,
 		});
 
 		feed = new ManagedAgentActivityFeed(harness, service);

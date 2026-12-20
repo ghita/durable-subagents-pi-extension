@@ -15,6 +15,7 @@ export interface AgentPreset {
 	skills?: ReadonlyArray<string>;
 	model?: { provider: string; modelId: string };
 	thinking?: ModelThinkingLevel;
+	maxTurns?: number;
 	codemode?: boolean;
 }
 
@@ -43,6 +44,7 @@ const PRESET_SETTINGS_SCHEMA = Type.Object({
 	model: Type.Optional(Type.Unknown()),
 	effort: Type.Optional(Type.Unknown()),
 	thinking: Type.Optional(Type.Unknown()),
+	maxTurns: Type.Optional(Type.Unknown()),
 	tools: Type.Optional(Type.Unknown()),
 	skills: Type.Optional(Type.Unknown()),
 	codemode: Type.Optional(Type.Unknown()),
@@ -52,7 +54,7 @@ const STRING_SCHEMA = Type.String();
 const STRING_ARRAY_SCHEMA = Type.Array(Type.String());
 const BOOLEAN_SCHEMA = Type.Boolean();
 const NODE_ERROR_SCHEMA = Type.Object({ code: Type.String() });
-const SETTINGS_KEYS = new Set(["name", "description", "tools", "skills", "model", "effort", "thinking", "codemode"]);
+const SETTINGS_KEYS = new Set(["name", "description", "tools", "skills", "model", "effort", "thinking", "maxTurns", "codemode"]);
 
 export function isValidPresetId(id: string): boolean {
 	return PRESET_ID.test(id);
@@ -94,6 +96,7 @@ interface PresetSettings {
 	model?: unknown;
 	effort?: unknown;
 	thinking?: unknown;
+	maxTurns?: unknown;
 	tools?: unknown;
 	skills?: unknown;
 	codemode?: unknown;
@@ -181,6 +184,10 @@ export function parseAgentPreset(markdown: string): AgentPreset {
 		skills = settings.skills;
 	}
 
+	if (Object.hasOwn(settings, "maxTurns") && (!Value.Check(Type.Integer(), settings.maxTurns) || settings.maxTurns < 1)) {
+		throw new Error('"maxTurns" must be an integer greater than zero');
+	}
+
 	if (Object.hasOwn(settings, "codemode") && !Value.Check(BOOLEAN_SCHEMA, settings.codemode)) {
 		throw new Error('"codemode" must be a boolean');
 	}
@@ -212,6 +219,8 @@ export function parseAgentPreset(markdown: string): AgentPreset {
 	if (model !== undefined) {preset.model = model;}
 
 	if (thinking !== undefined) {preset.thinking = thinking;}
+
+	if (Value.Check(Type.Integer(), settings.maxTurns) && settings.maxTurns >= 1) {preset.maxTurns = settings.maxTurns;}
 
 	if (Value.Check(BOOLEAN_SCHEMA, settings.codemode)) {preset.codemode = settings.codemode;}
 
