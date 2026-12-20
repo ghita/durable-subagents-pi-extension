@@ -20,7 +20,6 @@
   "files": [
     "src",
     "presets",
-    ".pi/",
     "CHANGELOG.md",
     "docs/agents/agent-files.md",
     "docs/herdr.md",
@@ -31,7 +30,6 @@
     "packages/agent-workflows/README.md",
     "packages/pi-durable-tools/README.md",
     "README.md",
-    "GLOSSARY.md",
     "LICENSE"
   ],
   "keywords": [
@@ -43,9 +41,6 @@
   "pi": {
     "extensions": [
       "./src/index.ts"
-    ],
-    "skills": [
-      "./.pi/skills"
     ],
     "prompts": [
       "./.pi/prompts/*.md"
