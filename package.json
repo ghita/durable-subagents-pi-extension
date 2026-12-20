@@ -20,7 +20,7 @@
   "files": [
     "src",
     "presets",
-    ".pi/",
+    ".pi/prompts/",
     "CHANGELOG.md",
     "docs/agents/agent-files.md",
     "docs/herdr.md",
@@ -43,9 +43,6 @@
   "pi": {
     "extensions": [
       "./src/index.ts"
-    ],
-    "skills": [
-      "./.pi/skills"
     ],
     "prompts": [
       "./.pi/prompts/*.md"
