@@ -2,7 +2,6 @@
 name: researcher
 description: Investigate a research question with web search and report verifiable evidence.
 tools: [web_search]
-skills: [durable-subagents-search-method]
 model: inherit
 effort: medium
 ---

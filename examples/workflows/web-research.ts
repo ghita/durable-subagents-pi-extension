@@ -127,11 +127,13 @@ const agentName_researcher_assignment = `Original question: {{question}}
 
 Your assigned standalone research task: {{task}}
 
-Investigate only this assigned task using the search tools and skills configured in the researcher
-preset, and follow their instructions. Return concise findings grounded in your research. If a
-search tool or skill reports an error or cannot search, report that limitation clearly; do not
-replace missing evidence with unsupported findings. Do not invent sources or claims. End your report
-with a clearly delimited source section using exactly this format:
+Investigate only this assigned task using the search method configured in the researcher preset,
+and follow its instructions. Use that search method deliberately: begin with focused queries and
+refine them only when results leave a material gap. Read the titles, snippets, and URLs returned by
+the search method, preserve exact URLs, and ground claims in actual results. Any query-count advice
+is guidance, not a quota. If a search tool or skill reports an error or cannot search, report that
+limitation clearly; do not replace missing evidence with unsupported findings. Do not invent URLs,
+sources, or claims. End your report with a clearly delimited source section using exactly this format:
 {{sourcesStart}}
 - Title: source title
   URL: exact reported URL

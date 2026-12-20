@@ -24,14 +24,14 @@ afterEach(async () => {
 describe("agent presets", () => {
 	it("parses the required Claude-style metadata and preserves the Markdown body", () => {
 		const preset = parseAgentPreset(
-			"---\nname: researcher\ndescription: Find and summarize reliable sources.\ntools: [read, web_search]\nskills: [durable-subagents-search-method]\nmodel: test-provider/test-model\neffort: high\n---\n\nBe concise and cite sources.\n",
+			"---\nname: researcher\ndescription: Find and summarize reliable sources.\ntools: [read, web_search]\nskills: [custom-research-skill]\nmodel: test-provider/test-model\neffort: high\n---\n\nBe concise and cite sources.\n",
 		);
 
 		expect(preset).toEqual({
 			id: "researcher",
 			description: "Find and summarize reliable sources.",
 			tools: ["read", "web_search"],
-			skills: ["durable-subagents-search-method"],
+			skills: ["custom-research-skill"],
 			model: { provider: "test-provider", modelId: "test-model" },
 			thinking: "high",
 			instructions: "Be concise and cite sources.",
@@ -99,10 +99,11 @@ describe("agent presets", () => {
 		const packaged = await loadPackagedPresets();
 		expect(packaged.map(({ preset }) => preset.id)).toEqual(["researcher", "review", "scout"]);
 		expect(packaged.map(({ preset }) => preset)).toMatchObject([
-			{ id: "researcher", thinking: "medium", tools: ["web_search"], skills: ["durable-subagents-search-method"] },
+			{ id: "researcher", thinking: "medium", tools: ["web_search"] },
 			{ id: "review", thinking: "high", tools: ["read", "bash"], codemode: true },
 			{ id: "scout", thinking: "low", tools: ["read", "bash"], codemode: true },
 		]);
+		expect(packaged.find(({ preset }) => preset.id === "researcher")?.preset.skills).toBeUndefined();
 
 		for (const { preset } of packaged) {expect(preset.model).toBeUndefined();}
 	});

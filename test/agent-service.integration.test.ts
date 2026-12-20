@@ -1008,10 +1008,10 @@ describe("AgentService durable lifecycle", () => {
 	it("allowlists public tools and injects exact Pi skill instructions for named and workflow-private agents", async () => {
 		const directory = await mkdtemp(join(tmpdir(), "durable-subagent-skill-fixture-"));
 		directories.push(directory);
-		const skillDirectory = join(directory, "durable-subagents-search-method");
+		const skillDirectory = join(directory, "custom-search-skill");
 		await mkdir(skillDirectory, { recursive: true });
 		await writeFile(join(skillDirectory, "SKILL.md"), String.raw`---
-name: durable-subagents-search-method
+name: custom-search-skill
 description: Search carefully.
 ---
 
@@ -1025,7 +1025,7 @@ Keep the exact source URL and qualify unsupported findings.
 			description: "Search using public tools.",
 			instructions: "Research carefully.",
 			tools: ["web_search"],
-			skills: ["durable-subagents-search-method"],
+			skills: ["custom-search-skill"],
 		};
 
 		const presets: PresetCatalog = { entries: new Map([[preset.id, { preset }]]), valid: new Map([[preset.id, preset]]) };

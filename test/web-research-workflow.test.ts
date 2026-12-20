@@ -144,11 +144,11 @@ afterEach(async () => {
 });
 
 describe("copyable blocking web-research workflow", () => {
-	it("keeps the shipped Tavily setup without duplicating the workflow's source format in the preset", async () => {
+	it("keeps Tavily as the researcher default without selecting a bundled skill or duplicating the workflow's source format", async () => {
 		const preset = await readFile(new URL("../presets/researcher.md", import.meta.url), "utf8");
 
 		expect(preset).toContain("tools: [web_search]");
-		expect(preset).toContain("skills: [durable-subagents-search-method]");
+		expect(preset).not.toContain("skills:");
 		expect(preset).toContain("configured search tools and skills");
 		expect(preset).not.toContain(SOURCE_START);
 		expect(preset).not.toContain(SOURCE_END);
@@ -170,10 +170,17 @@ describe("copyable blocking web-research workflow", () => {
 			"research question clarity", "research planning", "investigator 1",
 		]);
 		expect(investigatorCall?.options.presetId).toBe("researcher");
-		expect(investigatorCall?.prompt).toContain("search tools and skills configured in the researcher");
-		expect(investigatorCall?.prompt).toContain("report that limitation clearly");
-		expect(investigatorCall?.prompt).not.toContain("web_search");
-		expect(investigatorCall?.prompt).not.toContain("durable-subagents-search-method");
+		const investigatorPrompt = investigatorCall?.prompt.replaceAll(/\s+/g, " ") ?? "";
+		expect(investigatorPrompt).toContain("search method configured in the researcher preset");
+		expect(investigatorPrompt).toContain("begin with focused queries");
+		expect(investigatorPrompt).toContain("refine them only when results leave a material gap");
+		expect(investigatorPrompt).toContain("titles, snippets, and URLs returned by the search method");
+		expect(investigatorPrompt).toContain("preserve exact URLs");
+		expect(investigatorPrompt).toContain("ground claims in actual results");
+		expect(investigatorPrompt).toContain("Any query-count advice is guidance, not a quota");
+		expect(investigatorPrompt).toContain("report that limitation clearly");
+		expect(investigatorPrompt).toContain("Do not invent URLs, sources, or claims");
+		expect(investigatorPrompt).not.toContain("web_search");
 		expect(result.result).toBeDefined();
 	});
 
