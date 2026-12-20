@@ -165,21 +165,21 @@ Named-agent status remains scoped to registered managed agents; workflow-private
 
 ### Managed-agent execution limits
 
-Every newly spawned named or workflow-private agent is configured with a finite Durable turn limit and a bounded Bash command timeout. These limits apply only to child agents, never the outer Pi conversation. Configure the extension-specific values in Pi's effective `~/.pi/agent/settings.json` or project `.pi/settings.json`:
+Every newly spawned named or workflow-private agent is configured with a finite Durable turn limit and a bounded Bash command timeout. Configure the extension-specific values in Pi's effective `~/.pi/agent/settings.json` or project `.pi/settings.json`:
 
 ```json
 {
   "durableSubagents": {
     "maxTurns": 100,
     "bashTimeoutSeconds": 120,
-    "bashMaxTimeoutSeconds": 120
+    "bashMaxTimeoutSeconds": 300
   }
 }
 ```
 
 `maxTurns` is a positive integer number of model/tool rounds **per run** (default `100`); a preset may override it with its own positive-integer `maxTurns`. A run that reaches the limit ends unanswered with a `turn_limit` outcome and a clear no-answer report. This is not a wall-clock limit or a lifetime cap: the final round's tools still execute.
 
-`bashTimeoutSeconds` and `bashMaxTimeoutSeconds` are positive finite durations in **seconds**, both defaulting to `120`. The first supplies the timeout if the model omits one; the second is a hard cap on model-requested Bash timeouts. Shorter valid requested timeouts are preserved. An expired command is terminated and returned as a normal tool error. The Bash timeout bounds one command, while `maxTurns` bounds repeated model/tool rounds; both are needed because a turn limit does not interrupt an already-running command. Invalid settings fail managed runtime initialization with the setting name and expected value. Settings are read from Pi's effective settings when the managed runtime opens and apply to newly spawned agents.
+`bashTimeoutSeconds` and `bashMaxTimeoutSeconds` are positive finite durations in **seconds**; they default to `120` and `300`, respectively. The first supplies the timeout if the model omits one; the second is a hard cap on model-requested Bash timeouts. Shorter valid requested timeouts are preserved. An expired command is terminated and returned as a normal tool error. The Bash timeout bounds one command, while `maxTurns` bounds repeated model/tool rounds; both are needed because a turn limit does not interrupt an already-running command. Invalid settings fail managed runtime initialization with the setting name and expected value. Settings are read from Pi's effective settings when the managed runtime opens and apply to newly spawned agents.
 
 ### Presets
 
