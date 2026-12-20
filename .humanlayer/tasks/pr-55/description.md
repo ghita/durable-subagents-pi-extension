@@ -2,7 +2,7 @@
 
 ## Why the change
 
-The web-research workflow should use the search method configured in the researcher preset rather than requiring one provider, while retaining Tavily as the default and keeping source reporting and citation safeguards in the workflow. The follow-up removes the bundled search skill that caused issues and moves its general evidence-based research method into the investigator assignment prompt.
+The web-research workflow should follow the researcher preset's selected search method while retaining Tavily as the default; removing the bundled skill and moving its evidence-based search guidance into the investigator prompt enables personal skills without weakening source and citation safeguards.
 
 ## Special things to note
 
