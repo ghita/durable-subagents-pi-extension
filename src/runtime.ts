@@ -6,7 +6,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { createDurableToolsExtension } from "@ghita-m/pi-durable-tools";
-import { access, mkdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { openManagedAgentRuntime } from '@ghita-m/pi-durable-subagents';
 import type { ManagedAgentRuntime } from '@ghita-m/pi-durable-subagents';
@@ -24,7 +24,6 @@ import { createOptInTelemetry } from './telemetry.ts';
 import type { OptInTelemetry } from './telemetry.ts';
 import { appendManagedModelUsage } from "./usage-accounting.ts";
 import { createCoalescingDrain } from "./coalescing-drain.ts";
-import { BUNDLED_SKILLS_PATH } from "./bundled-skills.ts";
 import { formatSkillCollisionWarnings } from "./skill-collisions.ts";
 
 export { durableDatabasePath, requireSessionFile } from "./storage-path.ts";
@@ -112,18 +111,7 @@ export async function openManagedSessionRuntime(
 		const agentDir = getAgentDir();
 		const presets = await loadPresetCatalog(agentDir);
 		const configuredSkillPaths = pi.getSettings?.().skills ?? [];
-		const skillPaths = [...configuredSkillPaths];
-
-		try {
-			await access(BUNDLED_SKILLS_PATH);
-			skillPaths.push(BUNDLED_SKILLS_PATH);
-		} catch (error) {
-			if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
-				skillPaths.push(BUNDLED_SKILLS_PATH);
-			}
-		}
-
-		const skillLoad = loadSkills({ cwd, agentDir, skillPaths, includeDefaults: true });
+		const skillLoad = loadSkills({ cwd, agentDir, skillPaths: [...configuredSkillPaths], includeDefaults: true });
 		const skillConflictMessages = formatSkillCollisionWarnings(skillLoad.diagnostics);
 
 		if (skillConflictMessages.length > 0) {

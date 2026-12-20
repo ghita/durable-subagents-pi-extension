@@ -45,8 +45,7 @@
       "./src/index.ts"
     ],
     "skills": [
-      "./.pi/skills",
-      "./.agents/skills"
+      "./.pi/skills"
     ],
     "prompts": [
       "./.pi/prompts/*.md"

@@ -1,10 +1,9 @@
 import { loadSkills } from "@earendil-works/pi-coding-agent";
-import { access, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { BUNDLED_SKILLS_PATH } from "../src/bundled-skills.ts";
 import { formatSkillCollisionWarnings } from "../src/skill-collisions.ts";
 
 const temporaryDirectories: Array<string> = [];
@@ -31,9 +30,8 @@ describe("extension skills", () => {
 		const packagePath = fileURLToPath(new URL("../package.json", import.meta.url));
 		const packageJson = await readFile(packagePath, "utf8");
 
-		expect(packageJson).toContain('"./.agents/skills"');
+		expect(packageJson).not.toContain('"./.agents/skills"');
 		expect(packageJson).not.toContain('".agents/skills/');
-		await expect(access(BUNDLED_SKILLS_PATH)).rejects.toThrow();
 	});
 
 	it("reports collisions between user-provided skill sources", async () => {
