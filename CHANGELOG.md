@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.7.1] - 2026-12-20
+
+### Added
+
+- Bound named and workflow-private agent runs with configurable per-run turn limits and Bash command timeouts; presets can override the default turn limit.
+
+### Changed
+
+- Require safe positive integers for turn limits and raise the default hard cap for Bash command timeouts to 300 seconds.
+
 ## [0.7.0] - 2026-12-19
 
 ### Added
