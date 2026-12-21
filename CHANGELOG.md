@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.7.3] - 2026-12-21
+
+### Added
+
+- Save completed web-research runs as collision-safe JSON and Markdown artifacts, including the agent-call trace, run settings, usage, evidence gaps, and source dispositions; the workflow returns the artifact paths and core report data.
+- In `web-research` preserve planner-deferred research tasks and report when configured follow-up limits leave coverage uncertain.
+
+### Changed
+
+- Refresh the packaged user-global `web-research` workflow on `/agents install` and refresh a uniquely identified packaged `researcher` preset from the shipped definition.
+- In `web-research` verify every valid, unique reported source URL and retain every reachable source for synthesis; rate-limited URLs are reported as unverified.
+
+### Breaking changes
+
+- The `web-research` workflow response no longer includes `agentCalls` or `unavailableSources`; the full trace and source dispositions are available in the saved JSON artifact.
+- `/agents install` now replaces a uniquely identified existing `researcher` preset with the packaged definition. Duplicate definitions are left untouched.
+
 ## [0.7.2] - 2026-12-21
 
 ### Fixed

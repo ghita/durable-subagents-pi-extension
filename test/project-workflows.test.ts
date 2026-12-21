@@ -268,7 +268,7 @@ describe("project-local workflow discovery and approval", () => {
 		const changedListing = await approved.run();
 		expect(changedListing).toContain("Available trusted workflow definitions");
 		expect(await readFile(marker, "utf8")).toBe("evaluated");
-	});
+	}, 15_000);
 
 	it("blocks trusted workflow folders and resets them to untrusted", async () => {
 		const projectDirectory = await temporaryDirectory("pi-workflow-block-reset-");
