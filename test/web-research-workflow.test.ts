@@ -13,6 +13,20 @@ const SOURCE_END = "--- END SOURCES ---";
 
 const WebResearchResultSchema = Type.Object({
 	question: Type.String(),
+	metadata: Type.Object({ fileName: Type.String(), savedTo: Type.String(), markdownFileName: Type.String(), markdownSavedTo: Type.String(), savedAt: Type.String() }),
+	run: Type.Object({
+		callerArgs: Type.Object({
+			question: Type.String(),
+			investigators: Type.Optional(Type.Number()),
+			followUpRounds: Type.Optional(Type.Number()),
+			outputDirectory: Type.Optional(Type.String()),
+		}),
+		effective: Type.Object({ investigatorLimit: Type.Number(), followUpRoundLimit: Type.Number(), outputDirectory: Type.String() }),
+		usage: Type.Object({ investigatorsUsed: Type.Number(), followUpPlanningRoundsUsed: Type.Number(), followUpResearchRoundsUsed: Type.Number() }),
+	}),
+	evidenceGaps: Type.Array(Type.String()),
+	stopReason: Type.Optional(Type.String()),
+	deferredTasks: Type.Optional(Type.Array(Type.String())),
 	agentCalls: Type.Array(Type.Object({
 		sequence: Type.Number(),
 		stage: Type.String(),
@@ -24,10 +38,18 @@ const WebResearchResultSchema = Type.Object({
 	})),
 	sources: Type.Array(Type.Object({ title: Type.String(), url: Type.String(), relevance: Type.String() })),
 	unavailableSources: Type.Array(Type.Object({ title: Type.String(), url: Type.Optional(Type.String()), reason: Type.String() })),
+	excludedSources: Type.Array(Type.Object({ title: Type.String(), url: Type.String(), relevance: Type.String(), reason: Type.String() })),
 	report: Type.String(),
 });
 
-type WorkflowArgs = { question?: string; investigators?: number; followUpRounds?: number | null };
+const WebResearchResponseSchema = Type.Object({
+	question: Type.String(),
+	metadata: Type.Object({ fileName: Type.String(), savedTo: Type.String(), markdownFileName: Type.String(), markdownSavedTo: Type.String(), savedAt: Type.String() }),
+	sources: Type.Array(Type.Object({ title: Type.String(), url: Type.String(), relevance: Type.String() })),
+	report: Type.String(),
+});
+
+type WorkflowArgs = { question?: string; investigators?: number; followUpRounds?: number | null; outputDirectory?: string };
 
 async function temporaryDirectory(): Promise<string> {
 	const directory = await mkdtemp(join(tmpdir(), "web-research-workflow-"));
@@ -124,6 +146,10 @@ function fakeBackend(options: { clarityReport?: string | null; sourceReports?: R
 	return { backend, calls, maximumConcurrentReports: () => maximumConcurrentReports };
 }
 
+async function readSavedResult(savedTo: string) {
+	return Value.Parse(WebResearchResultSchema, JSON.parse(await readFile(savedTo, "utf8")));
+}
+
 async function runExample(
 	args: WorkflowArgs,
 	backend: WorkflowBackend,
@@ -133,7 +159,7 @@ async function runExample(
 ) {
 	const manager = createWorkflowManager({ projectDirectory, approvalDirectory, backend, confirm: async () => false });
 
-	return manager.run("web-research", args, signal);
+	return manager.run("web-research", { ...args, outputDirectory: args.outputDirectory ?? projectDirectory }, signal);
 }
 
 afterEach(async () => {
@@ -196,25 +222,56 @@ describe("copyable blocking web-research workflow", () => {
 		const question = "noa ctually I want a research on what a 3D printer i could buy for my kid";
 
 		const result = await runExample({ question }, fake.backend, projectDirectory, approvalDirectory);
-		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+		const userResult = Value.Parse(WebResearchResponseSchema, result.result);
+		const workflowResult = await readSavedResult(userResult.metadata.savedTo);
 
 		expect(fake.calls).toHaveLength(1);
 		expect(fake.calls[0]?.options).toEqual({ presetId: "review", label: "research question clarity" });
 		expect(fake.calls[0]?.prompt).toContain("deep-research workflow");
-		expect(fake.calls[0]?.prompt).toContain("the child's age and the buyer's budget are material");
+		expect(fake.calls[0]?.prompt).toContain("Do not silently assume a missing constraint that could change the answer.");
 		expect(fake.calls.some(({ options }) => options.label?.includes("planning") || options.label?.includes("investigator") || options.label === "research synthesis")).toBe(false);
-		expect(workflowResult).toEqual({
+		expect(userResult).toEqual({
 			question,
-			agentCalls: [expect.objectContaining({
-				sequence: 1,
-				stage: "question-clarity",
-				response: JSON.stringify({ clear: false, missingClarification: clarificationQuestion }),
-			})],
+			metadata: expect.objectContaining({
+				fileName: "noa-ctually-i-want-a-research_research.json",
+				savedTo: join(projectDirectory, "noa-ctually-i-want-a-research_research.json"),
+				savedAt: expect.any(String),
+			}),
 			sources: [],
-			unavailableSources: [],
 			report: expect.stringContaining("Research cannot proceed because the question is not sufficiently clear"),
 		});
+		expect(Object.keys(userResult).sort()).toEqual(["metadata", "question", "report", "sources"]);
+		expect(workflowResult).toMatchObject(userResult);
+		expect(workflowResult.agentCalls).toEqual([expect.objectContaining({ stage: "question-clarity" })]);
+		expect(workflowResult.unavailableSources).toEqual([]);
+		expect(workflowResult.evidenceGaps).toEqual([]);
 		expect(workflowResult.report).toContain(`Please clarify: ${clarificationQuestion}`);
+		const markdown = await readFile(workflowResult.metadata.markdownSavedTo, "utf8");
+		expect(markdown).toContain("## Evidence gaps");
+		expect(markdown).toContain("## Agent-call trace (1)");
+		expect(markdown).toContain("## Run settings");
+		expect(markdown).toContain("\"investigatorLimit\": 5");
+		expect(markdown).toContain("\"followUpRoundLimit\": 2");
+		expect(markdown).toContain("\"clear\": false,\n  \"missingClarification\":");
+		expect(markdown).toContain("You are the intake assessor");
+		expect(markdown).toContain("\nQUESTION\n");
+	});
+
+	it("adds matching suffixes instead of overwriting existing result files", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
+		const question = "No overwrite";
+		const first = await runExample({ question }, fakeBackend({ clarityReport: JSON.stringify({ clear: false, missingClarification: "First clarification" }) }).backend, projectDirectory, approvalDirectory);
+		const firstResponse = Value.Parse(WebResearchResponseSchema, first.result);
+		const firstSaved = await readSavedResult(firstResponse.metadata.savedTo);
+		const second = await runExample({ question }, fakeBackend({ clarityReport: JSON.stringify({ clear: false, missingClarification: "Second clarification" }) }).backend, projectDirectory, approvalDirectory);
+		const secondResponse = Value.Parse(WebResearchResponseSchema, second.result);
+
+		expect(firstResponse.metadata.fileName).toBe("no-overwrite_research.json");
+		expect(secondResponse.metadata.fileName).toBe("no-overwrite_research-1.json");
+		expect(secondResponse.metadata.markdownFileName).toBe("no-overwrite_research-1.md");
+		expect(await readSavedResult(firstSaved.metadata.savedTo)).toEqual(firstSaved);
+		expect((await readFile(firstResponse.metadata.markdownSavedTo, "utf8"))).toContain("First clarification");
+		expect((await readFile(secondResponse.metadata.markdownSavedTo, "utf8"))).toContain("Second clarification");
 	});
 
 	it("continues to planning and investigator work when the question is clear", async () => {
@@ -248,12 +305,37 @@ describe("copyable blocking web-research workflow", () => {
 		});
 
 		const result = await runExample({ question: "Five investigator tasks", investigators: 5, followUpRounds: 0 }, fake.backend, projectDirectory, approvalDirectory);
-		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+		const userResult = Value.Parse(WebResearchResponseSchema, result.result);
+		const workflowResult = await readSavedResult(userResult.metadata.savedTo);
 		const investigatorCalls = fake.calls.filter(({ options }) => options.label?.match(/^investigator \d+$/));
 
 		expect(investigatorCalls).toHaveLength(5);
 		expect(workflowResult.agentCalls.filter(({ stage }) => stage === "research")).toHaveLength(5);
 		expect(workflowResult.agentCalls.filter(({ stage, round }) => stage === "planning" && round !== 0)).toHaveLength(0);
+		expect(workflowResult.stopReason).toBeUndefined();
+		expect(workflowResult.deferredTasks).toBeUndefined();
+		expect(workflowResult.run.callerArgs).toEqual({ question: "Five investigator tasks", investigators: 5, followUpRounds: 0, outputDirectory: projectDirectory });
+		expect(workflowResult.run.effective).toEqual({ investigatorLimit: 5, followUpRoundLimit: 0, outputDirectory: projectDirectory });
+		expect(workflowResult.run.usage).toEqual({ investigatorsUsed: 5, followUpPlanningRoundsUsed: 0, followUpResearchRoundsUsed: 0 });
+	});
+
+	it("records only planner-requested tasks blocked by the investigator limit", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
+
+		const fake = fakeBackend({
+			planReports: [JSON.stringify({ coverageSufficient: false, tasks: ["Task one", "Task two", "Task three"], evidenceGaps: [] })],
+			sourceReports: ["Research report without sources."],
+		});
+
+		const result = await runExample({ question: "Limit deferred tasks", investigators: 1, followUpRounds: 0 }, fake.backend, projectDirectory, approvalDirectory);
+		const userResult = Value.Parse(WebResearchResponseSchema, result.result);
+		const workflowResult = await readSavedResult(userResult.metadata.savedTo);
+		const markdown = await readFile(userResult.metadata.markdownSavedTo, "utf8");
+
+		expect(workflowResult.stopReason).toContain("investigator limit (1 per batch)");
+		expect(workflowResult.deferredTasks).toEqual(["Task two", "Task three"]);
+		expect(markdown).toContain("## Research stopped at configured limit");
+		expect(markdown).toContain("- Task two\n- Task three");
 	});
 
 	it("preserves successful reports, limits citations to reachable reported URLs, and appends unavailable sources", async () => {
@@ -293,7 +375,8 @@ describe("copyable blocking web-research workflow", () => {
 		vi.stubGlobal("fetch", fetcher);
 
 		const result = await runExample({ question: "What is the evidence?", investigators: 3 }, fake.backend, projectDirectory, approvalDirectory);
-		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+		const userResult = Value.Parse(WebResearchResponseSchema, result.result);
+		const workflowResult = await readSavedResult(userResult.metadata.savedTo);
 
 		expect(fake.calls).toHaveLength(7);
 		expect(fake.maximumConcurrentReports()).toBeGreaterThan(1);
@@ -329,27 +412,27 @@ describe("copyable blocking web-research workflow", () => {
 		expect(fake.calls[6]?.prompt).not.toContain("hallucinated.example");
 		expect(workflowResult).toMatchObject({
 			question: "What is the evidence?",
-			agentCalls: expect.arrayContaining([
-				expect.objectContaining({ stage: "research", response: expect.stringContaining("Investigator one found evidence.") }),
-				expect.objectContaining({ stage: "research", response: null }),
-			]),
 			sources: [
 				{ title: "Verified source", url: "https://research.example/one", relevance: "Supports the main finding." },
 				{ title: "Parenthesized URL", url: "https://research.example/source_(one)" },
 				{ title: "Punctuated URL", url: "https://research.example/version.", relevance: "The URL ends in punctuation." },
 			],
-			unavailableSources: [
-				{ title: "Unavailable source", url: "https://research.example/missing", reason: "HTTP 404" },
-				{ title: "Unsupported scheme", reason: "invalid or unsupported URL" },
-			],
 		});
+		expect(workflowResult.agentCalls).toEqual(expect.arrayContaining([
+			expect.objectContaining({ stage: "research", response: expect.stringContaining("Investigator one found evidence.") }),
+			expect.objectContaining({ stage: "research", response: null }),
+		]));
+		expect(workflowResult.unavailableSources).toEqual([
+			{ title: "Unavailable source", url: "https://research.example/missing", reason: "HTTP 404" },
+			{ title: "Unsupported scheme", reason: "invalid or unsupported URL" },
+		]);
 		expect(workflowResult.report).toContain("[verified](https://research.example/one)");
 		expect(workflowResult.report).toContain("[parenthesized](https://research.example/source_(one))");
 		expect(workflowResult.report).toContain("https://research.example/version.");
 		expect(workflowResult.report).toContain("[invented]([unsupported source omitted])");
 		expect(workflowResult.report).toContain("'[unsupported source omitted]'.");
 		expect(workflowResult.report).not.toContain("ftp://untrusted.example/data");
-		expect(workflowResult.report).toContain("Unavailable sources");
+		expect(workflowResult.report).toContain("Sources not verified by automated check");
 		expect(workflowResult.report).toContain("Unavailable source\n  URL: https://research.example/missing\n  Reason: HTTP 404");
 		expect(workflowResult.report).toContain("Unsupported scheme\n  Reason: invalid or unsupported URL");
 
@@ -379,7 +462,13 @@ describe("copyable blocking web-research workflow", () => {
 		vi.stubGlobal("fetch", vi.fn<typeof fetch>(async () => new Response("response body", { status: 200 })));
 
 		const result = await runExample({ question: "Investigate a topic", investigators: 2, followUpRounds: 2 }, fake.backend, projectDirectory, approvalDirectory);
-		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+		const userResult = Value.Parse(WebResearchResponseSchema, result.result);
+		const workflowResult = await readSavedResult(userResult.metadata.savedTo);
+		expect(workflowResult.stopReason).toContain("investigator limit (2 per batch)");
+		expect(workflowResult.deferredTasks).toEqual(["Task not scheduled"]);
+		expect(workflowResult.run.callerArgs).toEqual({ question: "Investigate a topic", investigators: 2, followUpRounds: 2, outputDirectory: projectDirectory });
+		expect(workflowResult.run.effective).toEqual({ investigatorLimit: 2, followUpRoundLimit: 2, outputDirectory: projectDirectory });
+		expect(workflowResult.run.usage).toEqual({ investigatorsUsed: 3, followUpPlanningRoundsUsed: 2, followUpResearchRoundsUsed: 1 });
 		const labels = fake.calls.map(({ options }) => options.label);
 		const researchCalls = fake.calls.filter(({ options }) => options.label?.includes("investigator"));
 		expect(workflowResult.agentCalls.map(({ sequence }) => sequence)).toEqual(fake.calls.map((_call, index) => index + 1));
@@ -436,7 +525,10 @@ describe("copyable blocking web-research workflow", () => {
 		] });
 
 		const defaultRoundsResult = await runExample({ question: "Omitted follow-up count", investigators: 1 }, defaultRounds.backend, projectDirectory, approvalDirectory);
-		const defaultRoundsWorkflowResult = Value.Parse(WebResearchResultSchema, defaultRoundsResult.result);
+		const defaultRoundsUserResult = Value.Parse(WebResearchResponseSchema, defaultRoundsResult.result);
+		const defaultRoundsWorkflowResult = await readSavedResult(defaultRoundsUserResult.metadata.savedTo);
+		expect(defaultRoundsWorkflowResult.stopReason).toContain("followUpRounds limit (2)");
+		expect(await readFile(defaultRoundsWorkflowResult.metadata.markdownSavedTo, "utf8")).toContain("## Research stopped at configured limit");
 		expect(defaultRounds.calls.filter(({ options }) => options.label?.startsWith("follow-up planning"))).toHaveLength(2);
 		expect(defaultRoundsWorkflowResult.agentCalls.filter(({ stage }) => stage === "research")).toHaveLength(3);
 		expect(defaultRoundsWorkflowResult.agentCalls.filter(({ stage, round }) => stage === "planning" && (round ?? 0) > 0)).toHaveLength(2);
@@ -453,9 +545,11 @@ describe("copyable blocking web-research workflow", () => {
 		] });
 
 		const noNewTasksResult = await runExample({ question: "No new task remains", investigators: 1, followUpRounds: 3 }, noNewTasks.backend, projectDirectory, approvalDirectory);
-		const noNewTasksWorkflowResult = Value.Parse(WebResearchResultSchema, noNewTasksResult.result);
-		expect(noNewTasksWorkflowResult.agentCalls.filter(({ stage }) => stage === "research")).toHaveLength(1);
-		expect(noNewTasksWorkflowResult.agentCalls.filter(({ stage, round }) => stage === "planning" && (round ?? 0) > 0)).toHaveLength(1);
+		const noNewTasksUserResult = Value.Parse(WebResearchResponseSchema, noNewTasksResult.result);
+		const noNewTasksWorkflowResult = await readSavedResult(noNewTasksUserResult.metadata.savedTo);
+		const noNewTasksSavedResult = await readSavedResult(noNewTasksWorkflowResult.metadata.savedTo);
+		expect(noNewTasksSavedResult.agentCalls.filter(({ stage }) => stage === "research")).toHaveLength(1);
+		expect(noNewTasksSavedResult.agentCalls.filter(({ stage, round }) => stage === "planning" && (round ?? 0) > 0)).toHaveLength(1);
 		expect(noNewTasks.calls.filter(({ options }) => options.label?.startsWith("follow-up planning"))).toHaveLength(1);
 		expect(noNewTasks.calls.filter(({ options }) => options.label?.includes("investigator"))).toHaveLength(1);
 
@@ -466,12 +560,14 @@ describe("copyable blocking web-research workflow", () => {
 		})) });
 
 		const maximumRoundsResult = await runExample({ question: "Five follow-up rounds", investigators: 1, followUpRounds: 5 }, maximumRounds.backend, projectDirectory, approvalDirectory);
-		const maximumRoundsWorkflowResult = Value.Parse(WebResearchResultSchema, maximumRoundsResult.result);
+		const maximumRoundsUserResult = Value.Parse(WebResearchResponseSchema, maximumRoundsResult.result);
+		const maximumRoundsWorkflowResult = await readSavedResult(maximumRoundsUserResult.metadata.savedTo);
+		const maximumRoundsSavedResult = await readSavedResult(maximumRoundsWorkflowResult.metadata.savedTo);
 
 		expect(maximumRounds.calls.filter(({ options }) => options.label?.startsWith("follow-up planning"))).toHaveLength(5);
 		expect(maximumRounds.calls.filter(({ options }) => options.label?.includes("investigator"))).toHaveLength(6);
-		expect(maximumRoundsWorkflowResult.agentCalls.filter(({ stage }) => stage === "research")).toHaveLength(6);
-		expect(maximumRoundsWorkflowResult.agentCalls.filter(({ stage, round }) => stage === "planning" && (round ?? 0) > 0)).toHaveLength(5);
+		expect(maximumRoundsSavedResult.agentCalls.filter(({ stage }) => stage === "research")).toHaveLength(6);
+		expect(maximumRoundsSavedResult.agentCalls.filter(({ stage, round }) => stage === "planning" && (round ?? 0) > 0)).toHaveLength(5);
 	});
 
 	it("rejects incomplete source entries before fetching them", async () => {
@@ -495,7 +591,8 @@ describe("copyable blocking web-research workflow", () => {
 		vi.stubGlobal("fetch", fetcher);
 
 		const result = await runExample({ question: "Complete source fields", investigators: 1 }, fake.backend, projectDirectory, approvalDirectory);
-		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+		const userResult = Value.Parse(WebResearchResponseSchema, result.result);
+		const workflowResult = await readSavedResult(userResult.metadata.savedTo);
 
 		expect(fetcher).toHaveBeenCalledTimes(1);
 		expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(["https://research.example/complete"]);
@@ -516,6 +613,7 @@ describe("copyable blocking web-research workflow", () => {
 				sourceBlock("Unavailable", "https://research.example/down"),
 				sourceBlock("Timed out", "https://research.example/slow"),
 				sourceBlock("Network error", "https://research.example/network"),
+				sourceBlock("Rate limited", "https://research.example/rate-limited"),
 			].join("\n")}\n${SOURCE_END}`],
 		});
 
@@ -526,13 +624,16 @@ describe("copyable blocking web-research workflow", () => {
 
 			if (url.endsWith("/slow")) {throw new DOMException("request deadline", "TimeoutError");}
 
+			if (url.endsWith("/rate-limited")) {return new Response("rate limited", { status: 429 });}
+
 			throw new TypeError("connection refused");
 		});
 
 		vi.stubGlobal("fetch", fetcher);
 
 		const result = await runExample({ question: "No evidence", investigators: 1 }, fake.backend, projectDirectory, approvalDirectory);
-		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+		const userResult = Value.Parse(WebResearchResponseSchema, result.result);
+		const workflowResult = await readSavedResult(userResult.metadata.savedTo);
 
 		expect(fake.calls).toHaveLength(4);
 		expect(fake.calls[2]?.options.label).toBe("investigator 1");
@@ -542,18 +643,20 @@ describe("copyable blocking web-research workflow", () => {
 			expect.objectContaining({ title: "Unavailable", reason: "HTTP 503" }),
 			expect.objectContaining({ title: "Timed out", reason: "request timed out" }),
 			expect.objectContaining({ title: "Network error", reason: "network error" }),
+			expect.objectContaining({ title: "Rate limited", reason: "HTTP 429 (rate-limited; reachability unconfirmed)" }),
 		]);
 		expect(workflowResult.report).toContain("No reported sources were reachable; synthesis was skipped.");
-		expect(workflowResult.report).toContain("Unavailable sources");
+		expect(workflowResult.report).toContain("Sources not verified by automated check");
 		expect(workflowResult.report).toContain("HTTP 503");
 		expect(workflowResult.report).toContain("request timed out");
 		expect(workflowResult.report).toContain("network error");
+		expect(workflowResult.report).toContain("HTTP 429 (rate-limited; reachability unconfirmed)");
 	});
 
-	it("checks beyond 15 URLs to prioritize reachable sources and keeps request concurrency at five", async () => {
+	it("checks and includes every valid URL while keeping request concurrency at five", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
 
-		const sourceEntries = Array.from({ length: 16 }, (_unused, index) => sourceBlock(
+		const sourceEntries = Array.from({ length: 36 }, (_unused, index) => sourceBlock(
 			`Source ${index + 1}`,
 			`https://research.example/${index + 1}`,
 		));
@@ -574,14 +677,16 @@ describe("copyable blocking web-research workflow", () => {
 
 		vi.stubGlobal("fetch", fetcher);
 
-		const result = await runExample({ question: "Bounded checks", investigators: 1 }, fake.backend, projectDirectory, approvalDirectory);
-		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+		const result = await runExample({ question: "No URL cap", investigators: 1 }, fake.backend, projectDirectory, approvalDirectory);
+		const userResult = Value.Parse(WebResearchResponseSchema, result.result);
+		const workflowResult = await readSavedResult(userResult.metadata.savedTo);
 
-		expect(fetcher).toHaveBeenCalledTimes(16);
+		expect(fetcher).toHaveBeenCalledTimes(36);
 		expect(maximum).toBeLessThanOrEqual(5);
 		expect(maximum).toBeGreaterThan(1);
-		expect(workflowResult.sources).toHaveLength(15);
-		expect(workflowResult.unavailableSources).toEqual([expect.objectContaining({ reason: "source limit exceeded" })]);
+		expect(workflowResult.sources).toHaveLength(36);
+		expect(workflowResult.unavailableSources).toEqual([]);
+		expect(workflowResult.excludedSources).toEqual([]);
 	});
 
 	it("continues checking after unavailable sources so later reachable URLs can be included", async () => {
@@ -601,7 +706,8 @@ describe("copyable blocking web-research workflow", () => {
 		vi.stubGlobal("fetch", fetcher);
 
 		const result = await runExample({ question: "Prioritize reachable sources", investigators: 1 }, fake.backend, projectDirectory, approvalDirectory);
-		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+		const userResult = Value.Parse(WebResearchResponseSchema, result.result);
+		const workflowResult = await readSavedResult(userResult.metadata.savedTo);
 
 		expect(fetcher).toHaveBeenCalledTimes(16);
 		expect(workflowResult.sources).toEqual([{ title: "Source 16", url: "https://research.example/16", relevance: "Supports the finding." }]);
@@ -627,7 +733,8 @@ describe("copyable blocking web-research workflow", () => {
 		await mockedFetch.started;
 		timeoutController.abort(new DOMException("Source check timed out", "TimeoutError"));
 		const result = await running;
-		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+		const userResult = Value.Parse(WebResearchResponseSchema, result.result);
+		const workflowResult = await readSavedResult(userResult.metadata.savedTo);
 
 		expect(timeoutFactory).toHaveBeenCalledWith(5000);
 		expect(mockedFetch.requestSignal()?.aborted).toBe(true);
@@ -656,12 +763,14 @@ describe("copyable blocking web-research workflow", () => {
 		const fake = fakeBackend({ sourceReports: ["Research report without a source section."] });
 
 		const result = await runExample({ question: "No source section", investigators: 1 }, fake.backend, projectDirectory, approvalDirectory);
-		const workflowResult = Value.Parse(WebResearchResultSchema, result.result);
+		const userResult = Value.Parse(WebResearchResponseSchema, result.result);
+		const workflowResult = await readSavedResult(userResult.metadata.savedTo);
 
 		expect(fake.calls.filter(({ options }) => options.label?.startsWith("investigator "))).toHaveLength(1);
 		expect(workflowResult.sources).toEqual([]);
 		expect(workflowResult.unavailableSources).toEqual([]);
 		expect(workflowResult.report).toContain("No reported sources were reachable; synthesis was skipped.");
-		expect(workflowResult.report).toContain("Unavailable sources\n- None.");
+		expect(workflowResult.report).toContain("Sources not verified by automated check\n- None.");
+		expect(workflowResult.report).toContain("Reachable sources excluded from citations\n- None.");
 	});
 });

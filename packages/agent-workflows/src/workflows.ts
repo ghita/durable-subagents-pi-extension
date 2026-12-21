@@ -369,7 +369,7 @@ async function evaluateDefinitions(
 	ambiguousNames: Set<string>;
 }> {
 	// SAFETY: Install the validated constructor so trusted modules can register workflow definitions.
-	(globalThis as typeof globalThis & { defineWorkflow?: typeof defineWorkflow }).defineWorkflow = defineWorkflow;
+	Object.assign(globalThis, { defineWorkflow });
 	const imported = await importWorkflowModuleSnapshots(files, workflowDirectory, pathBoundary);
 	const definitions: Array<WorkflowDefinition> = [];
 	const entries: Array<WorkflowListEntry> = [];

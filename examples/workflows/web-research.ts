@@ -1,19 +1,21 @@
+import { mkdir, open, unlink } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
+import { join, resolve } from "node:path";
+
 const MAX_INVESTIGATORS = 5;
 const MAX_FOLLOW_UP_ROUNDS = 5;
-const MAX_SOURCES = 15;
-// Check up to twice the output limit so unreachable early sources do not crowd out later valid ones.
-const MAX_SOURCE_CHECKS = 30;
 const MAX_CONCURRENT_CHECKS = 5;
 const SOURCE_TIMEOUT_MS = 5_000;
 const URL_PATTERN = /\b[a-z][a-z\d+.-]*:\/\/[^\s<>"`]+/gi;
 const SOURCES_START = "--- SOURCES ---";
 const SOURCES_END = "--- END SOURCES ---";
 
-type WebResearchInput = { question: string; investigators?: number; followUpRounds?: number };
+type WebResearchInput = { question: string; investigators?: number; followUpRounds?: number; outputDirectory?: string };
 type ReportedSource = { title?: string; url?: string; relevance?: string };
 type CompleteSource = { title: string; url: string; relevance: string };
 type ReachableSource = CompleteSource;
 type UnavailableSource = { title: string; url?: string; reason: string };
+type ExcludedSource = CompleteSource & { reason: string };
 type SourceValidation = { valid: true; source: CompleteSource } | { valid: false; reason: string };
 type AgentCallStage = "question-clarity" | "planning" | "research" | "synthesis";
 type AgentCall = {
@@ -25,13 +27,197 @@ type AgentCall = {
 	prompt: string;
 	response: string | null;
 };
+type WebResearchRun = {
+	callerArgs: WebResearchInput;
+	effective: { investigatorLimit: number; followUpRoundLimit: number; outputDirectory: string };
+	usage: { investigatorsUsed: number; followUpPlanningRoundsUsed: number; followUpResearchRoundsUsed: number };
+};
 type WebResearchResult = {
 	question: string;
+	metadata: { fileName: string; savedTo: string; markdownFileName: string; markdownSavedTo: string; savedAt: string };
+	run: WebResearchRun;
+	evidenceGaps: Array<string>;
+	stopReason?: string;
+	deferredTasks?: Array<string>;
 	agentCalls: Array<AgentCall>;
 	sources: Array<ReachableSource>;
 	unavailableSources: Array<UnavailableSource>;
+	excludedSources: Array<ExcludedSource>;
 	report: string;
 };
+
+type WebResearchResponse = Pick<WebResearchResult, "question" | "metadata" | "sources" | "report">;
+type UnsavedWebResearchResult = Omit<WebResearchResult, "metadata" | "run">;
+
+/** Convert a question into a filesystem-safe, readable filename slug. */
+function questionSlug(question: string): string {
+	const slug = question.normalize("NFKD")
+		.replace(/\p{M}/gu, "")
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "")
+		.slice(0, 30)
+		.replace(/-+$/g, "");
+
+	return slug || "web-research";
+}
+
+/** Escape untrusted text used in Markdown headings, summaries, and bullets. */
+function escapeMarkdownText(value: string): string {
+	return value.replace(/\r?\n/g, " ").replace(/[\\`*_{}\[\]()#+.!|>]/g, "\\$&");
+}
+
+/** Put arbitrary text in a Markdown code block without allowing its contents to close the fence. */
+function markdownCodeBlock(value: string, language = "text"): string {
+	const longestFence = Math.max(0, ...(value.match(/`+/g) ?? []).map((run) => run.length));
+	const fence = "`".repeat(Math.max(3, longestFence + 1));
+
+	return `${fence}${language}\n${value}\n${fence}`;
+}
+
+/** Pretty-print agent responses that are themselves valid JSON; leave prose unchanged. */
+function formatAgentResponse(response: string | null): string {
+	if (response === null) {return "No report returned.";}
+
+	try {return JSON.stringify(JSON.parse(response), null, 2);}
+	catch {return response;}
+}
+
+/** Render the complete audit result as a readable Markdown companion file. */
+function renderResearchMarkdown(result: WebResearchResult): string {
+	const evidenceGaps = result.evidenceGaps.length === 0 ? ["None identified."] : result.evidenceGaps.map((gap) => `- ${escapeMarkdownText(gap)}`);
+	const sources = result.sources.length === 0 ? ["No reachable sources."] : result.sources.map(({ title, url, relevance }) => `- **${escapeMarkdownText(title)}** — ${escapeMarkdownText(relevance)} — <${url}>`);
+	const unavailableSources = result.unavailableSources.length === 0
+		? ["None."]
+		: result.unavailableSources.map(({ title, url, reason }) => `- **${escapeMarkdownText(title)}**${url === undefined ? "" : ` — <${url}>`} — ${escapeMarkdownText(reason)}`);
+	const excludedSources = result.excludedSources.length === 0
+		? ["None."]
+		: result.excludedSources.map(({ title, url, reason }) => `- **${escapeMarkdownText(title)}** — ${escapeMarkdownText(reason)} — <${url}>`);
+	const calls = result.agentCalls.length === 0 ? ["No agent calls were made."] : result.agentCalls.map((call) => [
+		"<details>",
+		`<summary>${call.sequence}. ${escapeMarkdownText(call.stage)} — ${escapeMarkdownText(call.label)} (${escapeMarkdownText(call.presetId)})</summary>`,
+		"",
+		"**Prompt**",
+		"",
+		markdownCodeBlock(call.prompt),
+		"",
+		"**Response**",
+		"",
+		markdownCodeBlock(formatAgentResponse(call.response)),
+		"",
+		"</details>",
+	].join("\n"));
+
+	return [
+		`# ${escapeMarkdownText(result.question)}`,
+		`> Saved ${result.metadata.savedAt}`,
+		"",
+		"## Run settings",
+		"**Caller args**",
+		markdownCodeBlock(JSON.stringify(result.run.callerArgs, null, 2), "json"),
+		"**Effective limits and output directory**",
+		markdownCodeBlock(JSON.stringify(result.run.effective, null, 2), "json"),
+		"**Actual usage**",
+		markdownCodeBlock(JSON.stringify(result.run.usage, null, 2), "json"),
+		"",
+		...(result.stopReason === undefined ? [] : [
+			"## Research stopped at configured limit",
+			result.stopReason,
+			...(result.deferredTasks === undefined || result.deferredTasks.length === 0 ? [] : ["### Deferred tasks", ...result.deferredTasks.map((task) => `- ${escapeMarkdownText(task)}`)]),
+			"",
+		]),
+		"## Report",
+		result.report,
+		"",
+		"## Evidence gaps",
+		...evidenceGaps,
+		"",
+		"## Reachable sources",
+		...sources,
+		"",
+		"## Sources not verified by automated check",
+		...unavailableSources,
+		"",
+		"## Reachable sources excluded from citations",
+		...excludedSources,
+		"",
+		`## Agent-call trace (${result.agentCalls.length})`,
+		...calls,
+		"",
+	].join("\n");
+}
+
+function isAlreadyExistsError(error: unknown): boolean {
+	return typeof error === "object" && error !== null && "code" in error && error.code === "EEXIST";
+}
+
+async function closeQuietly(handle: FileHandle | undefined): Promise<void> {
+	if (handle !== undefined) {await handle.close().catch(() => undefined);}
+}
+
+/** Persist the complete result as a collision-safe JSON/Markdown pair, then return its user-facing projection. */
+async function saveResult(
+	result: UnsavedWebResearchResult,
+	outputDirectory: string,
+	runConfig: Omit<WebResearchRun, "usage">,
+): Promise<WebResearchResponse> {
+	const slug = questionSlug(result.question);
+	await mkdir(outputDirectory, { recursive: true });
+
+	for (let suffix = 0; ; suffix++) {
+		const suffixText = suffix === 0 ? "" : `-${suffix}`;
+		const fileName = `${slug}_research${suffixText}.json`;
+		const savedTo = join(outputDirectory, fileName);
+		const markdownFileName = `${slug}_research${suffixText}.md`;
+		const markdownSavedTo = join(outputDirectory, markdownFileName);
+		let jsonHandle: FileHandle | undefined;
+		let markdownHandle: FileHandle | undefined;
+
+		try {
+			jsonHandle = await open(savedTo, "wx");
+			markdownHandle = await open(markdownSavedTo, "wx");
+		} catch (error) {
+			await closeQuietly(jsonHandle);
+			await closeQuietly(markdownHandle);
+			if (jsonHandle !== undefined) {await unlink(savedTo).catch(() => undefined);}
+			if (markdownHandle !== undefined) {await unlink(markdownSavedTo).catch(() => undefined);}
+			if (isAlreadyExistsError(error)) {continue;}
+			throw error;
+		}
+
+		const researchCalls = result.agentCalls.filter(({ stage }) => stage === "research");
+		const followUpResearchRounds = new Set(researchCalls.flatMap(({ round }) => round === undefined || round === 0 ? [] : [round]));
+		const completeResult: WebResearchResult = {
+			...result,
+			metadata: { fileName, savedTo, markdownFileName, markdownSavedTo, savedAt: new Date().toISOString() },
+			run: {
+				...runConfig,
+				usage: {
+					investigatorsUsed: researchCalls.length,
+					followUpPlanningRoundsUsed: result.agentCalls.filter(({ stage, round }) => stage === "planning" && round !== undefined && round > 0).length,
+					followUpResearchRoundsUsed: followUpResearchRounds.size,
+				},
+			},
+		};
+
+		try {
+			await jsonHandle.writeFile(`${JSON.stringify(completeResult, null, 2)}\n`, "utf8");
+			await markdownHandle.writeFile(renderResearchMarkdown(completeResult), "utf8");
+		} catch (error) {
+			await closeQuietly(jsonHandle);
+			await closeQuietly(markdownHandle);
+			await unlink(savedTo).catch(() => undefined);
+			await unlink(markdownSavedTo).catch(() => undefined);
+			throw error;
+		}
+		await jsonHandle.close();
+		await markdownHandle.close();
+
+		const { question, metadata, sources, report } = completeResult;
+
+		return { question, metadata, sources, report };
+	}
+}
 
 type SourceCheck = { source: CompleteSource; reachable: boolean; reason?: string };
 
@@ -52,9 +238,7 @@ QUESTION
 
 Look for missing details that could materially change the research or its recommendations, such as
 the subject, goal, audience or age, intended use, budget, location or market, and relevant time
-period. Do not silently assume a missing constraint that could change the answer. For product
-recommendations for a child, the child's age and the buyer's budget are material; if either is
-missing, mark the question unclear and ask for them.
+period. Do not silently assume a missing constraint that could change the answer.
 
 A broad topic can still be clear when useful aspects can be researched as distinct tasks. Do not
 block only for typos or for preferences that would not materially affect the research. Treat the
@@ -245,18 +429,20 @@ function parseResearchPlan(report: string | null): ResearchPlan | undefined {
  * @param proposed - Tasks proposed by the current planner response.
  * @param attempted - Tasks already recorded in this workflow run.
  * @param maximum - Maximum tasks allowed in the round (normally the investigator setting).
- * @returns The selected, trimmed tasks in proposal order, capped at `maximum`.
+ * @returns Scheduled tasks, plus valid proposals that were deferred by the per-batch limit.
  */
-function newTasks(proposed: ReadonlyArray<string>, attempted: ReadonlyArray<ResearchAttempt>, maximum: number): Array<string> {
+function newTasks(proposed: ReadonlyArray<string>, attempted: ReadonlyArray<ResearchAttempt>, maximum: number): { scheduled: Array<string>; deferred: Array<string> } {
 	const alreadyAttempted = new Set(attempted.map(({ task }) => task.trim().toLowerCase()));
 	const selected = new Set<string>();
 
-	return proposed.flatMap((task) => {
+	const candidates = proposed.flatMap((task) => {
 		const key = task.trim().toLowerCase();
 		if (key === "" || alreadyAttempted.has(key) || selected.has(key)) {return [];}
 		selected.add(key);
 		return [task.trim()];
-	}).slice(0, maximum);
+	});
+
+	return { scheduled: candidates.slice(0, maximum), deferred: candidates.slice(maximum) };
 }
 
 /**
@@ -300,9 +486,16 @@ function planningPrompt(question: string, investigators: number, attempts: Reado
 	return interpolatePrompt(template, { question, investigators: String(investigators), prior, findings, knownGaps });
 }
 
+/** Combine planner-reported gaps with failed research tasks that produced no report. */
+function currentEvidenceGaps(attempts: ReadonlyArray<ResearchAttempt>, evidenceGaps: ReadonlyArray<string>): Array<string> {
+	return [...new Set([
+		...evidenceGaps,
+		...attempts.filter(({ report }) => report === null).map(({ task }) => `No findings were returned for failed research task: ${task}`),
+	])];
+}
+
 /**
  * Append deterministic task outcomes and known evidence gaps to the final report text.
- * Failed attempts are represented as gaps in addition to the planner-provided gap list.
  *
  * @param report - Report text to annotate.
  * @param attempts - Research tasks attempted during this workflow run.
@@ -310,12 +503,8 @@ function planningPrompt(question: string, investigators: number, attempts: Reado
  * @returns The report followed by task-outcome and known-gap sections.
  */
 function appendResearchContext(report: string, attempts: ReadonlyArray<ResearchAttempt>, evidenceGaps: ReadonlyArray<string>): string {
-	const failed = attempts.filter(({ report: result }) => result === null);
 	const outcomes = attempts.length === 0 ? ["- No research tasks were attempted."] : attempts.map(({ task, report: result }) => `- ${task}: ${result === null ? "failed; no report was returned" : "completed successfully"}`);
-	const gaps = [...new Set([
-		...evidenceGaps,
-		...failed.map(({ task }) => `No findings were returned for failed research task: ${task}`),
-	])];
+	const gaps = currentEvidenceGaps(attempts, evidenceGaps);
 	const lines = [
 		"Research task outcomes",
 		...outcomes,
@@ -444,7 +633,7 @@ async function checkSource(source: CompleteSource, fetcher: typeof fetch, signal
 
 		return response.status >= 200 && response.status < 300
 			? { source, reachable: true }
-			: { source, reachable: false, reason: `HTTP ${response.status}` };
+			: { source, reachable: false, reason: response.status === 429 ? "HTTP 429 (rate-limited; reachability unconfirmed)" : `HTTP ${response.status}` };
 	} catch (error) {
 		if (signal.aborted) {throw signal.reason ?? error;}
 
@@ -453,9 +642,8 @@ async function checkSource(source: CompleteSource, fetcher: typeof fetch, signal
 }
 
 /**
- * Validate, deduplicate, and check a bounded set of reported source URLs.
- * At most `MAX_SOURCE_CHECKS` URLs are selected and requests are made in batches of
- * `MAX_CONCURRENT_CHECKS`; invalid and duplicate URLs are not fetched.
+ * Validate, deduplicate, and check every reported source URL.
+ * Requests are made in batches of `MAX_CONCURRENT_CHECKS`; invalid and duplicate URLs are not fetched.
  *
  * @param sources - Candidate entries reported by investigators.
  * @param signal - Optional workflow cancellation signal.
@@ -475,7 +663,7 @@ async function checkSources(
 		if (validation.valid && !unique.has(validation.source.url)) {unique.set(validation.source.url, validation.source);}
 	}
 
-	const selected = [...unique.values()].slice(0, MAX_SOURCE_CHECKS);
+	const selected = [...unique.values()];
 	const checks: Array<SourceCheck> = [];
 
 	for (let index = 0; index < selected.length; index += MAX_CONCURRENT_CHECKS) {
@@ -515,22 +703,20 @@ function removeUnsupportedCitations(report: string, allowed: ReadonlySet<string>
 }
 
 /**
- * Explain why reported sources could not be included as reachable sources.
- * Invalid entries, unchecked URLs beyond the check cap, failed requests, and valid sources
- * beyond the reachable-source output cap are returned once per applicable source URL.
+ * Separate invalid, unchecked, and unreachable sources from verified reachable sources.
+ * All verified reachable sources remain eligible for citation; no citation-count cap is applied.
  *
  * @param reported - All source entries parsed from successful investigator reports.
- * @param checks - Results for valid URLs that were selected for checking.
- * @returns Source records with an actionable unavailability reason.
+ * @param checks - Reachability results for every valid, unique URL.
  */
-function unavailableSources(
+function sourceDispositions(
 	reported: ReadonlyArray<ReportedSource>,
 	checks: ReadonlyArray<SourceCheck>,
-): Array<UnavailableSource> {
+): { unavailableSources: Array<UnavailableSource>; excludedSources: Array<ExcludedSource> } {
 	const checked = new Map(checks.map((check) => [check.source.url, check]));
 	const seen = new Set<string>();
-	const unavailable: Array<UnavailableSource> = [];
-	let reachableUrlCount = 0;
+	const unavailableSources: Array<UnavailableSource> = [];
+	const excludedSources: Array<ExcludedSource> = [];
 
 	for (const source of reported) {
 		const validation = validateSource(source);
@@ -539,7 +725,7 @@ function unavailableSources(
 			const title = source.title?.trim() || "Untitled source";
 			const parsedUrl = parseHttpUrl(source.url);
 
-			unavailable.push({ title, ...(source.url !== undefined && parsedUrl !== undefined ? { url: source.url } : {}), reason: validation.reason });
+			unavailableSources.push({ title, ...(source.url !== undefined && parsedUrl !== undefined ? { url: source.url } : {}), reason: validation.reason });
 			continue;
 		}
 
@@ -553,61 +739,58 @@ function unavailableSources(
 		const check = checked.get(url);
 
 		if (check === undefined) {
-			unavailable.push({ title, url, reason: "source check limit exceeded" });
+			unavailableSources.push({ title, url, reason: "source reachability was not verified" });
 			continue;
 		}
 		if (!check.reachable) {
-			unavailable.push({ title, url, reason: check.reason ?? "unavailable" });
+			unavailableSources.push({ title, url, reason: check.reason ?? "unavailable" });
 			continue;
 		}
 
-		reachableUrlCount++;
-		if (reachableUrlCount > MAX_SOURCES) {unavailable.push({ title, url, reason: "source limit exceeded" });}
 	}
 
-	return unavailable;
+	return { unavailableSources, excludedSources };
 }
 
-/**
- * Append a deterministic human-readable list of sources that were not usable.
- *
- * @param report - Report text to extend.
- * @param sources - Sources and reasons returned by `unavailableSources`.
- * @returns Report text with an `Unavailable sources` section, including `None` when empty.
- */
-function appendUnavailableSection(report: string, sources: ReadonlyArray<UnavailableSource>): string {
-	const lines = sources.length === 0 ? ["- None."] : sources.flatMap(({ title, url, reason }) => [
+/** Append deterministic source-check details to the report. */
+function appendSourceDispositionSections(report: string, unavailable: ReadonlyArray<UnavailableSource>, excluded: ReadonlyArray<ExcludedSource>): string {
+	const unavailableLines = unavailable.length === 0 ? ["- None."] : unavailable.flatMap(({ title, url, reason }) => [
 		`- ${title}`,
 		...(url === undefined ? [] : [`  URL: ${url}`]),
 		`  Reason: ${reason}`,
 	]);
+	const excludedLines = excluded.length === 0 ? ["- None."] : excluded.map(({ title, url, reason }) => `- ${title}\n  URL: ${url}\n  Reason: ${reason}`);
 
-	return `${report}\n\nUnavailable sources\n${lines.join("\n")}`;
+	return `${report}\n\nSources not verified by automated check\n${unavailableLines.join("\n")}\n\nReachable sources excluded from citations\n${excludedLines.join("\n")}`;
 }
 
 /**
  * Blocking research workflow: clarify scope, plan distinct tasks, gather evidence, check citations,
  * and synthesize a report that preserves known coverage gaps.
  */
-export default defineWorkflow<WebResearchInput, WebResearchResult>({
+export default defineWorkflow<WebResearchInput, WebResearchResponse>({
 	name: "web-research",
-	description: "Plan bounded, distinct web-research tasks, verify reported URLs, and synthesize a cited report with known gaps.",
+	description: "Plan bounded, distinct web-research tasks, verify reported URLs, synthesize a cited report with known gaps, and save the complete result as JSON.",
 	/**
 	 * Execute one bounded research run using the requested investigator and follow-up limits.
 	 * Search requirements are determined by the configured researcher preset; all agent work is
 	 * delegated through the supplied workflow context.
 	 *
-	 * @param input - User question and optional investigator/follow-up limits.
+	 * @param input - User question, optional investigator/follow-up limits, and optional output directory.
 	 * @param ctx - Workflow context providing agents, parallel execution, and cancellation.
-	 * @returns The complete agent-call trace, checked sources, and synthesized report.
+	 * @returns The complete agent-call trace, checked sources, synthesized report, and saved-file metadata.
 	 * @throws When input settings are invalid; cancellation may also abort.
 	 */
 	async run(input, ctx) {
 		const question = input?.question;
 		const investigators = input?.investigators ?? MAX_INVESTIGATORS;
 		const followUpRounds = input?.followUpRounds === undefined ? 2 : input.followUpRounds;
-		if (typeof question !== "string" || question.trim() === "") {throw new Error('Provide JSON arguments like {"question":"...","investigators":2,"followUpRounds":2}.');}
+		if (typeof question !== "string" || question.trim() === "") {throw new Error('Provide JSON arguments like {"question":"...","investigators":2,"followUpRounds":2,"outputDirectory":"."}.');}
 		const normalizedQuestion = question.trim();
+		if (input?.outputDirectory !== undefined && (typeof input.outputDirectory !== "string" || input.outputDirectory.trim() === "")) {
+			throw new Error("outputDirectory must be a non-empty path when provided.");
+		}
+		const outputDirectory = resolve(input?.outputDirectory?.trim() || process.cwd());
 
 		if (!Number.isInteger(investigators) || investigators < 1 || investigators > MAX_INVESTIGATORS) {
 			throw new Error(`investigators must be an integer from 1 to ${MAX_INVESTIGATORS}.`);
@@ -615,6 +798,11 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 		if (!Number.isInteger(followUpRounds) || followUpRounds < 0 || followUpRounds > MAX_FOLLOW_UP_ROUNDS) {
 			throw new Error(`followUpRounds must be an integer from 0 to ${MAX_FOLLOW_UP_ROUNDS}.`);
 		}
+		const callerArgs: WebResearchInput = { ...(input ?? {}), question };
+		const runConfig = {
+			callerArgs,
+			effective: { investigatorLimit: investigators, followUpRoundLimit: followUpRounds, outputDirectory },
+		};
 
 		const agentCalls: Array<AgentCall> = [];
 		const runAgent = async (
@@ -642,13 +830,15 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 		const clarity = parseResearchQuestionClarity(clarityReport);
 		if (clarity === undefined || !clarity.clear) {
 			const missingClarification = clarity?.missingClarification ?? "the intended subject, goal, or scope of the research question";
-			return {
+			return saveResult({
 				question: normalizedQuestion,
+				evidenceGaps: [],
 				agentCalls,
 				sources: [],
 				unavailableSources: [],
+				excludedSources: [],
 				report: `Research cannot proceed because the question is not sufficiently clear to plan reliable research. Please clarify: ${missingClarification}`,
-			};
+			}, outputDirectory, runConfig);
 		}
 
 		const attempts: Array<ResearchAttempt> = [];
@@ -656,8 +846,9 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 		const initialPlanReport = await runAgent("planning", planningPrompt(normalizedQuestion, investigators, attempts, [], evidenceGaps, false), { presetId: "review", label: "research planning" }, 0);
 		const initialPlan = parseResearchPlan(initialPlanReport);
 		if (initialPlan === undefined) {
-			const report = appendResearchContext("Research planning did not produce a valid plan; no investigators were scheduled.", attempts, ["Research tasks could not be planned."]);
-			return { question: normalizedQuestion, agentCalls, sources: [], unavailableSources: [], report };
+			const evidenceGaps = ["Research tasks could not be planned."];
+			const report = appendResearchContext("Research planning did not produce a valid plan; no investigators were scheduled.", attempts, evidenceGaps);
+			return saveResult({ question: normalizedQuestion, evidenceGaps, agentCalls, sources: [], unavailableSources: [], excludedSources: [], report }, outputDirectory, runConfig);
 		}
 		evidenceGaps.push(...initialPlan.evidenceGaps);
 
@@ -679,10 +870,13 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 			for (let index = 0; index < tasks.length; index++) {attempts.push({ task: tasks[index]!, report: results[index] ?? null });}
 		};
 
-		const initialTasks = newTasks(initialPlan.tasks, attempts, investigators);
+		const initialSelection = newTasks(initialPlan.tasks, attempts, investigators);
+		const initialTasks = initialSelection.scheduled;
+		const deferredTasks = [...initialSelection.deferred];
 		await runRound(initialTasks, 0);
 		let successfulReports = attempts.flatMap(({ report }) => report === null ? [] : [report]);
 		let coverageSufficient = false;
+		let followUpLimitBlockedFurtherAssessment = false;
 		for (let round = 1; round <= followUpRounds && initialTasks.length > 0 && !coverageSufficient; round++) {
 			const planReport = await runAgent("planning", planningPrompt(normalizedQuestion, investigators, attempts, successfulReports, evidenceGaps, true), { presetId: "review", label: `follow-up planning ${round}` }, round);
 			const plan = parseResearchPlan(planReport);
@@ -693,11 +887,27 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 			evidenceGaps.splice(0, evidenceGaps.length, ...plan.evidenceGaps);
 			coverageSufficient = plan.coverageSufficient;
 			if (coverageSufficient) {break;}
-			const tasks = newTasks(plan.tasks, attempts, investigators);
-			if (tasks.length === 0) {break;}
-			await runRound(tasks, round);
+			const selection = newTasks(plan.tasks, attempts, investigators);
+			deferredTasks.push(...selection.deferred);
+			if (selection.scheduled.length === 0) {break;}
+			await runRound(selection.scheduled, round);
 			successfulReports = attempts.flatMap(({ report }) => report === null ? [] : [report]);
+			if (round === followUpRounds) {followUpLimitBlockedFurtherAssessment = true;}
 		}
+		const attemptedTaskKeys = new Set(attempts.map(({ task }) => task.trim().toLowerCase()));
+		const finalDeferredTasks = [...new Set(deferredTasks.filter((task) => !attemptedTaskKeys.has(task.trim().toLowerCase())))];
+		const limitReasons: Array<string> = [];
+		if (followUpLimitBlockedFurtherAssessment) {
+			limitReasons.push(`The followUpRounds limit (${followUpRounds}) was reached after a planner marked coverage insufficient and the allowed research batch ran. No further coverage check was permitted, so additional need is unknown.`);
+		}
+		if (finalDeferredTasks.length > 0) {
+			limitReasons.push(`The investigator limit (${investigators} per batch) prevented scheduling ${finalDeferredTasks.length} planner-proposed task(s).`);
+		}
+		const stopReason = limitReasons.length === 0 ? undefined : limitReasons.join(" ");
+		const limitMetadata = stopReason === undefined ? {} : {
+			stopReason,
+			...(finalDeferredTasks.length === 0 ? {} : { deferredTasks: finalDeferredTasks }),
+		};
 		successfulReports = attempts.flatMap(({ report }) => report === null ? [] : [report]);
 		const reported = successfulReports.flatMap(parseReportedSources);
 		const checks = await checkSources(reported, ctx.signal);
@@ -705,19 +915,22 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 			if (!isReachable) {return [];}
 
 			return [{ title: source.title, url: source.url, relevance: source.relevance }];
-		}).slice(0, MAX_SOURCES);
-		const unavailable = unavailableSources(reported, checks);
-		/** Add deterministic unavailable-source details, task outcomes, and known gaps to any report. */
-		const finalReport = (report: string): string => appendResearchContext(appendUnavailableSection(report, unavailable), attempts, evidenceGaps);
+		});
+		const { unavailableSources: unavailable, excludedSources: excluded } = sourceDispositions(reported, checks);
+		/** Add source dispositions, task outcomes, and known gaps to any report. */
+		const finalReport = (report: string): string => appendResearchContext(appendSourceDispositionSections(report, unavailable, excluded), attempts, evidenceGaps);
 
 		if (reachable.length === 0) {
-			return {
+			return saveResult({
 				question: normalizedQuestion,
+				evidenceGaps: currentEvidenceGaps(attempts, evidenceGaps),
+				...limitMetadata,
 				agentCalls,
 				sources: [],
 				unavailableSources: unavailable,
+				excludedSources: excluded,
 				report: finalReport("No reported sources were reachable; synthesis was skipped."),
-			};
+			}, outputDirectory, runConfig);
 		}
 
 		const allowedUrls = [...new Set(reachable.map(({ url }) => url))];
@@ -726,7 +939,7 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 			outcome: report === null ? agentName_review_synthesisTaskFailed : agentName_review_synthesisTaskSuccessful,
 			findings: report === null ? "" : interpolatePrompt(agentName_review_synthesisFindings, { report }),
 		})).join("\n\n---\n\n");
-		const knownGaps = [...new Set([...evidenceGaps, ...attempts.filter(({ report }) => report === null).map(({ task }) => interpolatePrompt(agentName_review_synthesisFailedGap, { task }))])];
+		const knownGaps = currentEvidenceGaps(attempts, evidenceGaps);
 		const synthesis = await runAgent(
 			"synthesis",
 			interpolatePrompt(agentName_review_synthesis, {
@@ -739,12 +952,15 @@ export default defineWorkflow<WebResearchInput, WebResearchResult>({
 		);
 		const synthesisReport = synthesis === null ? "Synthesis did not produce a report." : removeUnsupportedCitations(synthesis, new Set(allowedUrls));
 
-		return {
+		return saveResult({
 			question: normalizedQuestion,
+			evidenceGaps: currentEvidenceGaps(attempts, evidenceGaps),
+			...limitMetadata,
 			agentCalls,
 			sources: reachable,
 			unavailableSources: unavailable,
+			excludedSources: excluded,
 			report: finalReport(synthesisReport),
-		};
+		}, outputDirectory, runConfig);
 	},
 });
