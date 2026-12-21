@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { link, mkdir, open, readFile, readdir, unlink } from "node:fs/promises";
+import { link, mkdir, open, readFile, readdir, rename, unlink } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
@@ -13,6 +13,7 @@ export interface PackagedWorkflow {
 
 export interface WorkflowInstallResult {
 	installed: Array<string>;
+	updated: Array<string>;
 	skipped: Array<string>;
 }
 
@@ -37,7 +38,7 @@ export async function loadPackagedWorkflows(directory = PACKAGED_WORKFLOWS_DIREC
 	return workflows;
 }
 
-/** Install missing workflow copies in the namespaced user-global workflow library without overwriting user files. */
+/** Install or refresh packaged workflow copies in the namespaced user-global workflow library. */
 export async function installPackagedWorkflows(
 	agentDirectory: string,
 	workflows: ReadonlyArray<PackagedWorkflow>,
@@ -45,6 +46,7 @@ export async function installPackagedWorkflows(
 	const installDirectory = join(agentDirectory, "workflows", WORKFLOW_INSTALL_DIRECTORY_NAME);
 	await mkdir(installDirectory, { recursive: true });
 	const installed: Array<string> = [];
+	const updated: Array<string> = [];
 	const skipped: Array<string> = [];
 
 	for (const workflow of workflows) {
@@ -63,13 +65,15 @@ export async function installPackagedWorkflows(
 				await link(temporaryFile, destination);
 				installed.push(workflow.name);
 			} catch (error) {
-				if (Value.Check(NODE_ERROR_SCHEMA, error) && error.code === "EEXIST") {skipped.push(workflow.name);}
-				else {throw error;}
+				if (Value.Check(NODE_ERROR_SCHEMA, error) && error.code === "EEXIST") {
+					await rename(temporaryFile, destination);
+					updated.push(workflow.name);
+				} else {throw error;}
 			}
 		} finally {
 			if (staged) {await unlink(temporaryFile).catch(() => undefined);}
 		}
 	}
 
-	return { installed, skipped };
+	return { installed, updated, skipped };
 }

@@ -30,7 +30,7 @@ The extension's `/agents workflows` controls and `agent_workflow` tool both dele
 
 ## User-global workflows
 
-`/agents install` copies packaged workflows into `<Pi agent dir>/workflows/durable-subagents-pi-extension/`. These user-global scripts are listed by `/agents workflows` and can be run with `/agents workflows run <name> [JSON arguments]` from any project without project-folder approval. They run through the current project's agent runtime and context. Existing `.agents/workflows/` approval, block, and reset behavior is unchanged: when the current project folder is approved, a same-name local definition takes precedence; otherwise, the user-global definition remains available. Global workflow files are not overwritten on re-install or package upgrade; delete an installed file and run `/agents install` to install the updated packaged copy.
+`/agents install` installs or refreshes packaged workflows in `<Pi agent dir>/workflows/durable-subagents-pi-extension/`. These user-global scripts are listed by `/agents workflows` and can be run with `/agents workflows run <name> [JSON arguments]` from any project without project-folder approval. They run through the current project's agent runtime and context. Existing `.agents/workflows/` approval, block, and reset behavior is unchanged: when the current project folder is approved, a same-name local definition takes precedence; otherwise, the user-global definition remains available. Re-running `/agents install` replaces the packaged workflow copy with the version shipped by the installed extension.
 
 ## Define and run a workflow
 

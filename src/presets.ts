@@ -1,7 +1,7 @@
-import { link, lstat, mkdir, open, readFile, readdir, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, readFile, readdir, rename, unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { isMap, isScalar, parseDocument } from "yaml";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
@@ -26,12 +26,13 @@ export interface PackagedAgentPreset {
 
 export interface PresetInstallResult {
 	installed: Array<string>;
+	updated: Array<string>;
 	skipped: Array<string>;
 }
 
 export interface PresetCatalog {
 	/** Named definitions and discovery errors, keyed by preset ID or relative file path. */
-	entries: ReadonlyMap<string, { preset?: AgentPreset; error?: string; file?: string }>;
+	entries: ReadonlyMap<string, { preset?: AgentPreset; error?: string; file?: string; files?: ReadonlyArray<string> }>;
 	valid: ReadonlyMap<string, AgentPreset>;
 }
 
@@ -273,7 +274,7 @@ export async function loadPresetCatalog(agentDir: string): Promise<PresetCatalog
 		throw new Error(`Unable to read preset directory ${directory}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 	}
 
-	const entries = new Map<string, { preset?: AgentPreset; error?: string; file?: string }>();
+	const entries = new Map<string, { preset?: AgentPreset; error?: string; file?: string; files?: ReadonlyArray<string> }>();
 	const definitions = new Map<string, Array<{ file: string; source?: string; error?: string }>>();
 
 	for (const path of files) {
@@ -340,27 +341,27 @@ export async function loadPresetCatalog(agentDir: string): Promise<PresetCatalog
 	for (const [id, definitionsForName] of definitions) {
 		if (definitionsForName.length > 1) {
 			const filesForName = definitionsForName.map(({ file }) => file).join(", ");
-			entries.set(id, { error: `Duplicate preset name "${id}" in: ${filesForName}`, file: filesForName });
+			entries.set(id, { error: `Duplicate preset name "${id}" in: ${filesForName}`, file: filesForName, files: definitionsForName.map(({ file }) => file) });
 			continue;
 		}
 
 		const definition = definitionsForName[0];
 
 		if (definition.error !== undefined) {
-			entries.set(id, { error: definition.error, file: definition.file });
+			entries.set(id, { error: definition.error, file: definition.file, files: definition.file === undefined ? [] : [definition.file] });
 			continue;
 		}
 
 		if (definition.source === undefined) {
-			entries.set(id, { error: "Preset source is unavailable.", file: definition.file });
+			entries.set(id, { error: "Preset source is unavailable.", file: definition.file, files: definition.file === undefined ? [] : [definition.file] });
 			continue;
 		}
 
 		try {
 			const preset = parseAgentPreset(definition.source);
-			entries.set(id, { preset, file: definition.file });
+			entries.set(id, { preset, file: definition.file, files: definition.file === undefined ? [] : [definition.file] });
 		} catch (error) {
-			entries.set(id, { error: error instanceof Error ? error.message : String(error), file: definition.file });
+			entries.set(id, { error: error instanceof Error ? error.message : String(error), file: definition.file, files: definition.file === undefined ? [] : [definition.file] });
 		}
 	}
 
@@ -406,7 +407,7 @@ export async function loadPackagedPresets(directory = PACKAGED_PRESETS_DIRECTORY
 	return packaged.sort((a, b) => a.preset.id.localeCompare(b.preset.id));
 }
 
-/** Copy missing packaged IDs into <Pi agent dir>/agents without ever replacing user files. */
+/** Install packaged presets into <Pi agent dir>/agents, refreshing the packaged researcher definition. */
 const PACKAGED_PRESET_DIRECTORY_NAME = "durable-subagents-pi-extension";
 
 async function packagedPresetDirectory(agentsDirectory: string): Promise<string> {
@@ -431,6 +432,23 @@ async function packagedPresetDirectory(agentsDirectory: string): Promise<string>
 				if (!Value.Check(NODE_ERROR_SCHEMA, statError) || statError.code !== "ENOENT") {throw statError;}
 			}
 		}
+	}
+}
+
+async function replacePresetFile(path: string, presetId: string, source: string): Promise<void> {
+	const temporaryFile = join(dirname(path), `.${presetId}-${randomUUID()}.tmp`);
+	let staged = false;
+
+	try {
+		const handle = await open(temporaryFile, "wx");
+		staged = true;
+
+		try {await handle.writeFile(source, "utf8");}
+		finally {await handle.close();}
+
+		await rename(temporaryFile, path);
+	} finally {
+		if (staged) {await unlink(temporaryFile).catch(() => undefined);}
 	}
 }
 
@@ -499,9 +517,27 @@ export async function installPackagedPresets(
 	const knownIds = new Set(catalog.entries.keys());
 	const installDirectory = await packagedPresetDirectory(agentsDirectory);
 	const installed: Array<string> = [];
+	const updated: Array<string> = [];
 	const skipped: Array<string> = [];
 
 	for (const { preset, source } of packagedPresets) {
+		const existing = catalog.entries.get(preset.id);
+
+		if (preset.id === "researcher" && existing !== undefined) {
+			const existingFiles = existing.files ?? [];
+			const existingFile = existingFiles[0];
+
+			if (existingFiles.length !== 1 || existingFile === undefined) {
+				skipped.push(preset.id);
+				continue;
+			}
+
+			await replacePresetFile(join(agentsDirectory, existingFile), preset.id, source);
+			updated.push(preset.id);
+			knownIds.add(preset.id);
+			continue;
+		}
+
 		if (knownIds.has(preset.id)) {
 			skipped.push(preset.id);
 			continue;
@@ -515,5 +551,5 @@ export async function installPackagedPresets(
 		knownIds.add(preset.id);
 	}
 
-	return { installed, skipped };
+	return { installed, updated, skipped };
 }

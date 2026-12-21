@@ -198,7 +198,7 @@ The extension ships these defaults:
 | `scout` | Codebase reconnaissance with evidence and file paths | Inherited | Low | `read`, `bash` | Yes; model helpers disabled |
 | `review` | Reviewing changes for correctness, security, and regressions | Inherited | High | `read`, `bash` | Yes; model helpers disabled |
 
-`/agents presets` identifies missing defaults and recommends `/agents install`. Installation copies missing packaged presets into the user-global agent library and installs the packaged `web-research` workflow into `<Pi agent dir>/workflows/durable-subagents-pi-extension/`. Preset IDs and workflow files are never overwritten, installation is safe to repeat, and copies remain after package removal. Package upgrades do not replace user copies; delete an installed workflow file and run `/agents install` to get its updated packaged version. Run `/reload` after installing presets before using them. The preset instructions are Markdown files under `presets/`; see the [workflow guide](docs/workflows.md) for workflow details.
+`/agents presets` identifies missing defaults and recommends `/agents install`. Installation copies missing packaged presets into the user-global agent library and refreshes the packaged `researcher` preset and `web-research` workflow on each run. Other existing preset IDs are preserved. Installation is safe to repeat, and copies remain after package removal. Run `/reload` after installing or updating presets before using them. The preset instructions are Markdown files under `presets/`; see the [workflow guide](docs/workflows.md) for workflow details.
 
 See [the agent preset file guide](docs/agents/agent-files.md) for the complete schema, installation behavior, and portability caveats.
 

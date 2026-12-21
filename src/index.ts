@@ -457,21 +457,24 @@ export default async function durableSubagents(
 					const presetResult = await installPackagedPresets(agentDir, packagedPresets);
 					const workflowResult = await installPackagedWorkflows(agentDir, packagedWorkflows);
 
-					const presetMessage = presetResult.installed.length === 0
-						? "No new packaged presets installed."
-						: `Installed packaged presets: ${presetResult.installed.join(", ")}. Run /reload before using the newly installed presets.`;
+					const presetMessage = [
+						presetResult.installed.length === 0 ? "No new packaged presets installed." : `Installed packaged presets: ${presetResult.installed.join(", ")}.`,
+						presetResult.updated.length === 0 ? "" : `Updated packaged presets: ${presetResult.updated.join(", ")}.`,
+						presetResult.installed.length === 0 && presetResult.updated.length === 0 ? "" : "Run /reload before using the installed or updated presets.",
+					].filter(Boolean).join(" ");
 
 					const skippedPresets = presetResult.skipped.length === 0
 						? ""
 						: ` Skipped existing preset IDs without overwriting them: ${presetResult.skipped.join(", ")}.`;
 
-					const workflowMessage = workflowResult.installed.length === 0
-						? "No new packaged workflows installed."
-						: `Installed packaged workflows: ${workflowResult.installed.join(", ")}.`;
+					const workflowMessage = [
+						workflowResult.installed.length === 0 ? "No new packaged workflows installed." : `Installed packaged workflows: ${workflowResult.installed.join(", ")}.`,
+						workflowResult.updated.length === 0 ? "" : `Updated packaged workflows: ${workflowResult.updated.join(", ")}.`,
+					].filter(Boolean).join(" ");
 
 					const skippedWorkflows = workflowResult.skipped.length === 0
 						? ""
-						: ` Skipped existing workflow files without overwriting them: ${workflowResult.skipped.join(", ")}.`;
+						: ` Skipped existing workflow files: ${workflowResult.skipped.join(", ")}.`;
 
 					return `${presetMessage}${skippedPresets} ${workflowMessage}${skippedWorkflows}`;
 				}

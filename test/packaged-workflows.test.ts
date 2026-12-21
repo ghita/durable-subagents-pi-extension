@@ -25,23 +25,23 @@ describe("packaged workflow installation", () => {
 		const path = join(agentDirectory, "workflows", "durable-subagents-pi-extension", "web-research.ts");
 
 		expect(packaged.map(({ name }) => name)).toEqual(["web-research"]);
-		expect(result).toEqual({ installed: ["web-research"], skipped: [] });
+		expect(result).toEqual({ installed: ["web-research"], updated: [], skipped: [] });
 		expect(await readFile(path, "utf8")).toBe(packaged[0]?.source);
-		expect(await installPackagedWorkflows(agentDirectory, packaged)).toEqual({ installed: [], skipped: ["web-research"] });
+		expect(await installPackagedWorkflows(agentDirectory, packaged)).toEqual({ installed: [], updated: ["web-research"], skipped: [] });
 	});
 
-	it("never overwrites existing workflow files and restores the current packaged copy after deletion", async () => {
+	it("refreshes the existing packaged workflow file and restores it after deletion", async () => {
 		const agentDirectory = await temporaryDirectory();
 		const original = { name: "web-research", filename: "web-research.ts", source: "export const version = 'installed';" };
 		const updated = { ...original, source: "export const version = 'updated';" };
 		const path = join(agentDirectory, "workflows", "durable-subagents-pi-extension", original.filename);
 
-		expect(await installPackagedWorkflows(agentDirectory, [original])).toEqual({ installed: ["web-research"], skipped: [] });
-		expect(await installPackagedWorkflows(agentDirectory, [updated])).toEqual({ installed: [], skipped: ["web-research"] });
-		expect(await readFile(path, "utf8")).toBe(original.source);
+		expect(await installPackagedWorkflows(agentDirectory, [original])).toEqual({ installed: ["web-research"], updated: [], skipped: [] });
+		expect(await installPackagedWorkflows(agentDirectory, [updated])).toEqual({ installed: [], updated: ["web-research"], skipped: [] });
+		expect(await readFile(path, "utf8")).toBe(updated.source);
 
 		await unlink(path);
-		expect(await installPackagedWorkflows(agentDirectory, [updated])).toEqual({ installed: ["web-research"], skipped: [] });
+		expect(await installPackagedWorkflows(agentDirectory, [updated])).toEqual({ installed: ["web-research"], updated: [], skipped: [] });
 		expect(await readFile(path, "utf8")).toBe(updated.source);
 	});
 

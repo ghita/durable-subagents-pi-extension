@@ -116,21 +116,24 @@ describe("agent presets", () => {
 		for (const { preset } of packaged) {expect(preset.model).toBeUndefined();}
 	});
 
-	it("installs only missing packaged IDs, preserves user definitions, and is idempotent", async () => {
+	it("refreshes the packaged researcher definition, preserves other user presets, and is idempotent", async () => {
 		const agentDir = await temporaryDirectory();
 		const existing = join(agentDir, "agents", "nested", "scout.md");
+		const existingResearcher = join(agentDir, "agents", "nested", "researcher.md");
 		await mkdir(join(agentDir, "agents", "nested"), { recursive: true });
 		await writeFile(existing, validDefinition("scout", "tools: [read]\n"), "utf8");
+		await writeFile(existingResearcher, validDefinition("researcher", "tools: [read]\n"), "utf8");
 		const packaged = await loadPackagedPresets();
 
+		const researcherSource = packaged.find(({ preset }) => preset.id === "researcher")?.source;
 		const first = await installPackagedPresets(agentDir, packaged);
-		expect(first).toEqual({ installed: ["researcher", "review"], skipped: ["scout"] });
-		expect(await readFile(existing, "utf8")).toContain("tools: [read]");
+		expect(first).toEqual({ installed: ["review"], updated: ["researcher"], skipped: ["scout"] });
+		expect(await readFile(existingResearcher, "utf8")).toBe(researcherSource);
 		expect((await loadPresetCatalog(agentDir)).valid.has("review")).toBe(true);
 
 		const second = await installPackagedPresets(agentDir, packaged);
-		expect(second).toEqual({ installed: [], skipped: ["researcher", "review", "scout"] });
-		expect(await readFile(existing, "utf8")).toContain("tools: [read]");
+		expect(second).toEqual({ installed: [], updated: ["researcher"], skipped: ["review", "scout"] });
+		expect(await readFile(existingResearcher, "utf8")).toBe(researcherSource);
 	});
 
 	it("serializes concurrent installers through atomic publication without duplicate preset IDs", async () => {
@@ -177,14 +180,14 @@ describe("agent presets", () => {
 		await writeFile(packageTarget, "# Package-folder notes, not an agent preset\n", "utf8");
 
 		const result = await installPackagedPresets(agentDir, await loadPackagedPresets());
-		expect(result).toEqual({ installed: ["researcher", "review", "scout"], skipped: [] });
+		expect(result).toEqual({ installed: ["researcher", "review", "scout"], updated: [], skipped: [] });
 		expect(await readFile(defaultTarget, "utf8")).toContain("User notes");
 		expect(await readFile(packageTarget, "utf8")).toContain("Package-folder notes");
 		const catalog = await loadPresetCatalog(agentDir);
 		expect(catalog.valid.has("scout")).toBe(true);
 		expect(catalog.entries.get("scout")?.file).toBe("durable-subagents-pi-extension/scout-1.md");
 		expect(await installPackagedPresets(agentDir, await loadPackagedPresets())).toEqual({
-			installed: [], skipped: ["researcher", "review", "scout"],
+			installed: [], updated: ["researcher"], skipped: ["review", "scout"],
 		});
 	});
 
