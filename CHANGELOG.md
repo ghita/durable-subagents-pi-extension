@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.2] - 2026-12-21
+
+### Fixed
+
+- Declare `typebox` as a production dependency so the standalone Herdr pane renderer can resolve its runtime imports in installed extensions.
+
 ## [0.7.1] - 2026-12-20
 
 ### Added
