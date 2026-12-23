@@ -18,16 +18,20 @@ afterEach(async () => {
 });
 
 describe("packaged workflow installation", () => {
-	it("installs the packaged web-research workflow into the namespaced global library", async () => {
+	it("installs the packaged workflows into the namespaced global library", async () => {
 		const agentDirectory = await temporaryDirectory();
 		const packaged = await loadPackagedWorkflows();
 		const result = await installPackagedWorkflows(agentDirectory, packaged);
-		const path = join(agentDirectory, "workflows", "durable-subagents-pi-extension", "web-research.ts");
+		const installDirectory = join(agentDirectory, "workflows", "durable-subagents-pi-extension");
 
-		expect(packaged.map(({ name }) => name)).toEqual(["web-research"]);
-		expect(result).toEqual({ installed: ["web-research"], updated: [], skipped: [] });
-		expect(await readFile(path, "utf8")).toBe(packaged[0]?.source);
-		expect(await installPackagedWorkflows(agentDirectory, packaged)).toEqual({ installed: [], updated: ["web-research"], skipped: [] });
+		expect(packaged.map(({ name }) => name)).toEqual(["repo-tour", "web-research"]);
+		expect(result).toEqual({ installed: ["repo-tour", "web-research"], updated: [], skipped: [] });
+
+		for (const workflow of packaged) {
+			expect(await readFile(join(installDirectory, workflow.filename), "utf8")).toBe(workflow.source);
+		}
+
+		expect(await installPackagedWorkflows(agentDirectory, packaged)).toEqual({ installed: [], updated: ["repo-tour", "web-research"], skipped: [] });
 	});
 
 	it("refreshes the existing packaged workflow file and restores it after deletion", async () => {

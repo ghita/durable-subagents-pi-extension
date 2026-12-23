@@ -21,9 +21,10 @@ Pi Durable Subagents is a Pi extension for managing named, reusable agents backe
 
 - **Delegate and keep going.** Spawn work asynchronously; the agent reports back to the main Pi conversation when it finishes.
 - **Reuse named agents.** Each agent keeps its own durable conversation. Send follow-up work to the same agent, including after resuming the Pi session.
+- **Automate repeatable multi-agent work.** Define JavaScript or TypeScript workflows that coordinate agents in parallel, combine reports, show progress, and return results to Pi. Run them with `/agents workflows run` or let Pi invoke them directly. Try the packaged `repo-tour` to map an unfamiliar project, or `web-research` for multi-stage research that saves JSON and Markdown reports.
 - **Choose how to work.** Ask Pi to delegate work to an agent, or manage agents yourself with `/agents`.
 - **See what's happening.** Track active work, requests, usage, and costs in the Pi footer and with agent status commands. The main session also *accumulates* the tokens/cost of all spawned agents so that you can see everything directly in the orchestrator. 
-- **Start with packaged tools.** Run `/agents install` to add the included agent definition presets and the user-global `web-research` workflow; customize preset tools allowlists, models, thinking levels, included skills as needed.
+- **Start with packaged tools.** Run `/agents install` to add the included agent definition presets and the user-global `repo-tour` and `web-research` workflows; customize preset tool allowlists, models, thinking levels, and included skills as needed.
 - **Optionally use live Herdr panes.** In a Herdr-managed TUI terminal or Herdr.App a bounded pool of panes (or terminal childs) shows agent activity so you can see what your agents are doing.
 
 ## How it works
@@ -107,30 +108,17 @@ Or spawn and manage an agent directly:
 
 Pi's agent tool supports `spawn`, `send`, `list`, `status`, `stop`, `stop-all`, `stats`, and `usage`. It shares the same registry, presets, history, and service as `/agents`.
 
-## Workflows — beta, initial support
+## Workflows
 
 Project-local workflows let you turn a repeatable, multi-agent task into a JavaScript or TypeScript function under `.agents/workflows/`; packaged user-global workflows are installed under the Pi agent directory's `workflows/` library with `/agents install`. Discover both with `/agents workflows`, then run one with `/agents workflows run <name> [JSON arguments]` or ask the main Pi agent to call the `agent_workflow` tool. Approved same-name project-local workflows take precedence in that project; otherwise global workflows are available from any project without project-folder approval. Workflow execution still uses the current project context. A workflow coordinates private, one-shot agents: it can fan out work in parallel, collect their reports, and return a combined result to the main agent.
 
-For example, `compare-reports` asks Review and Scout agents the same question in parallel, then gives both reports to a comparison agent:
-
-```mermaid
-flowchart LR
-    Main[Main Pi agent] -->|invoke workflow| Workflow[Workflow orchestrator]
-    Workflow -->|parallel request| Review[Review agent]
-    Workflow -->|parallel request| Scout[Scout agent]
-    Review -->|report| Workflow
-    Scout -->|report| Workflow
-    Workflow -->|combine reports| Compare[Comparison agent]
-    Compare -->|report| Workflow
-    Workflow -->|combined result| Main
-```
+After `/agents install`, try `repo-tour` to get an evidence-backed introduction to the current project. It uses two agents in parallel—without requiring named presets—to map the codebase and find the development commands, then returns a combined tour:
 
 ```text
-/agents workflows
-/agents workflows run compare-reports {"question":"Compare the main approaches in this project."}
+/agents workflows run repo-tour
 ```
 
-Trust a project's `.agents/workflows/` folder with `/agents workflows approve` before running project-local code. This existing approval policy is scoped to the project folder and stored in user-local Pi configuration; it covers current and future scripts. Installed user-global workflows do not require project approval, and an approved local workflow of the same name wins. **Workflow code and its imports are not sandboxed.** Use `/agents workflows block` to disable project-local workflows or `/agents workflows reset` to clear that folder's trust state. The implementation is also published as [`@ghita-m/agent-workflows`](packages/agent-workflows/README.md), allowing other Node.js hosts to supply their own confirmation and agent backend without Pi or Durable. See the [workflow guide](docs/workflows.md) for the `defineWorkflow` API, `ctx.parallel`, and more detail; the [example workflow](examples/workflows/compare-reports.ts) shows this fan-out-and-combine pattern.
+Trust a project's `.agents/workflows/` folder with `/agents workflows approve` before running project-local code. This existing approval policy is scoped to the project folder and stored in user-local Pi configuration; it covers current and future scripts. Installed user-global workflows do not require project approval, and an approved local workflow of the same name wins. **Workflow code and its imports are not sandboxed.** Use `/agents workflows block` to disable project-local workflows or `/agents workflows reset` to clear that folder's trust state. The implementation is also published as [`@ghita-m/agent-workflows`](packages/agent-workflows/README.md), allowing other Node.js hosts to supply their own confirmation and agent backend without Pi or Durable. See the [workflow guide](docs/workflows.md) for the `defineWorkflow` API, `ctx.parallel`, and more detail. [`compare-reports`](examples/workflows/compare-reports.ts) remains a fan-out-and-combine authoring example; copy it into `.agents/workflows/` and approve the folder before running it.
 
 ## Commands
 

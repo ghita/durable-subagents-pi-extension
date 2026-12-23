@@ -32,6 +32,10 @@ The extension's `/agents workflows` controls and `agent_workflow` tool both dele
 
 `/agents install` installs or refreshes packaged workflows in `<Pi agent dir>/workflows/durable-subagents-pi-extension/`. These user-global scripts are listed by `/agents workflows` and can be run with `/agents workflows run <name> [JSON arguments]` from any project without project-folder approval. They run through the current project's agent runtime and context. Existing `.agents/workflows/` approval, block, and reset behavior is unchanged: when the current project folder is approved, a same-name local definition takes precedence; otherwise, the user-global definition remains available. Re-running `/agents install` replaces the packaged workflow copy with the version shipped by the installed extension.
 
+### Try `repo-tour`
+
+Run `/agents install`, then `/agents workflows run repo-tour` to get an evidence-backed introduction to the current project. The workflow asks two no-preset agents to work in parallel: one maps the project's purpose and structure; the other finds setup, test, build, lint, and typecheck commands. A third no-preset agent combines their reports into a concise tour with repository-relative file references. It is designed to be read-only: the agent instructions ask them not to modify project files. Each run uses the current project as its context and returns the tour and source reports to the caller.
+
 ## Define and run a workflow
 
 The extension provides `defineWorkflow` as a global when it loads. A JS module can default-export one definition:
@@ -102,7 +106,7 @@ Workflow-private agents currently provide trustworthy lifecycle milestones only 
 
 The extension footer consumes invocation-scoped events for both `/agents workflows run` and `agent_workflow`. It keeps simultaneous runs separate by run ID, nests child rows, sanitizes terminal control characters, and truncates each row to terminal width. It displays the terminal run state briefly before removing it; absent backend activity simply leaves the child lifecycle row without an activity message. Only observer metadata is rendered—not workflow prompts, reports/model output, or raw tool inputs/outputs.
 
-See [`examples/workflows/compare-reports.ts`](../examples/workflows/compare-reports.ts) for a workflow that fans out to distinct agents and combines their reports.
+See [`examples/workflows/compare-reports.ts`](../examples/workflows/compare-reports.ts) for a fan-out-and-combine authoring example. To run it, copy it into the current project's `.agents/workflows/` folder and approve that folder first.
 
 ## web-research workflow
 

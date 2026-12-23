@@ -17,7 +17,7 @@ export interface WorkflowInstallResult {
 	skipped: Array<string>;
 }
 
-const PACKAGED_WORKFLOW_FILES = ["web-research.ts"] as const;
+const PACKAGED_WORKFLOW_FILES = ["repo-tour.ts", "web-research.ts"] as const;
 const PACKAGED_WORKFLOWS_DIRECTORY = fileURLToPath(new URL("../../examples/workflows/", import.meta.url));
 const WORKFLOW_INSTALL_DIRECTORY_NAME = "durable-subagents-pi-extension";
 const NODE_ERROR_SCHEMA = Type.Object({ code: Type.String() });

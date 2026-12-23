@@ -26,6 +26,7 @@
     "docs/workflows.md",
     "docs/images",
     "examples/workflows/compare-reports.ts",
+    "examples/workflows/repo-tour.ts",
     "examples/workflows/web-research.ts",
     "packages/agent-workflows/README.md",
     "packages/pi-durable-tools/README.md",
