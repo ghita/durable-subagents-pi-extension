@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { commandInvocation, compareVersions, matchesReleaseStatus, parseAssessment, releaseTag, validateReleaseInput } from "../scripts/release/logic.ts";
+import { commandInvocation, compareVersions, matchesReleaseStatus, parseAssessment, releaseTag, validateReleaseInput, validateWorkspaceDependencyVersions } from "../scripts/release/logic.ts";
 
 describe("release workflow policy and validation", () => {
 	it("uses the Windows npm command shell without shelling out for other executables", () => {
@@ -46,5 +46,15 @@ describe("release workflow policy and validation", () => {
 		expect(() => compareVersions("latest", "1.0.0")).toThrow("non-stable SemVer");
 		expect(releaseTag("0.7.4")).toBe("v0.7.4");
 		expect(() => releaseTag("latest")).toThrow("Invalid release version");
+	});
+
+	it("requires root workspace dependency versions to be exact", () => {
+		const workspaces = [{ name: "@example/workflows", version: "1.2.0" }];
+
+		expect(() => validateWorkspaceDependencyVersions({ dependencies: { "@example/workflows": "^1.2.0" } }, workspaces)).toThrow("must exactly match workspace version 1.2.0");
+		expect(() => validateWorkspaceDependencyVersions({ dependencies: { "@example/workflows": "1.1.1" } }, workspaces)).toThrow("must exactly match workspace version 1.2.0");
+		expect(() => validateWorkspaceDependencyVersions({ dependencies: { "@example/workflows": "1.2.0" } }, workspaces)).not.toThrow();
+		expect(() => validateWorkspaceDependencyVersions({ optionalDependencies: { "@example/workflows": "1.2.0" } }, workspaces)).not.toThrow();
+		expect(() => validateWorkspaceDependencyVersions({ dependencies: {} }, workspaces)).not.toThrow();
 	});
 });

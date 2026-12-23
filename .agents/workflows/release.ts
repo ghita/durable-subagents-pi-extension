@@ -1,7 +1,7 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import { commandInvocation, compareVersions, matchesReleaseStatus, parseAssessment, releaseTag, validateReleaseInput, type PackageAssessment } from "../../scripts/release/logic.ts";
+import { commandInvocation, compareVersions, matchesReleaseStatus, parseAssessment, releaseTag, validateReleaseInput, validateWorkspaceDependencyVersions, type PackageAssessment } from "../../scripts/release/logic.ts";
 
 const execFile = promisify(execFileCallback);
 const lockPath = "package-lock.json";
@@ -87,17 +87,19 @@ async function verifyPhase(base: string, paths: Array<string> = []) {
 }
 
 /** Apply package edits concurrently, update the shared lockfile once, then verify release outputs. */
-async function updateReleaseFiles(agent: Agent, base: string, targets: Array<ReleaseTarget>, date: string) {
-	const [root, ...workspaces] = targets;
-	const workspaceTargets = workspaces.map(({ name, dir: path, targetVersion: version }) => ({ name, path, version }));
+async function updateReleaseFiles(agent: Agent, base: string, targets: Array<ReleaseTarget>, packages: Array<PackageInfo>, date: string) {
+	const [root] = targets;
+	const targetVersions = new Map(targets.map(({ name, targetVersion }) => [name, targetVersion]));
+	const workspaceVersions = packages.filter((pkg) => !pkg.root).map(({ name, dir: path, version }) => ({ name, path, version: targetVersions.get(name) ?? version }));
 	const packagePaths = targets.flatMap(({ manifestPath, changelogPath }) => [manifestPath, changelogPath]);
 	const changedFiles = [...packagePaths, lockPath];
 	const edits = await Promise.allSettled(targets.map((item) => askAgent(agent, "update-package", `Update ${item.name}`, {
-		...item, currentVersion: item.version, changelogDate: date, workspaceTargets: item.root ? workspaceTargets : [],
+		...item, currentVersion: item.version, changelogDate: date, workspaceVersions: item.root ? workspaceVersions : [],
 	})));
 	for (const edit of edits) if (edit.status === "rejected") throw edit.reason;
 	await verifyPhase(base, packagePaths);
-	await askAgent(agent, "update-lockfile", "Update lockfile", { path: lockPath, rootVersion: root.targetVersion, workspaceVersions: workspaceTargets });
+	validateWorkspaceDependencyVersions(await json<unknown>(root.manifestPath), workspaceVersions);
+	await askAgent(agent, "update-lockfile", "Update lockfile", { path: lockPath, rootVersion: root.targetVersion, workspaceVersions });
 	await verifyPhase(base, changedFiles);
 	const lock = await json<{ version: string; packages: Record<string, { version: string }> }>(lockPath);
 	if (lock.version !== root.targetVersion) throw new Error("Incorrect root lockfile version.");
@@ -127,7 +129,8 @@ async function prepare(requestOneZero: boolean, agent: Agent) {
 	await requireCleanMain();
 	await verifyRepository();
 	const baseline = await releaseBaseline();
-	const candidates = (await discoverPackages()).filter((pkg) => pkg.root || !pkg.private);
+	const packages = await discoverPackages();
+	const candidates = packages.filter((pkg) => pkg.root || !pkg.private);
 	const plans = await assessPackages(agent, candidates, baseline, requestOneZero);
 	await verifyPhase(baseline.base);
 	const targets = plans.filter((pkg): pkg is ReleaseTarget => pkg.targetVersion !== null);
@@ -135,7 +138,7 @@ async function prepare(requestOneZero: boolean, agent: Agent) {
 	if (!root?.root) throw new Error("Missing root release version.");
 	const tag = releaseTag(root.targetVersion);
 	if (await git("ls-remote", "--tags", "origin", `refs/tags/${tag}`)) throw new Error(`Remote tag ${tag} already exists.`);
-	const { changedFiles } = await updateReleaseFiles(agent, baseline.base, targets, new Date().toISOString().slice(0, 10));
+	const { changedFiles } = await updateReleaseFiles(agent, baseline.base, targets, packages, new Date().toISOString().slice(0, 10));
 	const commitSha = await commitRelease(baseline.base, tag, changedFiles);
 	return {
 		action: "prepared", commitSha, tag, base: baseline.base, baselineTag: baseline.tag, changedFiles,

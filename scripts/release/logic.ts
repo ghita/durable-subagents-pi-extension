@@ -108,6 +108,29 @@ export function compareVersions(left: string, right: string): number {
 	return 0;
 }
 
+export function validateWorkspaceDependencyVersions(manifest: unknown, workspaces: Array<{ name: string; version: string }>): void {
+	if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {throw new Error("Root package manifest must be an object.");}
+
+	const packageManifest = manifest as Record<string, unknown>;
+	const dependencySections = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+
+	for (const workspace of workspaces) {
+		for (const sectionName of dependencySections) {
+			const section = packageManifest[sectionName];
+
+			if (!section || typeof section !== "object" || Array.isArray(section)) {continue;}
+
+			const version = (section as Record<string, unknown>)[workspace.name];
+
+			if (version === undefined) {continue;}
+
+			if (version !== workspace.version) {
+				throw new Error(`Dependency ${workspace.name} in ${sectionName} must exactly match workspace version ${workspace.version}; found ${String(version)}.`);
+			}
+		}
+	}
+}
+
 export function releaseTag(version: string): string {
 	if (!/^\d+\.\d+\.\d+$/.test(version)) {throw new Error(`Invalid release version: ${version}`);}
 
