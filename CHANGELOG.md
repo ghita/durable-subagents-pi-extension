@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.0] - 2026-12-23
+
+### Added
+
+- Workflow runs now show phases and agent lifecycle progress in the footer, and `/agents install` includes the new `repo-tour` workflow.
+
 ## [0.7.3] - 2026-12-21
 
 ### Added

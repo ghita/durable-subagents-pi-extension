@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0
+
+- Added invocation-scoped progress observers with sequenced run and agent lifecycle, phase, log, and backend activity events.
+- Made agent presets optional so workflows can use the host backend’s default agent configuration.
+
 ## 1.1.1
 
 - Register the validated `defineWorkflow` helper on `globalThis` using `Object.assign`.
