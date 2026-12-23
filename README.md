@@ -2,54 +2,30 @@
 
 **Delegate work to background agents, keep working while they run, and return to the same named agents for follow-up tasks.**
 
-Pi Durable Subagents is a Pi extension for managing named, reusable agents backed by `@earendil-works/pi-durable`. Ask Pi to delegate work to an agent, or manage agents directly with `/agents`.
+[![npm version](https://img.shields.io/npm/v/pi-durable-subagents-extension)](https://www.npmjs.com/package/pi-durable-subagents-extension)
+[![CI](https://github.com/ghita/durable-subagents-pi-extension/actions/workflows/pr-checks.yml/badge.svg)](https://github.com/ghita/durable-subagents-pi-extension/actions/workflows/pr-checks.yml)
+[![License](https://img.shields.io/github/license/ghita/durable-subagents-pi-extension)](LICENSE)
+
+Pi Durable Subagents is a Pi extension for managing named, reusable agents backed by `@earendil-works/pi-durable`. Ask Pi to delegate work, or manage agents directly with `/agents`.
 
 <table>
   <tr>
     <td align="center" valign="top">
-      <img src="docs/images/herdr-live-agent.png" alt="Herdr shows the durable-subagents workspace and a running implementation agent in the Agents list, highlighted with a callout." width="100%">
-      <em>Run a named implementation agent in the background and keep its live activity visible in Herdr App.</em>
+      <img src="docs/images/herdr-live-agent.png" alt="Herdr shows a running implementation agent in the Agents list." width="100%">
+      <em>Follow a named agent's activity in Herdr App.</em>
     </td>
     <td align="center" valign="top">
       <img src="docs/images/subagent-delegation.png" alt="Pi delegates work to named agents and shows their activity in separate terminal panes." width="100%">
-      <em>Delegate from the main Pi conversation and follow the child agents at work in Herdr TUI terminal panes.</em>
+      <em>Delegate from Pi and follow child agents in Herdr TUI panes.</em>
     </td>
   </tr>
 </table>
 
-## Why use it?
+## What you can do
 
-- **Delegate and keep going.** Spawn work asynchronously; the agent reports back to the main Pi conversation when it finishes.
-- **Reuse named agents.** Each agent keeps its own durable conversation. Send follow-up work to the same agent, including after resuming the Pi session.
-- **Automate repeatable multi-agent work.** Define JavaScript or TypeScript workflows that coordinate agents in parallel, combine reports, show progress, and return results to Pi. Run them with `/agents workflows run` or let Pi invoke them directly. Try the packaged `repo-tour` to map an unfamiliar project, or `web-research` for multi-stage research that saves JSON and Markdown reports.
-- **Choose how to work.** Ask Pi to delegate work to an agent, or manage agents yourself with `/agents`.
-- **See what's happening.** Track active work, requests, usage, and costs in the Pi footer and with agent status commands. The main session also *accumulates* the tokens/cost of all spawned agents so that you can see everything directly in the orchestrator. 
-- **Start with packaged tools.** Run `/agents install` to add the included agent definition presets and the user-global `repo-tour` and `web-research` workflows; customize preset tool allowlists, models, thinking levels, and included skills as needed.
-- **Optionally use live Herdr panes.** In a Herdr-managed TUI terminal or Herdr.App a bounded pool of panes (or terminal childs) shows agent activity so you can see what your agents are doing.
-
-## How it works
-
-Pi's agent delegation and `/agents` commands use the same extension service and agent registry. Child agents have their own durable conversations. Their reports return to the main Pi agent as steering messages; if Pi is busy, a report is delivered after the current tool batch.
-
-```mermaid
-flowchart LR
-    User[You] --> Main[Main Pi agent]
-    Main -->|agent request| Service[Durable Subagents extension]
-    User -->|/agents commands| Service
-    Service <--> Registry[Agent registry and SQLite sidecar]
-    Service -->|spawn or send task| Child[Named durable sub-agents]
-    Child -->|completed report| Service
-    Service -->|steering message| Main
-    Child -. activity panes .-> TerminalHerdr[Terminal Herdr observer opens workspace panes]
-    Main -. child renderer terminals .-> HerdrApp[herdr.app observer opens child terminals under coding agent]
-    Child -. activity updates .-> HerdrApp
-```
-
-The main-agent/sub-agent communication design was inspired by [Pi's background subagent example](https://github.com/earendil-works/pi/blob/main/packages/durable/test/examples/22-subagent-background.ts).
-
-### Reusable Node.js managed-agent runtime
-
-The execution service is also published independently as [`@ghita-m/pi-durable-subagents`](./packages/pi-durable-subagents). It is a Node.js ESM package with TypeScript declarations and does not depend on `pi-coding-agent`. Hosts provide Durable storage, a Durable-native model catalog and execution environment, optional telemetry, and any extra Durable extensions. The Pi extension remains responsible for Pi presets, model bridging, session storage, activity observers/feed, telemetry exporters, and Pi report delivery. See the [runtime package guide](./packages/pi-durable-subagents/README.md) and [ADR-0003](./docs/adr/adr-0003-managed-agent-runtime-package-and-v2-state.md) for its API, ownership contract, release path, and v2 persistence choice.
+- **Delegate and resume.** Agents work in the background, keep their own durable conversations, and report back to Pi. Send follow-up tasks to the same named agent, even after resuming a session.
+- **Automate repeatable work.** Run JavaScript or TypeScript workflows that coordinate agents in parallel. Packaged examples include `repo-tour` and `web-research`.
+- **Stay in control.** Use `/agents` to manage work and inspect status, usage, and costs. Optional Herdr integrations show agent activity in live panes or child terminals.
 
 ## Install
 
@@ -73,7 +49,7 @@ pi --extension ./src/index.ts
 
 ## Quick start
 
-Install the packaged presets if they are missing, then reload Pi before using newly installed presets:
+Install the packaged presets and workflows. Reload Pi before using newly installed or updated presets:
 
 ```text
 /agents install
@@ -81,30 +57,46 @@ Install the packaged presets if they are missing, then reload Pi before using ne
 /agents presets
 ```
 
-For example, start the Scout preset with:
+Spawn a preset agent:
 
 ```text
 /agents spawn scout -- Map the main modules and report how they fit together.
 ```
 
-Or ask Pi to delegate a task in natural language, for example:
+Or ask Pi to delegate in natural language:
 
 > Start a named agent called `researcher` and ask it to compare the main approaches in this project. Continue with my other request while it works, then summarize its report when it arrives.
 
-Or spawn and manage an agent directly:
+Try a packaged workflow:
 
 ```text
-/agents spawn researcher -- Compare the main approaches in this project and report the tradeoffs.
-/agents list
-/agents send researcher Check whether the project has tests for those approaches.
-/agents status researcher
+/agents workflows run repo-tour
 ```
 
-Pi's agent tool supports `spawn`, `send`, `list`, `status`, `stop`, `stop-all`, `stats`, and `usage`. It shares the same registry, presets, history, and service as `/agents`.
+## How it works
+
+Pi's agent delegation and `/agents` commands use the same extension service and agent registry. Child agents have their own durable conversations. Their reports return to the main Pi agent as steering messages; if Pi is busy, a report is delivered after the current tool batch.
+
+```mermaid
+flowchart LR
+    User[You] --> Main[Main Pi agent]
+    Main -->|agent request| Service[Durable Subagents extension]
+    User -->|/agents commands| Service
+    Service <--> Registry[Agent registry and SQLite sidecar]
+    Service -->|spawn or send task| Child[Named durable agents]
+    Child -->|completed report| Service
+    Service -->|steering message| Main
+    Child -. activity .-> TerminalHerdr[Herdr panes]
+    Child -. activity .-> HerdrApp[Herdr child terminals]
+```
+
+The main-agent/subagent communication design was inspired by [Pi's background subagent example](https://github.com/earendil-works/pi/blob/main/packages/durable/test/examples/22-subagent-background.ts).
 
 ## Workflows
 
-Project-local workflows let you turn a repeatable, multi-agent task into a JavaScript or TypeScript function under `.agents/workflows/`; packaged user-global workflows are installed under the Pi agent directory's `workflows/` library with `/agents install`. Discover both with `/agents workflows`, then run one with `/agents workflows run <name> [JSON arguments]` or ask the main Pi agent to call the `agent_workflow` tool. Approved same-name project-local workflows take precedence in that project; otherwise global workflows are available from any project without project-folder approval. Workflow execution still uses the current project context. A workflow coordinates private, one-shot agents: it can fan out work in parallel, collect their reports, and return a combined result to the main agent.
+Workflows turn repeatable multi-agent tasks into JavaScript or TypeScript functions. Project workflows live in `.agents/workflows/`; packaged user-global workflows are installed with `/agents install`. List them with `/agents workflows`, run one with `/agents workflows run <name> [JSON arguments]`, or let Pi invoke one through the `agent_workflow` tool.
+
+Workflows run in the current project context and can coordinate private, one-shot agents in parallel. An approved same-name project workflow takes precedence over its global counterpart. Global workflows need no project-folder approval; local workflows do. Workflow code and its imports are not sandboxed.
 
 After `/agents install`, try `repo-tour` to get an evidence-backed introduction to the current project. It uses two agents in parallel—without requiring named presets—to map the codebase and find the development commands, then returns a combined tour:
 
@@ -133,7 +125,9 @@ Trust a project's `.agents/workflows/` folder with `/agents workflows approve` b
 /agents herdr panes <K>
 ```
 
-Names containing spaces can be quoted. If a spawn name matches a preset ID, that preset is used by default; `--preset` can select a different preset while retaining the chosen instance name. Explicitly requested preset IDs must exist and be valid; an unknown or invalid preset fails before an agent is created. Spawning without a preset remains an unconfigured, all-tools agent. Name collisions—including with idle agents—receive a numeric suffix. Agents remain registered after completing or stopping work, and later `send` operations reuse their conversation. A send to busy work is steered into the existing agent. `stop --all` affects managed work only, never the main Pi agent.
+The Pi agent tool supports the same management operations and shares the command interface's registry, presets, history, and service.
+
+Names containing spaces can be quoted. A spawn name matching a preset ID uses that preset by default; `--preset` selects another preset without changing the instance name. Unknown or invalid explicit presets fail before an agent is created. Spawning without a preset creates an unconfigured agent with all tools available. Name collisions receive a numeric suffix. Agents remain registered after completing or stopping, so later `send` calls resume their conversation. Sending to a busy agent adds work to its existing conversation. `stop --all` affects managed agents only, not the main Pi agent.
 
 ## Features in detail
 
@@ -157,14 +151,15 @@ The base directory comes from Pi's `getAgentDir()` configuration. A file defines
 
 ```md
 ---
-name: researcher
-description: Research a topic and return a concise, sourced report.
+name: codebase-guide
+description: Explore a codebase and report its main modules.
 tools: [read, bash]
 model: inherit
-effort: high
+effort: low
+codemode: true
 ---
 
-Search the project and return a concise summary with file references.
+Map the main modules and explain how they fit together, citing relevant files.
 ```
 
 `name`, `description`, and either `effort` or Pi-native `thinking` are required. `model` is optional and defaults to the parent model; it also accepts `inherit` or `provider/model-id`. Explicit model references must resolve through Pi's model registry and configured provider authentication. `effort` (or its `thinking` alias) accepts `inherit` or `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` (mapped to Pi's thinking level). Inherited model and effort follow later parent changes; explicit values remain fixed for existing agents.
@@ -173,14 +168,15 @@ Search the project and return a concise summary with file references.
 
 Preset files are read and cached when the extension loads. Changes apply to new agents after Pi `/reload`; they do not rewrite existing agents.
 
-The extension ships these defaults:
+The extension includes these packaged presets:
 
 | Preset | Use it for | Model | Thinking | Tools | Code Mode |
 |---|---|---|---|---|---|
-| `scout` | Codebase reconnaissance with evidence and file paths | Inherited | Low | `read`, `bash` | Yes; model helpers disabled |
-| `review` | Reviewing changes for correctness, security, and regressions | Inherited | High | `read`, `bash` | Yes; model helpers disabled |
+| `scout` | Evidence-backed codebase reconnaissance | Inherited | Low | `read`, `bash` | Yes; model helpers disabled |
+| `review` | Finding correctness, security, and maintainability issues | Inherited | High | `read`, `bash` | Yes; model helpers disabled |
+| `researcher` | Web research with verifiable sources | Inherited | Medium | `web_search` | No |
 
-`/agents presets` identifies missing defaults and recommends `/agents install`. Installation copies missing packaged presets into the user-global agent library and refreshes the packaged `researcher` preset and `web-research` workflow on each run. Other existing preset IDs are preserved. Installation is safe to repeat, and copies remain after package removal. Run `/reload` after installing or updating presets before using them. The preset instructions are Markdown files under `presets/`; see the [workflow guide](docs/workflows.md) for workflow details.
+`/agents presets` identifies missing defaults and recommends `/agents install`. Installation adds missing packaged presets and refreshes `researcher` and `web-research`; other existing preset IDs are preserved. It is safe to repeat, and installed files remain after package removal. Run `/reload` after installing or updating presets before using them. Preset instructions are in [`presets/`](presets/); workflow authoring is covered in the [workflow guide](docs/workflows.md).
 
 See [the agent preset file guide](docs/agents/agent-files.md) for the complete schema, installation behavior, and portability caveats.
 
@@ -233,12 +229,17 @@ OTEL_EXPORTER_OTLP_HEADERS='Authorization=Bearer%20collector-token' pi
 
 When enabled, traces cover managed-agent requests through child model/tool activity and report delivery. Task text, assistant responses, tool-call arguments, and tool outputs are included (each field is capped at 64 KiB with truncation metadata); hidden reasoning is excluded, and credential-like keys in tool arguments are redacted. Free-form task and tool content may still contain sensitive data, so configure a trusted collector and review its access and retention policies. Telemetry setup/export failures are fail-open: agent work continues and telemetry may be lost. The extension does not write operational details or task content to a plain-text log. See the [full telemetry guide](docs/telemetry.md) for HTTP/protobuf and gRPC setup, configuration, and troubleshooting.
 
+### Reusable Node.js runtime
+
+The managed-agent execution service is also published as [`@ghita-m/pi-durable-subagents`](./packages/pi-durable-subagents), a Node.js ESM package with TypeScript declarations and no dependency on `pi-coding-agent`. Hosts provide Durable storage, a model catalog, and an execution environment. See the [runtime package guide](./packages/pi-durable-subagents/README.md) and [ADR-0003](./docs/adr/adr-0003-managed-agent-runtime-package-and-v2-state.md) for integration details.
+
 ## Development
 
 Run the offline checks with:
 
 ```sh
 npm test
+npm run lint
 npm run typecheck
 npm run check:runtime-package
 ```
