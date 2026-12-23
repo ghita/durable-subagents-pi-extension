@@ -826,10 +826,12 @@ export default defineWorkflow<WebResearchInput, WebResearchResponse>({
 			return call.response;
 		};
 
+		ctx.phase("Checking research question clarity");
 		const clarityReport = await runAgent("question-clarity", researchQuestionClarityPrompt(normalizedQuestion), { presetId: "review", label: "research question clarity" });
 		const clarity = parseResearchQuestionClarity(clarityReport);
 		if (clarity === undefined || !clarity.clear) {
 			const missingClarification = clarity?.missingClarification ?? "the intended subject, goal, or scope of the research question";
+			ctx.phase("Saving clarification request");
 			return saveResult({
 				question: normalizedQuestion,
 				evidenceGaps: [],
@@ -843,10 +845,12 @@ export default defineWorkflow<WebResearchInput, WebResearchResponse>({
 
 		const attempts: Array<ResearchAttempt> = [];
 		const evidenceGaps: Array<string> = [];
+		ctx.phase("Planning initial research tasks");
 		const initialPlanReport = await runAgent("planning", planningPrompt(normalizedQuestion, investigators, attempts, [], evidenceGaps, false), { presetId: "review", label: "research planning" }, 0);
 		const initialPlan = parseResearchPlan(initialPlanReport);
 		if (initialPlan === undefined) {
 			const evidenceGaps = ["Research tasks could not be planned."];
+			ctx.phase("Saving research result");
 			const report = appendResearchContext("Research planning did not produce a valid plan; no investigators were scheduled.", attempts, evidenceGaps);
 			return saveResult({ question: normalizedQuestion, evidenceGaps, agentCalls, sources: [], unavailableSources: [], excludedSources: [], report }, outputDirectory, runConfig);
 		}
@@ -861,6 +865,8 @@ export default defineWorkflow<WebResearchInput, WebResearchResponse>({
 		 * @param round - Zero for initial investigators; positive values identify follow-up rounds.
 		 */
 		const runRound = async (tasks: ReadonlyArray<string>, round: number): Promise<void> => {
+			const displayedRound = round + 1;
+			ctx.phase(`Research round ${displayedRound}: investigating ${tasks.length} task(s)`);
 			const results = await ctx.parallel(tasks.map((task, index) => () => runAgent(
 				"research",
 				interpolatePrompt(agentName_researcher_assignment, { question: normalizedQuestion, task, sourcesStart: SOURCES_START, sourcesEnd: SOURCES_END }),
@@ -868,6 +874,8 @@ export default defineWorkflow<WebResearchInput, WebResearchResponse>({
 				round,
 			)));
 			for (let index = 0; index < tasks.length; index++) {attempts.push({ task: tasks[index]!, report: results[index] ?? null });}
+			const returned = results.filter((result) => result !== null).length;
+			ctx.log(`Research round ${displayedRound} complete: ${returned}/${tasks.length} investigators returned reports.`);
 		};
 
 		const initialSelection = newTasks(initialPlan.tasks, attempts, investigators);
@@ -878,6 +886,7 @@ export default defineWorkflow<WebResearchInput, WebResearchResponse>({
 		let coverageSufficient = false;
 		let followUpLimitBlockedFurtherAssessment = false;
 		for (let round = 1; round <= followUpRounds && initialTasks.length > 0 && !coverageSufficient; round++) {
+			ctx.phase(`Assessing coverage after research round ${round}`);
 			const planReport = await runAgent("planning", planningPrompt(normalizedQuestion, investigators, attempts, successfulReports, evidenceGaps, true), { presetId: "review", label: `follow-up planning ${round}` }, round);
 			const plan = parseResearchPlan(planReport);
 			if (plan === undefined) {
@@ -910,6 +919,8 @@ export default defineWorkflow<WebResearchInput, WebResearchResponse>({
 		};
 		successfulReports = attempts.flatMap(({ report }) => report === null ? [] : [report]);
 		const reported = successfulReports.flatMap(parseReportedSources);
+		ctx.phase("Checking source reachability");
+		ctx.log(`Checking ${reported.length} reported source candidate${reported.length === 1 ? "" : "s"}.`);
 		const checks = await checkSources(reported, ctx.signal);
 		const reachable = checks.flatMap(({ source, reachable: isReachable }) => {
 			if (!isReachable) {return [];}
@@ -917,10 +928,12 @@ export default defineWorkflow<WebResearchInput, WebResearchResponse>({
 			return [{ title: source.title, url: source.url, relevance: source.relevance }];
 		});
 		const { unavailableSources: unavailable, excludedSources: excluded } = sourceDispositions(reported, checks);
+		ctx.log(`Source check complete: ${reachable.length}/${checks.length} unique source URLs were reachable.`);
 		/** Add source dispositions, task outcomes, and known gaps to any report. */
 		const finalReport = (report: string): string => appendResearchContext(appendSourceDispositionSections(report, unavailable, excluded), attempts, evidenceGaps);
 
 		if (reachable.length === 0) {
+			ctx.phase("Saving research result");
 			return saveResult({
 				question: normalizedQuestion,
 				evidenceGaps: currentEvidenceGaps(attempts, evidenceGaps),
@@ -940,6 +953,7 @@ export default defineWorkflow<WebResearchInput, WebResearchResponse>({
 			findings: report === null ? "" : interpolatePrompt(agentName_review_synthesisFindings, { report }),
 		})).join("\n\n---\n\n");
 		const knownGaps = currentEvidenceGaps(attempts, evidenceGaps);
+		ctx.phase("Synthesizing research findings");
 		const synthesis = await runAgent(
 			"synthesis",
 			interpolatePrompt(agentName_review_synthesis, {
@@ -952,6 +966,7 @@ export default defineWorkflow<WebResearchInput, WebResearchResponse>({
 		);
 		const synthesisReport = synthesis === null ? "Synthesis did not produce a report." : removeUnsupportedCitations(synthesis, new Set(allowedUrls));
 
+		ctx.phase("Saving research result");
 		return saveResult({
 			question: normalizedQuestion,
 			evidenceGaps: currentEvidenceGaps(attempts, evidenceGaps),
