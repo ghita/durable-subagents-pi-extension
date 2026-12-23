@@ -2,7 +2,7 @@ import type { ManagedReportRecord, PrivateAgentRequest } from "@ghita-m/pi-durab
 import type { WorkflowAgentOptions, WorkflowBackend, WorkflowBackendActivity, WorkflowBackendRun } from "@ghita-m/agent-workflows";
 
 export interface DurableWorkflowAgentService {
-	spawnPrivate?: (presetId: string, prompt: string) => Promise<PrivateAgentRequest>;
+	spawnPrivate?: (presetId: string | undefined, prompt: string) => Promise<PrivateAgentRequest>;
 	cancelPrivate?: (request: PrivateAgentRequest) => Promise<void>;
 	waitForPrivateReport?: (request: PrivateAgentRequest) => Promise<ManagedReportRecord | undefined>;
 }

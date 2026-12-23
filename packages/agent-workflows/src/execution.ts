@@ -19,7 +19,7 @@ interface ValidatedAgentCall {
 }
 
 interface AgentEventOptions {
-	presetId: string;
+	presetId?: string;
 	label?: string;
 }
 
@@ -153,25 +153,31 @@ function validateJson(value: unknown, label: string): WorkflowJsonValue {
 	return copyJson(value);
 }
 
-/** Validate the exact `{ presetId, label? }` options accepted by `ctx.agent`. */
+/** Validate optional `{ presetId?, label? }` options accepted by `ctx.agent`. */
 function isAgentOptions(value: unknown): value is WorkflowAgentOptions {
-	if (value === null || typeof value !== "object" || Array.isArray(value) || !("presetId" in value)) {return false;}
+	if (value === undefined) {return true;}
 
-	if (!isString(value.presetId) || !/^\S(?:[\s\S]*\S)?$/.test(value.presetId)) {return false;}
+	if (value === null || typeof value !== "object" || Array.isArray(value)) {return false;}
+
+	if ("presetId" in value && value.presetId !== undefined && (!isString(value.presetId) || !/^\S(?:[\s\S]*\S)?$/.test(value.presetId))) {return false;}
 
 	if ("label" in value && value.label !== undefined && (!isString(value.label) || !/\S/.test(value.label))) {return false;}
 
 	return Object.keys(value).every((key) => key === "presetId" || key === "label");
 }
 
-/** Validate an untrusted `ctx.agent` call and normalize away an omitted label. */
+/** Validate an untrusted `ctx.agent` call and normalize omitted options and fields. */
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Dynamically loaded workflow JavaScript can violate TypeScript declarations.
 function validateAgent(prompt: unknown, value: unknown): ValidatedAgentCall {
 	if (!isString(prompt) || !/\S/.test(prompt)) {throw codedError("ctx.agent needs a non-empty prompt.", "workflow_invalid_arguments");}
 
-	if (!isAgentOptions(value)) {throw codedError("ctx.agent needs { presetId, label? } options.", "workflow_invalid_arguments");}
+	if (!isAgentOptions(value)) {throw codedError("ctx.agent options may contain only a non-empty presetId and/or label.", "workflow_invalid_arguments");}
 
-	const options = value.label === undefined ? { presetId: value.presetId } : { presetId: value.presetId, label: value.label };
+	const options: WorkflowAgentOptions = {};
+
+	if (value?.presetId !== undefined) {options.presetId = value.presetId;}
+
+	if (value?.label !== undefined) {options.label = value.label;}
 
 	return { prompt, options };
 }
@@ -302,7 +308,9 @@ export async function runWorkflowDefinition(options: {
 		if (signal.aborted) {throw abortError(signal);}
 
 		const agentId = randomUUID();
-		const eventOptions: AgentEventOptions = { presetId: displayText(agentOptions.presetId) };
+		const eventOptions: AgentEventOptions = {};
+
+		if (agentOptions.presetId !== undefined) {eventOptions.presetId = displayText(agentOptions.presetId);}
 
 		if (agentOptions.label !== undefined) {eventOptions.label = displayText(agentOptions.label);}
 
@@ -400,10 +408,10 @@ export async function runWorkflowDefinition(options: {
 
 	/** Validate and deduplicate one agent call, sharing identical in-flight or successful outcomes in this invocation. */
 	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Dynamically loaded workflow JS can violate the declared context types.
-	const agent = (prompt: unknown, rawOptions: unknown): Promise<string | null> => {
+	const agent = (prompt: unknown, rawOptions?: unknown): Promise<string | null> => {
 		const validated = validateAgent(prompt, rawOptions);
 		const agentOptions = validated.options;
-		const key = JSON.stringify([validated.prompt, agentOptions.presetId, agentOptions.label ?? null]);
+		const key = JSON.stringify([validated.prompt, agentOptions.presetId ?? null, agentOptions.label ?? null]);
 		const existing = outcomes.get(key);
 
 		if (existing !== undefined) {return existing;}

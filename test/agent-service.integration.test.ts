@@ -742,6 +742,109 @@ describe("AgentService durable lifecycle", () => {
 		expect((await service.list()).map((agent) => agent.name)).toEqual(["worker", "worker-2", "worker-3"]);
 	});
 
+	it("supports workflow-private agents without presets while preserving explicit preset configuration", async () => {
+		const skillRoot = await mkdtemp(join(tmpdir(), "workflow-private-skill-"));
+		directories.push(skillRoot);
+		const skillDirectory = join(skillRoot, "preset-only-skill");
+		await mkdir(skillDirectory, { recursive: true });
+		await writeFile(join(skillDirectory, "SKILL.md"), "---\nname: preset-only-skill\ndescription: Preset-only instructions.\n---\n\nDo not appear in a no-preset agent.\n", "utf8");
+		const skills = loadSkillsFromDir({ dir: skillRoot, source: "path" }).skills;
+
+		const preset: AgentPreset = {
+			id: "workflow-options-preset",
+			description: "Verify explicit workflow preset configuration.",
+			instructions: "Use this named preset.",
+			model: { provider: "faux", modelId: "faux-pinned" },
+			thinking: "low",
+			tools: ["read"],
+			skills: ["preset-only-skill"],
+		};
+
+		const presets: PresetCatalog = { entries: new Map([[preset.id, { preset }]]), valid: new Map([[preset.id, preset]]) };
+
+		const { service, harness, root, directory, model } = await setup([
+			"No-options report.",
+			"Empty-options report.",
+			"Label-only report.",
+			"Preset-backed report.",
+		], 100_000, presets, undefined, undefined, undefined, skills);
+
+		const inheritedModel = { provider: model.provider, modelId: "faux-new-parent" };
+		await service.updateInherited(inheritedModel, "high");
+
+		const projectDirectory = join(directory, "workflow-project");
+		const agentDirectory = join(directory, "workflow-agent");
+		const workflowDirectory = join(projectDirectory, ".agents", "workflows");
+		await mkdir(workflowDirectory, { recursive: true });
+		await mkdir(agentDirectory, { recursive: true });
+		await writeFile(join(workflowDirectory, "optional-preset.js"), [
+			"export default defineWorkflow({",
+			"  name: 'optional-preset', description: 'Exercise optional private-agent options.',",
+			"  async run(_input, ctx) {",
+			"    return [",
+			"      await ctx.agent('No options.'),",
+			"      await ctx.agent('Empty options.', {}),",
+			"      await ctx.agent('Label only.', { label: 'inspection' }),",
+			"      await ctx.agent('Preset-backed.', { presetId: 'workflow-options-preset', label: 'configured' }),",
+			"    ];",
+			"  },",
+			"});",
+		].join("\n"), "utf8");
+		await writeFile(join(agentDirectory, "project-workflow-trust.json"), JSON.stringify({
+			version: 1,
+			projects: { [projectDirectory]: "trusted" },
+		}), "utf8");
+
+		const outcome = await runAvailableWorkflow({
+			cwd: projectDirectory,
+			agentDirectory,
+			globalWorkflowDirectory: join(agentDirectory, "workflows"),
+			host: { backend: createDurableWorkflowBackend(service) },
+			workflowName: "optional-preset",
+		});
+
+		expect(outcome.result).toEqual([
+			"No-options report.",
+			"Empty-options report.",
+			"Label-only report.",
+			"Preset-backed report.",
+		]);
+
+		const privateConversationIds = (await harness.snapshot(SubagentsDoc, root.id, BACKGROUND_CONTEXT))?.workflowPrivateConversations ?? [];
+
+		expect(privateConversationIds).toHaveLength(4);
+
+		const privateConversations = await Promise.all(privateConversationIds.map(async (conversationId) => ({
+			conversation: await harness.conversation(conversationId, BACKGROUND_CONTEXT),
+			config: await harness.snapshot(AgentDoc, conversationId, BACKGROUND_CONTEXT),
+		})));
+
+		const noPresetConversations = privateConversations.slice(0, 3);
+
+		for (const { conversation, config } of noPresetConversations) {
+			const agent = await conversation?.agent(BACKGROUND_CONTEXT);
+			expect(config).toMatchObject({ model: inheritedModel, thinkingLevel: "high" });
+			expect(config?.tools).toBeUndefined();
+			expect(config?.modelTools).toBeUndefined();
+			expect(config?.instructions).not.toContain(preset.instructions);
+			expect(config?.instructions).not.toContain("Do not appear in a no-preset agent.");
+			expect(agent?.extensions.map((extension) => extension.name)).toEqual(["coding-tools", "managed-agent-execution-policy"]);
+			expect(agent?.tools.map((tool) => tool.name)).toEqual(["read", "write", "edit", "bash"]);
+		}
+
+		const presetConversation = privateConversations[3];
+		const presetAgent = await presetConversation?.conversation?.agent(BACKGROUND_CONTEXT);
+		expect(presetConversation?.config).toMatchObject({
+			model: preset.model,
+			thinkingLevel: preset.thinking,
+			tools: ["read"],
+			modelTools: ["read"],
+		});
+		expect(presetConversation?.config?.instructions).toContain(preset.instructions);
+		expect(presetConversation?.config?.instructions).toContain("Do not appear in a no-preset agent.");
+		expect(presetAgent?.tools.map((tool) => tool.name)).toEqual(["read"]);
+	});
+
 	it("keeps a workflow subagent private when its label matches an ordinary managed-agent name", async () => {
 		const preset: AgentPreset = {
 			id: "workflow-isolation",
