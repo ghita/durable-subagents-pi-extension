@@ -15,8 +15,8 @@ Pi Durable Subagents is a Pi extension for managing named, reusable agents backe
       <em>Follow a named agent's activity in Herdr App.</em>
     </td>
     <td align="center" valign="top">
-      <img src="docs/images/subagent-delegation.png" alt="Pi delegates work to named agents and shows their activity in separate terminal panes." width="100%">
-      <em>Delegate from Pi and follow child agents in Herdr TUI panes.</em>
+      <img src="docs/images/pi-repo-tour-workflow.png" alt="Pi TUI showing the repo-tour workflow running and reporting its progress." width="100%">
+      <em>Run a packaged workflow directly from Pi; Herdr is optional.</em>
     </td>
   </tr>
 </table>
@@ -241,6 +241,16 @@ When enabled, traces cover managed-agent requests through child model/tool activ
 ### Reusable Node.js runtime
 
 The managed-agent execution service is also published as [`@ghita-m/pi-durable-subagents`](./packages/pi-durable-subagents), a Node.js ESM package with TypeScript declarations and no dependency on `pi-coding-agent`. Hosts provide Durable storage, a model catalog, and an execution environment. See the [runtime package guide](./packages/pi-durable-subagents/README.md) and [ADR-0003](./docs/adr/adr-0003-managed-agent-runtime-package-and-v2-state.md) for integration details.
+
+## Common questions
+
+**Do I need Herdr?** No. Herdr panes are optional; agents and workflows can be managed from Pi with `/agents` and the `agent_workflow` tool.
+
+**Where is durable agent state stored?** In a SQLite sidecar under `durable-subagents-extension/` beside the persisted Pi transcript. Resuming the transcript reopens its agents and pending work.
+
+**Why don't newly installed or updated presets appear?** Presets are read when the extension loads. Run `/reload` after `/agents install` before using them.
+
+**Are project-local workflows sandboxed?** No. Approval trusts the project's workflow folder; workflow code and its imports run without sandboxing. Review the files before approving them.
 
 ## Development
 
