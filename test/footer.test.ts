@@ -135,7 +135,7 @@ describe("workflow footer progress", () => {
 		const lines = renderWorkflowProgressLines(tracker.runs, 120);
 		expect(lines.join("\n")).toContain("Workflow research · Finding documentation");
 		expect(lines.join("\n")).toContain("↳ Researcher · running · Reading official docs");
-		expect(lines.join("\n")).toContain("Workflow review · Starting");
+		expect(lines.join("\n")).toContain("Workflow review · Running");
 		expect(lines.join("\n")).toContain("↳ Reviewer · starting");
 		expect(tracker.runs).toHaveLength(2);
 		tracker.dispose();
