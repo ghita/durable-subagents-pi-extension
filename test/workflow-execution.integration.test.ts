@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { join } from "node:path";
 import type { ManagedReportRecord, PrivateAgentRequest } from "@ghita-m/pi-durable-subagents";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	parseWorkflowRunArguments,
 	runAvailableWorkflow,
@@ -12,7 +12,8 @@ import type {
 	ProjectWorkflowHost,
 	WorkflowAgentOptions,
 } from "../src/workflows/index.ts";
-import type { WorkflowBackend, WorkflowBackendRun } from "@ghita-m/agent-workflows";
+import type { WorkflowBackend, WorkflowBackendRun, WorkflowRunEvent } from "@ghita-m/agent-workflows";
+import { createDurableWorkflowBackend } from "../src/workflows/durable-adapter.ts";
 
 const directories: Array<string> = [];
 const priorAgentDirectory = process.env.PI_CODING_AGENT_DIR;
@@ -146,6 +147,7 @@ async function runApproved(
 	workflowName: string,
 	args?: JsonValue,
 	signal?: AbortSignal,
+	observer?: (event: WorkflowRunEvent) => void,
 ) {
 	return runAvailableWorkflow({
 		cwd: projectDirectory,
@@ -155,6 +157,7 @@ async function runApproved(
 		workflowName,
 		args,
 		signal,
+		observer,
 	});
 }
 
@@ -166,6 +169,87 @@ afterEach(async () => {
 });
 
 describe("blocking project workflow execution", () => {
+	it("forwards invocation-scoped progress events from approved workflows", async () => {
+		const projectDirectory = await temporaryDirectory();
+		const agentDirectory = join(projectDirectory, "agent");
+		await approveWorkflow(projectDirectory, agentDirectory, "progress.js", `export default defineWorkflow({
+			name: "progress",
+			description: "Emit progress events.",
+			run: (_input, ctx) => { ctx.phase("Researching"); ctx.log("Round complete"); return "done"; },
+		});`);
+		const events: Array<WorkflowRunEvent> = [];
+
+		await runApproved(projectDirectory, agentDirectory, fakeAgentRuntime().runtime, "progress", undefined, undefined, (event) => events.push(event));
+
+		expect(events.map(({ type }) => type)).toEqual(["run.started", "phase", "log", "run.settled"]);
+		expect(events[1]).toMatchObject({ type: "phase", title: "Researching" });
+		expect(events[2]).toMatchObject({ type: "log", message: "Round complete" });
+	});
+
+	it("keeps private-agent progress lifecycle-only while startup and report waiting have no safe activity source", async () => {
+		const projectDirectory = await temporaryDirectory();
+		const agentDirectory = join(projectDirectory, "agent");
+		await approveWorkflow(projectDirectory, agentDirectory, "lifecycle.js", `export default defineWorkflow({
+			name: "lifecycle",
+			description: "Check lifecycle-only child progress.",
+			run: (_input, ctx) => ctx.agent("private prompt must not be shown", { presetId: "review", label: "Reader" }),
+		});`);
+		const startup = deferred<void>();
+		const reportWait = deferred<ManagedReportRecord | undefined>();
+
+		const request: PrivateAgentRequest = {
+			// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- SAFETY: Numeric branded IDs are opaque test stand-ins for Durable identifiers.
+			conversationId: 1 as PrivateAgentRequest["conversationId"],
+			// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- SAFETY: Numeric branded IDs are opaque test stand-ins for Durable identifiers.
+			reporterTaskId: 1 as PrivateAgentRequest["reporterTaskId"],
+			requestOwner: "workflow",
+		};
+
+		let reportWaiting = false;
+
+		const backend = createDurableWorkflowBackend({
+			spawnPrivate: async () => {
+				await startup.promise;
+
+				return request;
+			},
+			cancelPrivate: async () => undefined,
+			waitForPrivateReport: async () => {
+				reportWaiting = true;
+
+				return reportWait.promise;
+			},
+		});
+
+		const events: Array<WorkflowRunEvent> = [];
+
+		const agentStatuses = (): Array<string> => events.flatMap((event) => event.type === "agent.status" ? [event.status] : []);
+		const running = runApproved(projectDirectory, agentDirectory, backend, "lifecycle", undefined, undefined, (event) => events.push(event));
+
+		await vi.waitFor(() => expect(agentStatuses()).toEqual(["starting"]));
+		expect(events.some((event) => event.type === "agent.activity")).toBe(false);
+
+		startup.resolve();
+
+		await vi.waitFor(() => expect(reportWaiting).toBe(true));
+		expect(agentStatuses()).toEqual(["starting", "running"]);
+		expect(events.some((event) => event.type === "agent.activity")).toBe(false);
+
+		reportWait.resolve({
+			id: "private-report",
+			agentName: "private:0",
+			text: "PRIVATE REPORT BODY",
+			requestOwner: "workflow",
+			traceContext: null,
+			delivered: false,
+		});
+
+		await expect(running).resolves.toMatchObject({ result: "PRIVATE REPORT BODY" });
+		expect(agentStatuses()).toEqual(["starting", "running", "completed"]);
+		expect(events.some((event) => event.type === "agent.activity")).toBe(false);
+		expect(JSON.stringify(events)).not.toContain("PRIVATE REPORT BODY");
+	});
+
 	it("refuses agent_workflow execution when the project folder is blocked", async () => {
 		const projectDirectory = await temporaryDirectory();
 		const agentDirectory = join(projectDirectory, "agent");

@@ -5,7 +5,7 @@ import { Value } from "typebox/value";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import { findTrustedProjectWorkflowDefinition, getProjectWorkflowTrustState, loadWorkflowDefinitionsFromDirectory, runWorkflowDefinition } from "@ghita-m/agent-workflows";
-import type { WorkflowBackend, WorkflowRunOutcome } from "@ghita-m/agent-workflows";
+import type { WorkflowBackend, WorkflowRunEvent, WorkflowRunObserver, WorkflowRunOutcome } from "@ghita-m/agent-workflows";
 import type { AgentToolUpdateCallback } from "@earendil-works/pi-coding-agent";
 
 export interface ProjectWorkflowHost {
@@ -34,6 +34,7 @@ export async function runAvailableWorkflow(options: {
 	workflowName: string;
 	args?: unknown;
 	signal?: AbortSignal;
+	observer?: WorkflowRunObserver;
 }): Promise<WorkflowRunOutcome> {
 	const signal = options.signal ?? new AbortController().signal;
 
@@ -61,6 +62,7 @@ export async function runAvailableWorkflow(options: {
 		definition,
 		args: options.args,
 		signal,
+		observer: options.observer,
 	});
 }
 
@@ -142,7 +144,7 @@ export function formatWorkflowResult(outcome: WorkflowRunOutcome): string {
 /** Parse and run `/agents workflows run`, returning the formatted result. */
 export async function runWorkflowCommand(
 	rawArguments: string,
-	context: { cwd: string; signal?: AbortSignal },
+	context: { cwd: string; signal?: AbortSignal; observer?: WorkflowRunObserver },
 	agentDirectory: string,
 	host: ProjectWorkflowHost,
 ): Promise<string> {
@@ -156,6 +158,7 @@ export async function runWorkflowCommand(
 		workflowName,
 		args,
 		signal: context.signal,
+		observer: context.observer,
 	});
 
 	return formatWorkflowResult(outcome);
@@ -201,7 +204,30 @@ export type ProjectWorkflowToolRunner<TContext extends ProjectWorkflowToolContex
 	args: JsonValue,
 	signal: AbortSignal | undefined,
 	context: TContext,
+	observer?: WorkflowRunObserver,
 ) => Promise<WorkflowRunOutcome>;
+
+function formatWorkflowEventUpdate(event: WorkflowRunEvent, agentLabels: Map<string, string>): string {
+	let message: string;
+
+	if (event.type === "run.started") {message = `Workflow ${event.workflowName} started`;}
+	else if (event.type === "phase") {message = `Workflow phase: ${event.title}`;}
+	else if (event.type === "log") {message = `Workflow note: ${event.message}`;}
+	else if (event.type === "agent.status") {
+		const label = event.label ?? event.presetId;
+		agentLabels.set(event.agentId, label);
+		message = `${label}: ${event.status}`;
+	} else if (event.type === "agent.activity") {message = `${agentLabels.get(event.agentId) ?? "Workflow agent"}: ${event.message}`;}
+	else {message = `Workflow ${event.status}`;}
+
+	const safeMessage = Array.from(message, (character) => {
+		const code = character.codePointAt(0) ?? 0;
+
+		return code <= 0x1f || (code >= 0x7f && code <= 0x9f) ? " " : character;
+	}).join("").replaceAll(/\s+/g, " ").trim();
+
+	return safeMessage.slice(0, 300);
+}
 
 /** Register the Pi adapter's blocking `agent_workflow` tool. */
 export function registerProjectWorkflowTool<TContext extends ProjectWorkflowToolContext>(
@@ -227,42 +253,24 @@ export function registerProjectWorkflowTool<TContext extends ProjectWorkflowTool
 				}
 
 				const workflowArguments = args.args === undefined ? {} : validatedJson(args.args, "Workflow arguments");
-				const progressFrames = ["|", "/", "-", "\\"];
-				const startedAt = Date.now();
-				let frame = 0;
 				let progressReportingFailed = false;
+				const agentLabels = new Map<string, string>();
 
-				const reportProgress = () => {
+				const observer: WorkflowRunObserver = (event) => {
 					if (onUpdate === undefined || progressReportingFailed) {return;}
 
 					try {
 						onUpdate({
-							content: [{
-								type: "text",
-								text: `Workflow "${args.name}" is running ${progressFrames[frame % progressFrames.length]} (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`,
-							}],
+							content: [{ type: "text", text: formatWorkflowEventUpdate(event, agentLabels) }],
 							details: { workflowName: args.name, completed: false, hasResult: false },
 						});
-						frame += 1;
 					} catch {
-						// Progress is best-effort; do not fail the workflow if the UI update fails.
+						// Event projection is best-effort; do not fail the workflow if the UI update fails.
 						progressReportingFailed = true;
 					}
 				};
 
-				reportProgress();
-
-				const progressTimer = onUpdate === undefined || progressReportingFailed
-					? undefined
-					: setInterval(reportProgress, 200);
-
-				let result: WorkflowRunOutcome;
-
-				try {
-					result = await runner(args.name, workflowArguments, signal, context);
-				} finally {
-					if (progressTimer !== undefined) {clearInterval(progressTimer);}
-				}
+				const result = await runner(args.name, workflowArguments, signal, context, observer);
 
 				return {
 					content: [{ type: "text" as const, text: formatWorkflowResult(result) }],

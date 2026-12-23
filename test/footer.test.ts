@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentFooterSummary } from "../src/agent-service.ts";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { AgentFooterController, renderAgentFooterLines } from "../src/footer.ts";
+import { AgentFooterController, renderAgentFooterLines, renderWorkflowProgressLines, WorkflowProgressTracker } from "../src/footer.ts";
 import type { AgentFooterContext, AgentFooterService } from "../src/footer.ts";
 
 type FooterSet = Exclude<Parameters<ExtensionContext["ui"]["setFooter"]>[0], undefined>;
@@ -120,6 +120,111 @@ function summary(name: string, overrides: Partial<AgentFooterSummary> = {}): Age
 		...overrides,
 	};
 }
+
+describe("workflow footer progress", () => {
+	it("projects concurrent runs independently with nested child lifecycle and backend activity", () => {
+		const tracker = new WorkflowProgressTracker();
+		tracker.apply({ type: "run.started", runId: "run-a", seq: 1, workflowName: "research" });
+		tracker.apply({ type: "run.started", runId: "run-b", seq: 1, workflowName: "review" });
+		tracker.apply({ type: "phase", runId: "run-a", seq: 2, title: "Finding documentation" });
+		tracker.apply({ type: "log", runId: "run-b", seq: 2, message: "Comparison started" });
+		tracker.apply({ type: "agent.status", runId: "run-a", seq: 3, agentId: "child-a", label: "Researcher", presetId: "researcher", status: "running" });
+		tracker.apply({ type: "agent.activity", runId: "run-a", seq: 4, agentId: "child-a", message: "Reading official docs" });
+		tracker.apply({ type: "agent.status", runId: "run-b", seq: 3, agentId: "child-b", label: "Reviewer", presetId: "review", status: "starting" });
+
+		const lines = renderWorkflowProgressLines(tracker.runs, 120);
+		expect(lines.join("\n")).toContain("Workflow research · Finding documentation");
+		expect(lines.join("\n")).toContain("↳ Researcher · running · Reading official docs");
+		expect(lines.join("\n")).toContain("Workflow review · Starting");
+		expect(lines.join("\n")).toContain("↳ Reviewer · starting");
+		expect(tracker.runs).toHaveLength(2);
+		tracker.dispose();
+	});
+
+	it("sanitizes and width-truncates footer text and leaves absent activity absent", () => {
+		const tracker = new WorkflowProgressTracker();
+		tracker.apply({ type: "run.started", runId: "narrow", seq: 1, workflowName: "very-long-workflow-name" });
+		tracker.apply({ type: "phase", runId: "narrow", seq: 2, title: "Searching\u001b[31m official docs\u001b[0m\nwith controls" });
+		tracker.apply({ type: "agent.status", runId: "narrow", seq: 3, agentId: "child", label: "Reader", presetId: "review", status: "running" });
+
+		const lines = renderWorkflowProgressLines(tracker.runs, 24);
+		expect(lines.every((line) => visibleWidth(line) <= 24)).toBe(true);
+		expect(lines.join("\n")).not.toContain("\u001b");
+		expect(lines.join("\n")).toContain("Searching");
+		expect(lines.join("\n")).toContain("Reader");
+		expect(lines.join("\n")).not.toContain("Reading");
+		tracker.dispose();
+	});
+
+	it("installs workflow progress in activity-only mode and hides after settlement cleanup", async () => {
+		vi.useFakeTimers();
+		let controller: AgentFooterController | undefined;
+
+		try {
+			const setFooter = vi.fn();
+
+			const context = {
+				mode: "tui",
+				ui: { setFooter },
+				cwd: "/workspace",
+				model: undefined,
+				thinkingLevel: "off",
+				getContextUsage: () => undefined,
+				sessionManager: {
+					getCwd: () => "/workspace",
+					getEntries: () => [],
+					getLeafId: () => null,
+					getSessionName: () => undefined,
+				},
+			} satisfies AgentFooterContext;
+
+			const service = { footerSummaries: vi.fn().mockResolvedValue([]) } satisfies AgentFooterService;
+
+			controller = new AgentFooterController(context, service, false);
+			controller.wake();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(setFooter).not.toHaveBeenCalledWith(expect.any(Function));
+
+			controller.workflowEvent({ type: "run.started", runId: "visible", seq: 1, workflowName: "visible" });
+			expect(setFooter).toHaveBeenCalledWith(expect.any(Function));
+			controller.workflowEvent({ type: "run.settled", runId: "visible", seq: 2, status: "completed" });
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(setFooter).not.toHaveBeenLastCalledWith(undefined);
+			await vi.advanceTimersByTimeAsync(2999);
+			expect(setFooter).not.toHaveBeenLastCalledWith(undefined);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(setFooter).toHaveBeenLastCalledWith(undefined);
+		} finally {
+			controller?.dispose();
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps terminal state visible briefly, then cleans up only that run and its timer", async () => {
+		vi.useFakeTimers();
+		const changed = vi.fn();
+		const tracker = new WorkflowProgressTracker(changed);
+
+		try {
+			tracker.apply({ type: "run.started", runId: "settled", seq: 1, workflowName: "short" });
+			tracker.apply({ type: "run.settled", runId: "settled", seq: 2, status: "completed" });
+			expect(renderWorkflowProgressLines(tracker.runs, 80)[0]).toContain("completed");
+			await vi.advanceTimersByTimeAsync(2999);
+			expect(tracker.runs).toHaveLength(1);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(tracker.runs).toHaveLength(0);
+			tracker.apply({ type: "run.started", runId: "active", seq: 1, workflowName: "still-running" });
+			tracker.apply({ type: "run.started", runId: "cancelled", seq: 1, workflowName: "cancelled-run" });
+			tracker.apply({ type: "run.settled", runId: "cancelled", seq: 2, status: "cancelled" });
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(tracker.runs.map(({ runId }) => runId)).toEqual(["active"]);
+			expect(changed).toHaveBeenCalled();
+		} finally {
+			tracker.dispose();
+			vi.useRealTimers();
+		}
+	});
+});
 
 describe("agent footer formatting", () => {
 	it("renders the spinner, agent identity, requested metrics, and latest task", () => {
