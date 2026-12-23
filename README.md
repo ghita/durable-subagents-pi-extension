@@ -71,12 +71,6 @@ For local development, load the extension directly:
 pi --extension ./src/index.ts
 ```
 
-## Requirements
-
-- Pi `1.5.2` or compatible.
-- A persisted Pi session transcript. Temporary or transcript-less sessions cannot use durable agents.
-- A model available through Pi's `ModelRegistry` and configured provider authentication. The extension reuses Pi's model registry; it does not ask for or store a second credential.
-
 ## Quick start
 
 Install the packaged presets if they are missing, then reload Pi before using newly installed presets:
