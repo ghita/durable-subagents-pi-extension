@@ -57,10 +57,19 @@ Install the packaged presets and workflows. Reload Pi before using newly install
 /agents presets
 ```
 
+**For durable agents:** use a persisted Pi session and configure a model and provider authentication in Pi. The extension uses Pi's model registry and credentials; it does not store a separate provider credential.
+
 Spawn a preset agent:
 
 ```text
 /agents spawn scout -- Map the main modules and report how they fit together.
+```
+
+Send a follow-up to the same agent to continue its durable conversation:
+
+```text
+/agents send scout Check whether the project has tests for those modules.
+/agents status scout
 ```
 
 Or ask Pi to delegate in natural language:
