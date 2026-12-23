@@ -16,14 +16,45 @@ export interface WorkflowAgentOptions {
 	label?: string;
 }
 
+export const WORKFLOW_PROGRESS_TEXT_MAX_LENGTH = 500;
+
 export interface WorkflowContext {
 	/** The signal for the current workflow invocation. */
 	signal: AbortSignal;
+	/** Replace the run's current flat phase. Prefer workflow-level transitions; concurrent calls race. */
+	phase(title: string): void;
+	/** Emit informational progress without changing the current phase. */
+	log(message: string): void;
 	/** Start one backend run and return its text report, or null when no usable report exists. */
 	agent(prompt: string, options: WorkflowAgentOptions): Promise<string | null>;
 	/** Run calls concurrently; ordinary per-call failures are returned as null. */
 	parallel<T>(calls: ReadonlyArray<() => T | Promise<T>>): Promise<Array<T | null>>;
 }
+
+export interface WorkflowRunEventBase {
+	/** Unique to this workflow invocation. */
+	runId: string;
+	/** Per-run observed delivery order, starting at 1. */
+	seq: number;
+}
+
+export type WorkflowRunEvent = WorkflowRunEventBase & (
+	| { type: "run.started"; workflowName: string }
+	| { type: "phase"; title: string }
+	| { type: "log"; message: string }
+	| {
+		type: "agent.status";
+		agentId: string;
+		label?: string;
+		presetId: string;
+		status: "starting" | "running" | "completed" | "no_report" | "failed" | "cancelled";
+	}
+	| { type: "agent.activity"; agentId: string; message: string }
+	| { type: "run.settled"; status: "completed" | "failed" | "cancelled" }
+);
+
+/** Synchronous, best-effort callback. The observer should return quickly. */
+export type WorkflowRunObserver = (event: WorkflowRunEvent) => void;
 
 export interface WorkflowDefinition<TInput = unknown, TResult = unknown> {
 	name: string;
@@ -424,6 +455,11 @@ export interface ProjectWorkflowListing extends WorkflowControlResult {
 }
 
 /** Public backend contract; each successful start creates a handle scoped to one subagent run. */
+export interface WorkflowBackendActivity {
+	/** Short, display-safe summary; never a prompt, hidden reasoning, secret, or raw tool input/output. */
+	message: string;
+}
+
 export interface WorkflowBackendRun {
 	/** Resolve to a text report, null when no usable report exists, or reject on failure. */
 	waitForReport(): Promise<string | null>;
@@ -433,7 +469,12 @@ export interface WorkflowBackendRun {
 
 /** The host supplies its agent implementation; the workflows package knows no Pi or Durable types. */
 export interface WorkflowBackend {
-	start(prompt: string, options: WorkflowAgentOptions, signal: AbortSignal): Promise<WorkflowBackendRun>;
+	start(
+		prompt: string,
+		options: WorkflowAgentOptions,
+		signal: AbortSignal,
+		onActivity: (activity: WorkflowBackendActivity) => void,
+	): Promise<WorkflowBackendRun>;
 	/** Classify host-specific fatal failures; unclassified failures become null only when handled by `ctx.parallel()`. */
 	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Host-specific backend failures are untrusted values classified by the caller.
 	isFatalError?(error: unknown): boolean;
@@ -452,7 +493,7 @@ export interface WorkflowManager {
 	block(): Promise<WorkflowControlResult>;
 	reset(): Promise<WorkflowControlResult>;
 	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Host-supplied workflow arguments are validated before execution.
-	run(workflowName: string, args?: unknown, signal?: AbortSignal): Promise<WorkflowRunOutcome>;
+	run(workflowName: string, args?: unknown, signal?: AbortSignal, observer?: WorkflowRunObserver): Promise<WorkflowRunOutcome>;
 }
 
 export async function getProjectWorkflowTrustState(approvalDirectory: string, projectDirectory: string): Promise<WorkflowTrustState> {
@@ -578,7 +619,7 @@ export function createWorkflowManager(options: WorkflowManagerOptions): Workflow
 
 			return { state: "untrusted", projectDirectory, workflowDirectory, files: (await discoverProjectWorkflowFiles(projectDirectory)).map((file) => file.relativePath) };
 		},
-		async run(workflowName, args = {}, signal) {
+		async run(workflowName, args = {}, signal, observer) {
 			if (options.backend === undefined) {throw new Error("A workflow backend is required to run project workflows.");}
 
 			if (workflowName.trim() === "") {throw new Error("A workflow name is required.");}
@@ -595,7 +636,7 @@ export function createWorkflowManager(options: WorkflowManagerOptions): Workflow
 				throw new Error(`No trusted project workflow named "${workflowName}" was found. List the project workflows to inspect available workflows.`);
 			}
 
-			return runWorkflowDefinition({ backend: options.backend, workflowName, definition, args, signal: runSignal });
+			return runWorkflowDefinition({ backend: options.backend, workflowName, definition, args, signal: runSignal, observer });
 		},
 	};
 }
