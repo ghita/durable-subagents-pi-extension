@@ -25,7 +25,7 @@ Pi Durable Subagents is a Pi extension for managing named, reusable agents backe
 
 - **Delegate and resume.** Agents work in the background, keep their own durable conversations, and report back to Pi. Send follow-up tasks to the same named agent, even after resuming a session.
 - **Automate repeatable work.** Run JavaScript or TypeScript workflows that coordinate agents in parallel. Packaged examples include `repo-tour` and `web-research`.
-- **Stay in control.** Use `/agents` to manage work and inspect status, usage, and costs. Optional Herdr integrations show agent activity in live panes or child terminals.
+- **Stay in control.** Use `/agents` to manage work and inspect status, usage, and costs. Optional integrations show agent activity in Herdr TUI workspace panes or in child terminals when Pi runs in an HC-managed terminal, as in Herdr App.
 
 ## Install
 
