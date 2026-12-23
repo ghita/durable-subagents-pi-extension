@@ -166,6 +166,29 @@ describe("workflow footer progress", () => {
 		tracker.dispose();
 	});
 
+	// Regression for #62: every active child remains visible even beyond the compact settled-row capacity.
+	it("shows every active child when more than three are running", () => {
+		const tracker = new WorkflowProgressTracker();
+		tracker.apply({ type: "run.started", runId: "many-active", seq: 1, workflowName: "busy" });
+		tracker.apply({ type: "agent.status", runId: "many-active", seq: 2, agentId: "active-1", label: "Active one", presetId: "worker", status: "starting" });
+		tracker.apply({ type: "agent.status", runId: "many-active", seq: 3, agentId: "active-2", label: "Active two", presetId: "worker", status: "running" });
+		tracker.apply({ type: "agent.status", runId: "many-active", seq: 4, agentId: "active-3", label: "Active three", presetId: "worker", status: "running" });
+		tracker.apply({ type: "agent.status", runId: "many-active", seq: 5, agentId: "active-4", label: "Active four", presetId: "worker", status: "running" });
+		tracker.apply({ type: "agent.status", runId: "many-active", seq: 6, agentId: "settled-1", label: "Settled one", presetId: "worker", status: "completed" });
+		tracker.apply({ type: "agent.status", runId: "many-active", seq: 7, agentId: "settled-2", label: "Settled two", presetId: "worker", status: "failed" });
+
+		const rendered = renderWorkflowProgressLines(tracker.runs, 120).join("\n");
+
+		expect(rendered).toContain("Active one · starting");
+		expect(rendered).toContain("Active two · running");
+		expect(rendered).toContain("Active three · running");
+		expect(rendered).toContain("Active four · running");
+		expect(rendered).not.toContain("Settled one");
+		expect(rendered).not.toContain("Settled two");
+		expect(rendered).toContain("↳ 2 other agents");
+		tracker.dispose();
+	});
+
 	it("sanitizes and width-truncates footer text and leaves absent activity absent", () => {
 		const tracker = new WorkflowProgressTracker();
 		tracker.apply({ type: "run.started", runId: "narrow", seq: 1, workflowName: "very-long-workflow-name" });

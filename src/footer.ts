@@ -225,14 +225,9 @@ export function renderWorkflowProgressLines(runs: ReadonlyArray<WorkflowFooterRu
 		const agents = [...run.agents.values()];
 		const activeAgents = agents.filter(({ status }) => status === "starting" || status === "running");
 		const settledAgents = agents.filter(({ status }) => status !== "starting" && status !== "running");
-		const activeToShow = activeAgents.slice(-3);
-		const remainingSlots = 3 - activeToShow.length;
-
-		const visibleAgents = new Set([
-			...activeToShow,
-			...(remainingSlots > 0 ? settledAgents.slice(-remainingSlots) : []),
-		]);
-
+		const remainingSlots = Math.max(0, 3 - activeAgents.length);
+		const visibleSettledAgents = remainingSlots > 0 ? settledAgents.slice(-remainingSlots) : [];
+		const visibleAgents = new Set([...activeAgents, ...visibleSettledAgents]);
 		const visible = agents.filter((agent) => visibleAgents.has(agent));
 
 		for (const agent of visible) {
@@ -243,7 +238,9 @@ export function renderWorkflowProgressLines(runs: ReadonlyArray<WorkflowFooterRu
 			lines.push(clip(parts.join(" · ")));
 		}
 
-		if (agents.length > visible.length) {lines.push(clip(`  ↳ ${agents.length - visible.length} other agents`));}
+		const omittedSettledCount = settledAgents.length - visibleSettledAgents.length;
+
+		if (omittedSettledCount > 0) {lines.push(clip(`  ↳ ${omittedSettledCount} other agents`));}
 	}
 
 	return lines;
