@@ -2,6 +2,8 @@
  * Persistent output bridge launched inside a Herdr pane or HC renderer terminal.
  *
  * It listens on the local Unix socket or Windows named pipe passed as argv[2].
+ * TypeBox and Value module URLs resolved by the extension are passed as argv[3] and argv[4],
+ * so this separate Node process uses the host-provided package without resolving it itself.
  * The extension sends newline-delimited JSON: `ping` probes the bridge, while
  * `append` writes its text to stdout (inherited from the pane) before acknowledging.
  * `reset` clears scrollback and the screen before a display slot changes occupants.
@@ -10,12 +12,19 @@
 async function startRenderer() {
 	const net = await import("node:net");
 	const fs = await import("node:fs");
-	const { Type } = await import("typebox");
-	const { Value } = await import("typebox/value");
+	const typeboxUrl = process.argv[3];
+	const typeboxValueUrl = process.argv[4];
+
+	if (typeboxUrl === undefined || typeboxUrl.length === 0 || typeboxValueUrl === undefined || typeboxValueUrl.length === 0) {
+		process.stderr.write("durable-subagents: missing TypeBox module URLs for Herdr renderer\n");
+		process.exit(1);
+	}
+
+	const { Type } = await import(typeboxUrl);
+	const { Value } = await import(typeboxValueUrl);
 	const recordSchema = Type.Record(Type.String(), Type.Unknown());
 	const stringSchema = Type.String();
 	const messageIdSchema = Type.Object({ id: Type.String() }, { additionalProperties: true });
-
 	const socketPath = process.argv[2];
 
 	if (socketPath === undefined || socketPath.length === 0) {

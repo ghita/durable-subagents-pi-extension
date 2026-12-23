@@ -230,9 +230,11 @@ describe("Herdr CLI API adapter", () => {
 				command = args[3] ?? "";
 				const encodedValues = [...command.matchAll(/Buffer\.from\('([^']+)','base64'\)/g)].map((match) => match[1]);
 				const socketPath = encodedValues[1] === undefined ? undefined : Buffer.from(encodedValues[1], "base64").toString("utf8");
+				const typeboxUrl = encodedValues[2] === undefined ? undefined : Buffer.from(encodedValues[2], "base64").toString("utf8");
+				const typeboxValueUrl = encodedValues[3] === undefined ? undefined : Buffer.from(encodedValues[3], "base64").toString("utf8");
 
-				if (socketPath !== undefined) {
-					renderer = spawn(process.execPath, [rendererScript, socketPath], { stdio: ["pipe", "pipe", "pipe"] });
+				if (socketPath !== undefined && typeboxUrl !== undefined && typeboxValueUrl !== undefined) {
+					renderer = spawn(process.execPath, [rendererScript, socketPath, typeboxUrl, typeboxValueUrl], { stdio: ["pipe", "pipe", "pipe"] });
 					renderer.stdout.setEncoding("utf8");
 					renderer.stdout.on("data", (chunk: string) => { rendered += chunk; });
 				}
@@ -248,7 +250,7 @@ describe("Herdr CLI API adapter", () => {
 		await api.appendText("w1:p3", "new occupant");
 		const paneRuns = run.mock.calls.filter(([args]) => args[0] === "pane" && args[1] === "run");
 		expect(paneRuns).toHaveLength(1);
-		expect(command.length).toBeLessThan(500);
+		expect(command.length).toBeLessThan(1000);
 		expect(command).not.toContain(payload);
 
 		if (renderer === undefined) {throw new Error("Herdr pane renderer was not started.");}

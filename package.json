@@ -67,7 +67,8 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
-    "@earendil-works/pi-coding-agent": "*"
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "^0.2.0",
@@ -77,6 +78,7 @@
     "@types/node": "^22.19.19", 
     "oxlint": "^1.96.0",
     "tsrs": "^7.1.0-beta.tsrs9",
+    "typebox": "^1.4.7",
     "typescript": "^6.0.3",
     "vitest": "^4.1.12"
   },
@@ -95,7 +97,6 @@
     "@ghita-m/agent-workflows": "^1.1.1",
     "@ghita-m/pi-durable-tools": "^0.1.0",
     "@ghita-m/pi-durable-subagents": "^1.2.0",
-    "typebox": "^1.4.7",
     "yaml": "^2.9.1"
   },
   "overrides": {

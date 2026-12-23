@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { connect } from "node:net";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -22,6 +23,9 @@ const HERDR_AGENT = "pi";
 const METADATA_TTL_MS = 24 * 60 * 60 * 1000;
 const HERDR_OUTPUT_VERSION = 1;
 const HERDR_RENDERER_PATH = fileURLToPath(new URL("./herdr-pane-renderer.mjs", import.meta.url));
+const requireFromExtension = createRequire(import.meta.url);
+const HERDR_RENDERER_TYPEBOX_URL = pathToFileURL(requireFromExtension.resolve("typebox")).href;
+const HERDR_RENDERER_TYPEBOX_VALUE_URL = pathToFileURL(requireFromExtension.resolve("typebox/value")).href;
 const RENDERER_START_TIMEOUT_MS = 5000;
 const RENDERER_REQUEST_TIMEOUT_MS = 5000;
 const STRING_SCHEMA = Type.String();
@@ -366,7 +370,9 @@ export class HerdrCliApi implements HerdrApi {
 
 		const scriptPath = Buffer.from(HERDR_RENDERER_PATH, "utf8").toString("base64");
 		const encodedSocketPath = Buffer.from(socketPath, "utf8").toString("base64");
-		const command = `node -e "require('node:child_process').spawnSync(process.execPath,[Buffer.from('${scriptPath}','base64').toString('utf8'),Buffer.from('${encodedSocketPath}','base64').toString('utf8')],{stdio:'inherit'})"`;
+		const typeboxUrl = Buffer.from(HERDR_RENDERER_TYPEBOX_URL, "utf8").toString("base64");
+		const typeboxValueUrl = Buffer.from(HERDR_RENDERER_TYPEBOX_VALUE_URL, "utf8").toString("base64");
+		const command = `node -e "require('node:child_process').spawnSync(process.execPath,[Buffer.from('${scriptPath}','base64').toString('utf8'),Buffer.from('${encodedSocketPath}','base64').toString('utf8'),Buffer.from('${typeboxUrl}','base64').toString('utf8'),Buffer.from('${typeboxValueUrl}','base64').toString('utf8')],{stdio:'inherit'})"`;
 		await this.#run(["pane", "run", paneId, command]);
 
 		const deadline = Date.now() + RENDERER_START_TIMEOUT_MS;
