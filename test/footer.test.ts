@@ -141,6 +141,32 @@ describe("workflow footer progress", () => {
 		tracker.dispose();
 	});
 
+	it("removes settled children after three seconds while preserving active progress", async () => {
+		vi.useFakeTimers();
+		const tracker = new WorkflowProgressTracker();
+
+		try {
+			tracker.apply({ type: "run.started", runId: "settling-children", seq: 1, workflowName: "busy" });
+			tracker.apply({ type: "agent.status", runId: "settling-children", seq: 2, agentId: "active", label: "Still working", presetId: "worker", status: "running" });
+			tracker.apply({ type: "agent.status", runId: "settling-children", seq: 3, agentId: "finished", label: "Finished work", presetId: "worker", status: "completed" });
+
+			await vi.advanceTimersByTimeAsync(2999);
+			expect(tracker.runs[0]?.agents.has("finished")).toBe(true);
+			expect(renderWorkflowProgressLines(tracker.runs, 120).join(" ")).toContain("Finished work · completed");
+
+			await vi.advanceTimersByTimeAsync(1);
+			expect(tracker.runs[0]?.agents.has("finished")).toBe(false);
+
+			const rendered = renderWorkflowProgressLines(tracker.runs, 120).join(" ");
+			expect(rendered).toContain("Still working · running");
+			expect(rendered).not.toContain("Finished work");
+			expect(rendered).not.toContain("other agents");
+		} finally {
+			tracker.dispose();
+			vi.useRealTimers();
+		}
+	});
+
 	it("keeps active children visible ahead of newer settled children", () => {
 		const tracker = new WorkflowProgressTracker();
 		tracker.apply({ type: "run.started", runId: "many-children", seq: 1, workflowName: "busy" });

@@ -11,6 +11,7 @@ const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", 
 const FOOTER_REFRESH_MS = 1000;
 const FOOTER_HIDE_DELAY_MS = 3000;
 const WORKFLOW_SETTLEMENT_DISPLAY_MS = 3000;
+const WORKFLOW_AGENT_SETTLEMENT_DISPLAY_MS = 3000;
 
 interface FooterUsage {
 	input?: number;
@@ -97,6 +98,7 @@ export interface WorkflowFooterRun {
 export class WorkflowProgressTracker {
 	readonly #runs = new Map<string, WorkflowFooterRun>();
 	readonly #timers = new Map<string, ReturnType<typeof setTimeout>>();
+	readonly #agentTimers = new Map<string, Map<string, ReturnType<typeof setTimeout>>>();
 	readonly #onChange: () => void;
 	#disposed = false;
 
@@ -126,6 +128,9 @@ export class WorkflowProgressTracker {
 				agent.label = event.label ?? agent.label;
 				agent.status = event.status;
 				run.agents.set(event.agentId, agent);
+
+				if (event.status === "starting" || event.status === "running") {this.#clearAgentTimer(event.runId, event.agentId);}
+				else {this.#scheduleAgentRemoval(event.runId, event.agentId, event.status);}
 			} else if (event.type === "agent.activity") {
 				const agent = run.agents.get(event.agentId);
 
@@ -135,6 +140,7 @@ export class WorkflowProgressTracker {
 
 				const timer = setTimeout(() => {
 					this.#timers.delete(event.runId);
+					this.#clearAgentTimers(event.runId);
 					this.#runs.delete(event.runId);
 					this.#onChange();
 				}, WORKFLOW_SETTLEMENT_DISPLAY_MS);
@@ -154,7 +160,63 @@ export class WorkflowProgressTracker {
 		for (const timer of this.#timers.values()) {clearTimeout(timer);}
 
 		this.#timers.clear();
+
+		for (const runId of this.#agentTimers.keys()) {this.#clearAgentTimers(runId);}
+
 		this.#runs.clear();
+	}
+
+	/** Remove a terminal agent row after the display grace period if its status has not changed. */
+	#scheduleAgentRemoval(runId: string, agentId: string, status: WorkflowFooterAgent["status"]): void {
+		this.#clearAgentTimer(runId, agentId);
+
+		let timers = this.#agentTimers.get(runId);
+
+		if (timers === undefined) {
+			timers = new Map();
+			this.#agentTimers.set(runId, timers);
+		}
+
+		const timer = setTimeout(() => {
+			if (timers.get(agentId) !== timer) {return;}
+
+			timers.delete(agentId);
+
+			if (timers.size === 0) {this.#agentTimers.delete(runId);}
+
+			const agent = this.#runs.get(runId)?.agents.get(agentId);
+
+			if (agent?.status === status) {
+				this.#runs.get(runId)?.agents.delete(agentId);
+				this.#onChange();
+			}
+		}, WORKFLOW_AGENT_SETTLEMENT_DISPLAY_MS);
+
+		timers.set(agentId, timer);
+	}
+
+	/** Cancel one agent's pending removal timer, dropping the run's timer bucket when empty. */
+	#clearAgentTimer(runId: string, agentId: string): void {
+		const timers = this.#agentTimers.get(runId);
+		const timer = timers?.get(agentId);
+
+		if (timer !== undefined) {
+			clearTimeout(timer);
+			timers?.delete(agentId);
+
+			if (timers?.size === 0) {this.#agentTimers.delete(runId);}
+		}
+	}
+
+	/** Cancel all pending agent-removal timers associated with a workflow run. */
+	#clearAgentTimers(runId: string): void {
+		const timers = this.#agentTimers.get(runId);
+
+		if (timers === undefined) {return;}
+
+		for (const timer of timers.values()) {clearTimeout(timer);}
+
+		this.#agentTimers.delete(runId);
 	}
 }
 
