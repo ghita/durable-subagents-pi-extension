@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { ConversationId } from "@earendil-works/pi-durable";
@@ -27,6 +28,9 @@ async function defaultHcCommand(args: ReadonlyArray<string>): Promise<string> {
 }
 
 const rendererPath = fileURLToPath(new URL("./herdr-pane-renderer.mjs", import.meta.url));
+const requireFromExtension = createRequire(import.meta.url);
+const rendererTypeboxUrl = pathToFileURL(requireFromExtension.resolve("typebox")).href;
+const rendererTypeboxValueUrl = pathToFileURL(requireFromExtension.resolve("typebox/value")).href;
 const OWNER_LABEL = "durable-subagents-observer";
 const AGENT_LABEL = "durable-subagents-agent";
 const IDLE_SINCE_LABEL = "durable-subagents-idle-since";
@@ -337,7 +341,7 @@ export class HcActivityObserver {
 			const reusable = existing ?? legacy;
 
 			if (reusable === undefined) {
-				await this.#runHc(["run", "--bg", "--name", name, "--cwd", process.cwd(), "--label", `${OWNER_LABEL}=${this.#owner}`, "--label", `${AGENT_LABEL}=${agentHash(agent.name)}`, "node", rendererPath, path]);
+				await this.#runHc(["run", "--bg", "--name", name, "--cwd", process.cwd(), "--label", `${OWNER_LABEL}=${this.#owner}`, "--label", `${AGENT_LABEL}=${agentHash(agent.name)}`, "node", rendererPath, path, rendererTypeboxUrl, rendererTypeboxValueUrl]);
 			} else if (reusable.labels?.[IDLE_SINCE_LABEL] !== undefined) {
 				await this.#setTerminalLabel(reusable, `${IDLE_SINCE_LABEL}=`);
 			}

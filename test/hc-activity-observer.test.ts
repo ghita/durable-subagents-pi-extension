@@ -105,9 +105,9 @@ async function hcRunner(args: ReadonlyArray<string>): Promise<string> {
 			}
 		}
 
-		const path = args.at(-1);
+		const path = args.at(-3);
 
-		if (path === undefined) {throw new Error("HC run missing renderer path.");}
+		if (path === undefined) {throw new Error("HC run missing renderer socket path.");}
 
 		const terminal: TerminalRecord = { id: `t${++nextId}`, name, labels, alive: true, path };
 		terminals.set(terminal.id, terminal);
