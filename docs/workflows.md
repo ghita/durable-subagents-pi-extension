@@ -96,6 +96,12 @@ Identical calls in one run share their execution and outcome, including concurre
 
 An ordinary per-agent failure or missing report resolves to `null` whether or not the call is inside `ctx.parallel`. Invalid arguments, cancellation, and hard Durable runtime failures reject instead of becoming `null`. `ctx.parallel(thunks)` runs calls concurrently, waits for all of them, and preserves successful sibling results when an ordinary per-item failure happens. Cancellation stops unfinished subagents owned by that run, including a subagent whose spawn was still in progress. Workflow-awaited reports are consumed by the workflow and are never delivered as ordinary steering messages, including if they arrive after cancellation. Use `value !== null` when filtering parallel results so valid `false`, `0`, or empty strings are preserved.
 
+## Private-agent activity source limitation
+
+Workflow-private agents currently provide trustworthy lifecycle milestones only (`starting`, `running`, and a terminal status). The private service API returns a request handle and supports cancellation and report waiting; it has no explicit child-authored safe-activity reporting API. The extension's host-side conversation activity projection is not a suitable substitute: it includes user prompts, assistant text, tool arguments, and tool results, and it is designed for named managed agents rather than request-scoped private agents. Therefore the Durable workflow adapter does not infer a message from a prompt, transcript, or tool activity and does not emit `agent.activity`. A future activity source must be explicitly safe, associated with one private request, bounded, and detached on every terminal path before it can be forwarded. Until then, a workflow footer shows lifecycle state and any workflow-authored `phase()`/`log()` events, but no invented child activity.
+
+The extension footer consumes invocation-scoped events for both `/agents workflows run` and `agent_workflow`. It keeps simultaneous runs separate by run ID, nests child rows, sanitizes terminal control characters, and truncates each row to terminal width. It displays the terminal run state briefly before removing it; absent backend activity simply leaves the child lifecycle row without an activity message. Only observer metadata is rendered—not workflow prompts, reports/model output, or raw tool inputs/outputs.
+
 See [`examples/workflows/compare-reports.ts`](../examples/workflows/compare-reports.ts) for a workflow that fans out to distinct agents and combines their reports.
 
 ## web-research workflow

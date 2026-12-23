@@ -62,6 +62,8 @@ describe("Pi extension integration", () => {
 			"export default defineWorkflow({",
 			"  name: 'workflow-integration', description: 'Exercise blocking workflow runs.',",
 			"  async run(input, ctx) {",
+			"    ctx.phase('Collecting reports');",
+			"    ctx.log('Dispatching two private reviewers');",
 			"    if (input.topic === 'main-agent tool') { await new Promise(resolve => setTimeout(resolve, 450)); }",
 			"    const [left, right] = await ctx.parallel([",
 			"      () => ctx.agent(`Left: ${input.topic}`, { presetId: 'workflow-test', label: 'analyst' }),",
@@ -263,6 +265,7 @@ describe("Pi extension integration", () => {
 		expect(sessionManager.getEntries().filter((entry) => entry.type === "usage")).toHaveLength(2);
 
 		const usageUpdated = vi.spyOn(AgentFooterController.prototype, "sessionUsageUpdated");
+		const workflowFooterEvents = vi.spyOn(AgentFooterController.prototype, "workflowEvent");
 
 		try {
 			faux.appendResponses([
@@ -273,8 +276,9 @@ describe("Pi extension integration", () => {
 			]);
 			setStatus.mockClear();
 			await commands.get("agents")!.handler('workflows run\tworkflow-integration {"topic":"blocking command"}', commandContext);
-			expect(setStatus).toHaveBeenCalledWith("durable-subagents-workflow", expect.stringContaining("Workflow workflow-integration"));
-			expect(setStatus).toHaveBeenLastCalledWith("durable-subagents-workflow", undefined);
+			expect(setStatus).not.toHaveBeenCalled();
+			expect(workflowFooterEvents.mock.calls.some(([event]) => event.type === "phase")).toBe(true);
+			expect(workflowFooterEvents.mock.calls.some(([event]) => event.type === "log")).toBe(true);
 			expect(notifications).toContain('Workflow "workflow-integration" started; progress is shown in the footer.');
 			expect(notifications.at(-1)).toContain('"topic":"blocking command"');
 			expect(notifications.at(-1)).toContain("The left workflow report.");
@@ -289,6 +293,7 @@ describe("Pi extension integration", () => {
 			expect(usageUpdated).toHaveBeenCalled();
 		} finally {
 			usageUpdated.mockRestore();
+			workflowFooterEvents.mockRestore();
 		}
 
 		await commands.get("agents")!.handler("usage", commandContext);
@@ -313,6 +318,7 @@ describe("Pi extension integration", () => {
 		expect(workflowHelpResult.details).toMatchObject({ helpPath: expect.stringContaining("workflows.md") });
 
 		const workflowProgress: Array<unknown> = [];
+		const toolFooterEvents = vi.spyOn(AgentFooterController.prototype, "workflowEvent");
 
 		const workflowToolResult = await workflowTool.execute(
 			"workflow-tool-1",
@@ -323,6 +329,8 @@ describe("Pi extension integration", () => {
 		);
 
 		expect(workflowProgress.length).toBeGreaterThanOrEqual(3);
+		expect(toolFooterEvents.mock.calls.some(([event]) => event.type === "phase")).toBe(true);
+		toolFooterEvents.mockRestore();
 		expect(workflowToolResult.content?.[0]).toMatchObject({
 			type: "text",
 			text: expect.stringContaining("The reused left workflow report."),

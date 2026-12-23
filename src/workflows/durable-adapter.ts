@@ -1,5 +1,5 @@
 import type { ManagedReportRecord, PrivateAgentRequest } from "@ghita-m/pi-durable-subagents";
-import type { WorkflowAgentOptions, WorkflowBackend, WorkflowBackendRun } from "@ghita-m/agent-workflows";
+import type { WorkflowAgentOptions, WorkflowBackend, WorkflowBackendActivity, WorkflowBackendRun } from "@ghita-m/agent-workflows";
 
 export interface DurableWorkflowAgentService {
 	spawnPrivate?: (presetId: string, prompt: string) => Promise<PrivateAgentRequest>;
@@ -37,7 +37,8 @@ export function createDurableWorkflowBackend(service: DurableWorkflowAgentServic
 	}
 
 	return {
-		async start(prompt: string, options: WorkflowAgentOptions, _signal: AbortSignal): Promise<WorkflowBackendRun> {
+		async start(prompt: string, options: WorkflowAgentOptions, _signal: AbortSignal, _onActivity: (activity: WorkflowBackendActivity) => void): Promise<WorkflowBackendRun> {
+			// The private-agent service has no trustworthy, request-scoped safe activity source. Keep lifecycle-only progress.
 			let request: PrivateAgentRequest;
 
 			try {request = await spawnPrivate(options.presetId, prompt);}
