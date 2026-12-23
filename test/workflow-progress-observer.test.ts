@@ -272,6 +272,55 @@ describe("invocation-scoped workflow progress observation", () => {
 		expect(events.at(-1)).toMatchObject({ type: "run.settled", status: "completed" });
 	});
 
+	it("cancels while backend start is pending and cleans up a handle accepted after abort", async () => {
+		const controller = new AbortController();
+		const startEntered = deferred<void>();
+		const acceptedHandle = deferred<WorkflowBackendRun>();
+		const cancelEntered = deferred<void>();
+		const releaseCancellation = deferred<void>();
+		const events: Array<WorkflowRunEvent> = [];
+		let cancellations = 0;
+		let reportWaits = 0;
+
+		const run = runWorkflowDefinition({
+			backend: {
+				async start() {
+					startEntered.resolve();
+
+					return acceptedHandle.promise;
+				},
+			},
+			definition: definition((_input, ctx) => ctx.agent("pending start", { presetId: "p" })),
+			signal: controller.signal,
+			observer: collect(events),
+		});
+
+		await startEntered.promise;
+		controller.abort();
+		acceptedHandle.resolve({
+			async waitForReport() {
+				reportWaits++;
+
+				return "too late";
+			},
+			async cancel() {
+				cancellations++;
+				cancelEntered.resolve();
+				await releaseCancellation.promise;
+			},
+		});
+
+		await cancelEntered.promise;
+		expect(events.some((event) => event.type === "run.settled")).toBe(false);
+		expect(cancellations).toBe(1);
+		releaseCancellation.resolve();
+		await expect(run).rejects.toMatchObject({ name: "AbortError" });
+
+		expect(reportWaits).toBe(0);
+		expect(agentStatuses(events).map(({ status }) => status)).toEqual(["starting", "running", "cancelled"]);
+		expect(events.at(-1)).toMatchObject({ type: "run.settled", status: "cancelled" });
+	});
+
 	it("orders a late accepted handle's running and cancelled statuses before settlement", async () => {
 		const started = deferred<void>();
 		const start = deferred<WorkflowBackendRun>();
