@@ -63,7 +63,7 @@ The `run(input, ctx)` function receives this context:
 
 ```ts
 interface WorkflowAgentOptions {
-  presetId: string;
+  presetId?: string;
   label?: string;
 }
 
@@ -78,7 +78,7 @@ interface WorkflowContext {
   log(message: string): void;
 
   /** Start/await one agent report. */
-  agent(prompt: string, options: WorkflowAgentOptions): Promise<string | null>;
+  agent(prompt: string, options?: WorkflowAgentOptions): Promise<string | null>;
 
   /** Run calls concurrently; ordinary per-call failures are returned as null. */
   parallel<T>(calls: ReadonlyArray<() => T | Promise<T>>): Promise<Array<T | null>>;
@@ -90,10 +90,11 @@ interface WorkflowContext {
 #### `ctx.agent(prompt, options)`
 
 - `prompt` must contain non-whitespace text.
-- `options.presetId` is required and identifies a preset understood by the host backend. It must contain non-whitespace text.
+- `options` and `options.presetId` are optional. `ctx.agent(prompt)`, `ctx.agent(prompt, {})`, and `ctx.agent(prompt, { label: "inspection" })` are no-preset calls; the host backend uses its default agent configuration and does not implicitly select a preset.
+- When supplied, `options.presetId` must contain non-whitespace text and identifies a preset understood and validated by the host backend.
 - `options.label` is optional descriptive metadata. It must contain non-whitespace text when supplied; it is not an agent address or a handle for later follow-up.
 - The promise resolves to the agent's text report, or `null` when the backend has no usable report. Backend failures may reject; use `try`/`catch` when you need to handle a failure directly.
-- Identical calls within one workflow invocation share their in-flight work and resolved outcome. Identity is the exact prompt, `presetId`, and `label` (with an omitted label treated as `null`). Use a different label to request an independent call with the same prompt and preset. Calls are not shared across separate workflow invocations.
+- Identical calls within one workflow invocation share their in-flight work and resolved outcome. Identity is the exact prompt, `presetId`, and `label` (omitted preset and label are treated as `null`). Use a different label to request an independent call with the same prompt and configuration. Calls are not shared across separate workflow invocations.
 - Await agent calls. Runs still outstanding when the workflow ends or is cancelled are cancelled by the workflow runner.
 
 #### `ctx.parallel(thunks)`

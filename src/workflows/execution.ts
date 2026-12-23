@@ -214,7 +214,7 @@ function formatWorkflowEventUpdate(event: WorkflowRunEvent, agentLabels: Map<str
 	else if (event.type === "phase") {message = `Workflow phase: ${event.title}`;}
 	else if (event.type === "log") {message = `Workflow note: ${event.message}`;}
 	else if (event.type === "agent.status") {
-		const label = event.label ?? event.presetId;
+		const label = event.label ?? event.presetId ?? "Workflow agent";
 		agentLabels.set(event.agentId, label);
 		message = `${label}: ${event.status}`;
 	} else if (event.type === "agent.activity") {message = `${agentLabels.get(event.agentId) ?? "Workflow agent"}: ${event.message}`;}

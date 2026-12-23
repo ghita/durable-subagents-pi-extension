@@ -124,7 +124,7 @@ export class WorkflowProgressTracker {
 			if (event.type === "phase") {run.phase = event.title;}
 			else if (event.type === "log") {run.latestLog = event.message;}
 			else if (event.type === "agent.status") {
-				const agent = run.agents.get(event.agentId) ?? { label: event.label ?? event.presetId, status: event.status };
+				const agent = run.agents.get(event.agentId) ?? { label: event.label ?? event.presetId ?? "Workflow agent", status: event.status };
 				agent.label = event.label ?? agent.label;
 				agent.status = event.status;
 				run.agents.set(event.agentId, agent);

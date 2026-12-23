@@ -163,17 +163,22 @@ export class AgentService {
 	}
 
 	/** Spawn one private child that has no ordinary managed-agent name or lookup entry. */
-	async spawnPrivate(presetId: string, message: string): Promise<PrivateAgentRequest> {
-		const entry = this.presets.entries.get(presetId);
+	async spawnPrivate(presetId: string | undefined, message: string): Promise<PrivateAgentRequest> {
+		let preset: AgentPreset | undefined;
 
-		if (entry === undefined || entry.preset === undefined) {
-			throw Object.assign(new TypeError(entry?.error === undefined
-				? `Preset "${presetId}" was not found.`
-				: `Preset "${presetId}" is invalid: ${entry.error}`), { code: "workflow_invalid_arguments" });
+		if (presetId !== undefined) {
+			const entry = this.presets.entries.get(presetId);
+
+			if (entry === undefined || entry.preset === undefined) {
+				throw Object.assign(new TypeError(entry?.error === undefined
+					? `Preset "${presetId}" was not found.`
+					: `Preset "${presetId}" is invalid: ${entry.error}`), { code: "workflow_invalid_arguments" });
+			}
+
+			preset = choosePreset(this.presets, undefined, presetId).preset;
 		}
 
-		const selected = choosePreset(this.presets, undefined, presetId);
-		const config = await this.#agentConfiguration(selected.preset);
+		const config = await this.#agentConfiguration(preset);
 
 		return this.#runtime.spawnPrivate({ message, config });
 	}

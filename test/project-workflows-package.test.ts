@@ -54,7 +54,7 @@ describe("standalone @ghita-m/agent-workflows package", () => {
 			"});",
 		].join("\n"));
 
-		const started: Array<{ prompt: string; presetId: string }> = [];
+		const started: Array<{ prompt: string; presetId: string | undefined }> = [];
 		let active = 0;
 		let maximumConcurrent = 0;
 

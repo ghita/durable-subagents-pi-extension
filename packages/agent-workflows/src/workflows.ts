@@ -12,7 +12,7 @@ const WORKFLOW_BRAND = Symbol.for("pi-durable-subagents.workflow-definition");
 const WORKFLOW_FILE_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"]);
 
 export interface WorkflowAgentOptions {
-	presetId: string;
+	presetId?: string;
 	label?: string;
 }
 
@@ -26,7 +26,7 @@ export interface WorkflowContext {
 	/** Emit informational progress without changing the current phase. */
 	log(message: string): void;
 	/** Start one backend run and return its text report, or null when no usable report exists. */
-	agent(prompt: string, options: WorkflowAgentOptions): Promise<string | null>;
+	agent(prompt: string, options?: WorkflowAgentOptions): Promise<string | null>;
 	/** Run calls concurrently; ordinary per-call failures are returned as null. */
 	parallel<T>(calls: ReadonlyArray<() => T | Promise<T>>): Promise<Array<T | null>>;
 }
@@ -46,7 +46,7 @@ export type WorkflowRunEvent = WorkflowRunEventBase & (
 		type: "agent.status";
 		agentId: string;
 		label?: string;
-		presetId: string;
+		presetId?: string;
 		status: "starting" | "running" | "completed" | "no_report" | "failed" | "cancelled";
 	}
 	| { type: "agent.activity"; agentId: string; message: string }
