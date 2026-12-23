@@ -15,8 +15,8 @@ Pi Durable Subagents is a Pi extension for managing named, reusable agents backe
       <em>Follow a named agent's activity in Herdr App.</em>
     </td>
     <td align="center" valign="top">
-      <img src="docs/images/pi-repo-tour-workflow.png" alt="Pi TUI showing the repo-tour workflow running and reporting its progress." width="100%">
-      <em>Run a packaged workflow directly from Pi; Herdr is optional.</em>
+      <img src="docs/images/pi-web-research-workflow.png" alt="Pi TUI showing the web-research workflow running with progress and a clarification step." width="100%">
+      <em>Run a packaged research workflow directly from Pi; Herdr is optional.</em>
     </td>
   </tr>
 </table>
