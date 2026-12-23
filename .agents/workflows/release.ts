@@ -211,6 +211,7 @@ async function prepare(input: { action: "prepare"; requestOneZero?: true }, call
 	if (postCommitStatus.some((line) => !line.startsWith("?? ")) || JSON.stringify(postCommitStatus.filter((line) => line.startsWith("?? ")).map((line) => line.slice(3)).sort()) !== JSON.stringify([...untracked].sort()) || await snapshotUntracked(untracked) !== initialUntrackedSnapshot) throw new Error("The commit hook or workflow left tracked changes or altered untracked user files; publication remains prohibited.");
 	return {
 		action: "prepared", commitSha, tag: releaseTag(root.target), base: refetched,
+		baseline: { tag: baseTag, commit: baselineCommit, recentGitHubReleases: releases.slice(0, 10), commitsSinceBaseline: commitLog, changedPathsSinceBaseline: changedPaths.split("\n").filter(Boolean), diffStat: stat },
 		packages: packageList.map((info) => {
 			const target = targets.find((row) => row.name === info.name);
 			return { name: info.name, oldVersion: info.version, npmLatest: info.latest, newVersion: target?.target ?? null, impact: target?.assessment.impact ?? "none", notes: target?.assessment.notes ?? [] };
