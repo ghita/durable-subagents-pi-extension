@@ -141,6 +141,31 @@ describe("workflow footer progress", () => {
 		tracker.dispose();
 	});
 
+	it("keeps active children visible ahead of newer settled children", () => {
+		const tracker = new WorkflowProgressTracker();
+		tracker.apply({ type: "run.started", runId: "many-children", seq: 1, workflowName: "busy" });
+		tracker.apply({ type: "agent.status", runId: "many-children", seq: 2, agentId: "active-old", label: "Active older child", presetId: "worker", status: "running" });
+
+		const settledLabels = ["Settled one", "Settled two", "Settled three", "Settled four"] as const;
+
+		settledLabels.forEach((label, index) => {
+			const agentId = `settled-${index + 1}`;
+			tracker.apply({ type: "agent.status", runId: "many-children", seq: index * 2 + 3, agentId, label, presetId: "worker", status: "running" });
+			tracker.apply({ type: "agent.status", runId: "many-children", seq: index * 2 + 4, agentId, label, presetId: "worker", status: "completed" });
+		});
+
+		const lines = renderWorkflowProgressLines(tracker.runs, 120);
+		const rendered = lines.join(" ");
+
+		expect(rendered).toContain("Active older child · running");
+		expect(rendered).not.toContain("Settled one");
+		expect(rendered).not.toContain("Settled two");
+		expect(rendered).toContain("Settled three · completed");
+		expect(rendered).toContain("Settled four · completed");
+		expect(rendered).toContain("↳ 2 other agents");
+		tracker.dispose();
+	});
+
 	it("sanitizes and width-truncates footer text and leaves absent activity absent", () => {
 		const tracker = new WorkflowProgressTracker();
 		tracker.apply({ type: "run.started", runId: "narrow", seq: 1, workflowName: "very-long-workflow-name" });

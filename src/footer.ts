@@ -223,7 +223,17 @@ export function renderWorkflowProgressLines(runs: ReadonlyArray<WorkflowFooterRu
 		if (run.latestLog !== undefined) {lines.push(clip(`  note: ${run.latestLog}`));}
 
 		const agents = [...run.agents.values()];
-		const visible = agents.slice(-3);
+		const activeAgents = agents.filter(({ status }) => status === "starting" || status === "running");
+		const settledAgents = agents.filter(({ status }) => status !== "starting" && status !== "running");
+		const activeToShow = activeAgents.slice(-3);
+		const remainingSlots = 3 - activeToShow.length;
+
+		const visibleAgents = new Set([
+			...activeToShow,
+			...(remainingSlots > 0 ? settledAgents.slice(-remainingSlots) : []),
+		]);
+
+		const visible = agents.filter((agent) => visibleAgents.has(agent));
 
 		for (const agent of visible) {
 			const parts = [`  ↳ ${agent.label}`, agent.status];
