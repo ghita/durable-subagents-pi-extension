@@ -2,6 +2,11 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      approved_sha:
+        description: Exact release commit SHA approved by the release workflow
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -18,6 +23,17 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+
+      - name: Verify the approved release commit before any build or publication
+        shell: bash
+        env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+        run: |
+          actual_sha="$(git rev-parse HEAD)"
+          if [[ ! "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ || "$actual_sha" != "$APPROVED_SHA" ]]; then
+            echo "Checked-out commit $actual_sha does not match approved SHA $APPROVED_SHA."
+            exit 1
+          fi
 
       - name: Set up Node.js
         uses: actions/setup-node@v7

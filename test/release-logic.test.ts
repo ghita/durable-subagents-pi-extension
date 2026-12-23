@@ -1,7 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { bumpVersion, compareVersions, parseAssessment, releaseTag, validateReleaseInput, versionSatisfiesRange } from "../scripts/release/logic.ts";
+import { bumpVersion, commandInvocation, compareVersions, hasTrackedWorktreeChanges, parseAssessment, releaseTag, validateReleaseInput, versionSatisfiesRange } from "../scripts/release/logic.ts";
 
 describe("release workflow policy and validation", () => {
+	it("uses the Windows npm command shell without shelling out for other executables", () => {
+		expect(commandInvocation("npm", "win32")).toEqual({ executable: "npm.cmd", shell: true });
+		expect(commandInvocation("npm", "linux")).toEqual({ executable: "npm", shell: false });
+		expect(commandInvocation("git", "win32")).toEqual({ executable: "git", shell: false });
+	});
+
+	it("allows untracked-only work while detecting staged and tracked changes", () => {
+		expect(hasTrackedWorktreeChanges("?? new-file\0?? folder/file\0")).toBe(false);
+		expect(hasTrackedWorktreeChanges(" M tracked-file\0")).toBe(true);
+		expect(hasTrackedWorktreeChanges("A  staged-file\0")).toBe(true);
+		expect(hasTrackedWorktreeChanges("")).toBe(false);
+	});
+
 	it("applies patch by default, minor for substantial pre-1.0 capability or breaking changes", () => {
 		expect(bumpVersion("0.7.0", "patch")).toBe("0.7.1");
 		expect(bumpVersion("0.7.0", "substantial")).toBe("0.8.0");

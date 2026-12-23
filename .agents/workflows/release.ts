@@ -1,9 +1,10 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
-import { lstat, readFile, readlink, writeFile, unlink } from "node:fs/promises";
+import { lstat, readFile, readlink, writeFile, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { bumpVersion, compareVersions, parseAssessment, releaseTag, validateReleaseInput, versionSatisfiesRange, type PackageAssessment } from "../../scripts/release/logic.ts";
+import { tmpdir } from "node:os";
+import { bumpVersion, commandInvocation, compareVersions, hasTrackedWorktreeChanges, parseAssessment, releaseTag, validateReleaseInput, versionSatisfiesRange, type PackageAssessment } from "../../scripts/release/logic.ts";
 
 const execFile = promisify(execFileCallback);
 type PackageInfo = { name: string; version: string; dir: string; private: boolean; root: boolean; latest: string | null };
@@ -16,7 +17,8 @@ const gates = [
 
 async function command(cmd: string, args: string[], cwd = process.cwd()): Promise<string> {
 	try {
-		const result = await execFile(cmd, args, { cwd, maxBuffer: 8 * 1024 * 1024, encoding: "utf8" });
+		const invocation = commandInvocation(cmd, process.platform);
+		const result = await execFile(invocation.executable, args, { cwd, maxBuffer: 8 * 1024 * 1024, encoding: "utf8", shell: invocation.shell });
 		return result.stdout.trim();
 	} catch (error) {
 		const detail = error instanceof Error ? error.message : String(error);
@@ -225,8 +227,8 @@ async function prepare(input: { action: "prepare"; requestOneZero?: true }, call
 async function publish(input: { action: "publish"; approved: true; commitSha: string }): Promise<Record<string, unknown>> {
 	const branch = await command("git", ["branch", "--show-current"]);
 	if (branch !== "main") throw new Error("Publishing requires the local main branch.");
-	const status = await gitStatus();
-	if (status) throw new Error("Worktree is not clean; refusing to publish.");
+	const status = await command("git", ["status", "--porcelain", "--untracked-files=all", "-z"]);
+	if (hasTrackedWorktreeChanges(status)) throw new Error("Tracked or staged worktree changes exist; refusing to publish. Untracked files are left untouched.");
 	const head = await command("git", ["rev-parse", "HEAD"]);
 	if (head !== input.commitSha) throw new Error(`Current commit ${head} does not match the explicitly approved commit ${input.commitSha}.`);
 	await command("git", ["fetch", "origin", "main", "--tags"]);
@@ -274,18 +276,19 @@ async function publish(input: { action: "publish"; approved: true; commitSha: st
 	const section = changelog.split(/^## /m).find((part) => part.startsWith(`[${manifest.version}]`));
 	if (!section) throw new Error("Release changelog section is missing after commit push; stop before workflow dispatch.");
 	const notes = section.replace(/\s+$/, "");
-	const notesPath = join(process.cwd(), `.release-notes-${head}.md`);
+	const notesDirectory = await mkdtemp(join(tmpdir(), `release-notes-${head}-`));
+	const notesPath = join(notesDirectory, "release-notes.md");
 	try {
-		await writeFile(notesPath, notes, "utf8");
+		await writeFile(notesPath, notes, { encoding: "utf8", flag: "wx" });
 		await command("gh", ["release", "create", tag, "--title", tag, "--notes-file", notesPath]);
-	} finally { await unlink(notesPath).catch(() => undefined); }
+	} finally { await rm(notesDirectory, { recursive: true, force: true }); }
 	const beforeDispatch = await command("git", ["ls-remote", "origin", "refs/heads/main"]);
 	if (beforeDispatch.split(/\s+/)[0] !== head) throw new Error("Remote main moved after the GitHub Release was created; not dispatching.");
 	const dispatchedAt = Date.now();
-	await command("gh", ["workflow", "run", "Release", "--ref", "main"]);
+	await command("gh", ["workflow", "run", "Release", "--ref", tag, "--field", `approved_sha=${head}`]);
 	let run: { databaseId: number; status: string; conclusion: string | null; url: string; headSha: string } | undefined;
 	for (let attempt = 0; attempt < 60; attempt++) {
-		const list = JSON.parse(await command("gh", ["run", "list", "--workflow", "Release", "--branch", "main", "--limit", "5", "--json", "databaseId,status,conclusion,url,headSha,createdAt"])) as Array<{ databaseId: number; status: string; conclusion: string | null; url: string; headSha: string; createdAt: string }>;
+		const list = JSON.parse(await command("gh", ["run", "list", "--workflow", "Release", "--limit", "20", "--json", "databaseId,status,conclusion,url,headSha,createdAt"])) as Array<{ databaseId: number; status: string; conclusion: string | null; url: string; headSha: string; createdAt: string }>;
 		run = list.find((item) => item.headSha === head && Date.parse(item.createdAt) >= dispatchedAt) as typeof run;
 		if (run && run.status === "completed") break;
 		await new Promise((resolve) => setTimeout(resolve, 10_000));
@@ -296,7 +299,7 @@ async function publish(input: { action: "publish"; approved: true; commitSha: st
 		const published = await optionalNpmVersion(`${item.name}@${item.version}`);
 		if (published !== item.version) throw new Error(`Expected published version ${item.name}@${item.version}; registry reports ${published ?? "absent"}. No retry will be attempted.`);
 	}
-	return { action: "published", commitSha: head, tag, workflowUrl: run.url, conclusion: run.conclusion, packages: packageList.map(({ name, version }) => ({ name, version })) };
+	return { action: "published", commitSha: head, tag, workflowUrl: run.url, conclusion: run.conclusion, packages: packageList.map(({ name, version }) => ({ name, version })), untrackedWorktreeFilesLeftUntouched: true };
 }
 
 export default defineWorkflow<unknown, Record<string, unknown>>({

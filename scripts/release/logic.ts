@@ -6,6 +6,18 @@ export type NoteCategory = "Added" | "Changed" | "Fixed" | "Breaking changes";
 
 export type PrepareReleaseInput = { action: "prepare"; requestOneZero?: true };
 
+export type CommandInvocation = { executable: string; shell: boolean };
+
+export function commandInvocation(command: string, platform: string): CommandInvocation {
+	const windowsNpm = command === "npm" && platform === "win32";
+
+	return { executable: windowsNpm ? "npm.cmd" : command, shell: windowsNpm };
+}
+
+export function hasTrackedWorktreeChanges(status: string): boolean {
+	return status.split("\0").filter(Boolean).some((entry) => entry.slice(0, 2) !== "??");
+}
+
 export type PackageAssessment = {
 	name: string;
 	changed: boolean;
