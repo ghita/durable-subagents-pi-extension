@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createWorkflowManager } from "@ghita-m/agent-workflows";
-import type { WorkflowBackend, WorkflowBackendRun } from "@ghita-m/agent-workflows";
+import type { WorkflowBackend, WorkflowBackendRun, WorkflowRunEvent } from "@ghita-m/agent-workflows";
 
 const directories: Array<string> = [];
 
@@ -98,7 +98,11 @@ describe("standalone @ghita-m/agent-workflows package", () => {
 		const listing = await manager.list();
 		expect(listing).toMatchObject({ state: "trusted", evaluated: true, workflows: [{ name: "standalone" }] });
 
-		const outcome = await manager.run("standalone", { topic: "test" });
+		const events: Array<WorkflowRunEvent> = [];
+		const outcome = await manager.run("standalone", { topic: "test" }, undefined, (event) => events.push(event));
+		expect(events[0]).toMatchObject({ type: "run.started", workflowName: "standalone", seq: 1 });
+		expect(events.at(-1)).toMatchObject({ type: "run.settled", status: "completed", seq: events.length });
+		expect(new Set(events.map(({ runId }) => runId)).size).toBe(1);
 		expect(outcome).toEqual({
 			workflowName: "standalone",
 			result: {

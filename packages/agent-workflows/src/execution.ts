@@ -1,4 +1,6 @@
-import type { WorkflowAgentOptions, WorkflowBackend, WorkflowBackendRun, WorkflowContext, WorkflowDefinition } from "./workflows.ts";
+import { randomUUID } from "node:crypto";
+import type { WorkflowAgentOptions, WorkflowBackend, WorkflowBackendRun, WorkflowContext, WorkflowDefinition, WorkflowRunEvent, WorkflowRunObserver } from "./workflows.ts";
+import { WORKFLOW_PROGRESS_TEXT_MAX_LENGTH } from "./workflows.ts";
 
 export type WorkflowJsonValue = null | boolean | number | string | Array<WorkflowJsonValue> | { [key: string]: WorkflowJsonValue };
 
@@ -7,9 +9,18 @@ export interface WorkflowRunOutcome {
 	result: WorkflowJsonValue | undefined;
 }
 
+type WorkflowRunEventPayload = WorkflowRunEvent extends infer Event
+	? Event extends WorkflowRunEvent ? Omit<Event, "runId" | "seq"> : never
+	: never;
+
 interface ValidatedAgentCall {
 	prompt: string;
 	options: WorkflowAgentOptions;
+}
+
+interface AgentEventOptions {
+	presetId: string;
+	label?: string;
 }
 
 /** Create the AbortError exposed when the workflow's signal has been aborted. */
@@ -36,6 +47,43 @@ function isJsonObject(value: WorkflowJsonValue): value is { [key: string]: Workf
 /** Narrow an unknown value to an object with a string `message` property. */
 function hasMessage(value: unknown): value is { message: string } {
 	return value !== null && typeof value === "object" && "message" in value && typeof value.message === "string";
+}
+
+/** Bound and sanitize display-only text without exposing control characters to observers. */
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Workflow modules are dynamically loaded and may violate the declared string API.
+function progressText(value: unknown, label: string): string {
+	if (!isString(value) || !/\S/.test(value)) {throw new TypeError(`${label} must contain non-whitespace text.`);}
+
+	const sanitized = Array.from(value, (character) => {
+		const codePoint = character.codePointAt(0) ?? 0;
+
+		return codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f) ? " " : character;
+	}).join("").trim();
+
+	if (sanitized === "") {throw new TypeError(`${label} must contain displayable text.`);}
+
+	return truncateProgressText(sanitized);
+}
+
+/** Sanitize backend-supplied metadata without letting it change workflow execution. */
+function displayText(value: string): string {
+	const sanitized = Array.from(value, (character) => {
+		const codePoint = character.codePointAt(0) ?? 0;
+
+		return codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f) ? " " : character;
+	}).join("").trim();
+
+	return sanitized === "" ? "[unavailable]" : truncateProgressText(sanitized);
+}
+
+function truncateProgressText(value: string): string {
+	return Array.from(value).slice(0, WORKFLOW_PROGRESS_TEXT_MAX_LENGTH).join("");
+}
+
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Classify unknown thrown values from workflow or backend execution.
+function hasAbortName(value: unknown): boolean {
+	// oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: Narrow an unknown thrown value before reading its error name.
+	return value !== null && typeof value === "object" && "name" in value && value.name === "AbortError";
 }
 
 /** Narrow an unknown value to an object with a string workflow failure code. */
@@ -180,6 +228,7 @@ export async function runWorkflowDefinition(options: {
 	workflowName?: string;
 	args?: unknown;
 	signal?: AbortSignal;
+	observer?: WorkflowRunObserver;
 }): Promise<WorkflowRunOutcome> {
 	const { backend, definition } = options;
 	const workflowName = options.workflowName ?? definition.name;
@@ -191,11 +240,22 @@ export async function runWorkflowDefinition(options: {
 	if (signal.aborted) {throw abortError(signal);}
 
 	const args = validateJson(options.args === undefined ? {} : options.args, "Workflow arguments");
+	const runId = randomUUID();
+	let seq = 0;
+
+	/** Assign sequence numbers centrally and isolate observer failures from workflow execution. */
+	const emit = (event: WorkflowRunEventPayload): void => {
+		if (options.observer === undefined) {return;}
+
+		try {options.observer({ ...event, runId, seq: ++seq });}
+		catch { /* Observers are best-effort and must not affect execution. */ }
+	};
 
 	const outcomes = new Map<string, Promise<string | null>>();
 	const outstanding = new Set<WorkflowBackendRun>();
 	const pendingStarts = new Set<Promise<WorkflowBackendRun>>();
 	const cancellations = new WeakMap<WorkflowBackendRun, Promise<void>>();
+	const activeAttemptCancellations = new Set<() => void>();
 
 	/** Cancel a backend handle at most once and suppress unobserved cancellation rejections. */
 	const cancelRun = (handle: WorkflowBackendRun): Promise<void> => {
@@ -212,6 +272,8 @@ export async function runWorkflowDefinition(options: {
 
 	/** Cancel accepted and still-starting runs, then surface a cancellation failure if any occurred. */
 	const cancelOutstanding = async (): Promise<void> => {
+		for (const cancelAttempt of activeAttemptCancellations) {cancelAttempt();}
+
 		const accepted = [...outstanding].map(async (handle) => {
 			try {await cancelRun(handle);}
 			finally {outstanding.delete(handle);}
@@ -235,23 +297,77 @@ export async function runWorkflowDefinition(options: {
 		if (failure !== undefined) {throw failure.reason;}
 	};
 
-	/** Start one backend run, validate its report, and track its handle for cancellation on failure or workflow cleanup. */
+	/** Track one real backend attempt, emitting exactly one lifecycle terminal status. */
 	const executeAgent = async (prompt: string, agentOptions: WorkflowAgentOptions): Promise<string | null> => {
 		if (signal.aborted) {throw abortError(signal);}
 
-		const start = Promise.resolve().then(() => backend.start(prompt, agentOptions, signal));
+		const agentId = randomUUID();
+		const eventOptions: AgentEventOptions = { presetId: displayText(agentOptions.presetId) };
+
+		if (agentOptions.label !== undefined) {eventOptions.label = displayText(agentOptions.label);}
+
+		let terminal = false;
+		let startPending = true;
+		let cleanupCancellationRequested = false;
+
+		const status = (value: "starting" | "running" | "completed" | "no_report" | "failed" | "cancelled"): void => {
+			if (terminal) {return;}
+
+			if (value === "completed" || value === "no_report" || value === "failed" || value === "cancelled") {
+				terminal = true;
+				activeAttemptCancellations.delete(cancelAttempt);
+			}
+
+			emit({ type: "agent.status", agentId, ...eventOptions, status: value });
+		};
+
+		const cancelAttempt = (): void => {
+			if (startPending) {
+				cleanupCancellationRequested = true;
+
+				return;
+			}
+
+			status("cancelled");
+		};
+
+		activeAttemptCancellations.add(cancelAttempt);
+
+		const onActivity = (activity: { message: string }): void => {
+			if (terminal) {return;}
+
+			try {emit({ type: "agent.activity", agentId, message: progressText(activity.message, "Backend activity") });}
+			catch { /* Malformed activity is ignored; activity delivery is never workflow-critical. */ }
+		};
+
+		status("starting");
+		let start: Promise<WorkflowBackendRun>;
+
+		try {start = Promise.resolve(backend.start(prompt, agentOptions, signal, onActivity));}
+		catch (error) {start = Promise.reject(error);}
+
 		pendingStarts.add(start);
 		let handle: WorkflowBackendRun | undefined;
 
 		try {
 			try {handle = await start;}
 			catch (error) {
-				if (signal.aborted) {throw abortError(signal);}
+				if (signal.aborted) {
+					status("cancelled");
+					throw abortError(signal);
+				}
 
+				status("failed");
 				throw failedStart(error);
-			} finally {pendingStarts.delete(start);}
+			} finally {
+				startPending = false;
+				pendingStarts.delete(start);
+			}
 
 			outstanding.add(handle);
+			status("running");
+
+			if (cleanupCancellationRequested) {status("cancelled");}
 
 			if (signal.aborted) {throw abortError(signal);}
 
@@ -261,17 +377,17 @@ export async function runWorkflowDefinition(options: {
 
 			if (!isReport(report)) {throw new TypeError("Workflow backend reports must be text or null.");}
 
-			if (report === null) {
-				outstanding.delete(handle);
-
-				return null;
-			}
-
 			outstanding.delete(handle);
+			status(report === null ? "no_report" : "completed");
 
 			return report;
 		} catch (error) {
-			if (signal.aborted) {throw abortError(signal);}
+			if (signal.aborted) {
+				status("cancelled");
+				throw abortError(signal);
+			}
+
+			status("failed");
 
 			if (handle !== undefined) {
 				await cancelRun(handle);
@@ -319,13 +435,45 @@ export async function runWorkflowDefinition(options: {
 		return values.map(({ value }) => value);
 	};
 
-	const context: WorkflowContext = { signal, agent, parallel };
+	const context: WorkflowContext = {
+		signal,
+		phase(title) { emit({ type: "phase", title: progressText(title, "Workflow phase") }); },
+		log(message) { emit({ type: "log", message: progressText(message, "Workflow log") }); },
+		agent,
+		parallel,
+	};
+
+	let outcome: WorkflowRunOutcome | undefined;
+	let failure: unknown;
+	let failed = false;
+	let finalStatus: "completed" | "failed" | "cancelled";
+
+	emit({ type: "run.started", workflowName: displayText(workflowName) });
 
 	try {
 		const returned: unknown = await withAbort(Promise.resolve(definition.run(args, context)), signal);
+		outcome = returned === undefined
+			? { workflowName, result: undefined }
+			: { workflowName, result: validateJson(returned, `Result from workflow "${workflowName}"`) };
+		finalStatus = "completed";
+	} catch (error) {
+		failed = true;
+		failure = error;
+		finalStatus = signal.aborted && hasAbortName(error) ? "cancelled" : "failed";
+	}
 
-		if (returned === undefined) {return { workflowName, result: undefined };}
+	try {await cancelOutstanding();}
+	catch (error) {
+		failed = true;
+		failure = error;
+		finalStatus = "failed";
+	}
 
-		return { workflowName, result: validateJson(returned, `Result from workflow "${workflowName}"`) };
-	} finally {await cancelOutstanding();}
+	emit({ type: "run.settled", status: finalStatus });
+
+	if (failed) {throw failure;}
+
+	if (outcome === undefined) {throw new Error("Workflow execution ended without an outcome.");}
+
+	return outcome;
 }
