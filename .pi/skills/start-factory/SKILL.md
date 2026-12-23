@@ -1,6 +1,6 @@
 ---
 name: start-factory
-description: Start and coordinate the repository's issue-to-PR feature factory. Use when the user wants a GitHub issue or direct task implemented, independently reviewed, and prepared for an open pull request.
+description: Start and coordinate the repository's issue-to-implementation factory. Use when the user wants a GitHub issue or direct task implemented, independently reviewed, and left on a verified local branch for the user to publish.
 ---
 
 # Start the feature factory
@@ -25,10 +25,9 @@ Do not start implementation until every item below is confirmed. If any item is 
 
 1. The **user-global** `factory-implement` agent exists and has `read`, `write`, `edit`, and `bash` tools enabled, plus Code Mode enabled. Verify the global configuration/agent definition, not merely a similarly named project-local agent or a claimed capability.
 2. The `review` agent/preset is available for an independent read-only review.
-3. The `visual-pr` skill is available and its instructions can be read.
-4. GitHub CLI/repository access supports the required read operations for this repository (including reading the selected issue, when applicable).
+3. GitHub CLI/repository access supports the required read operations for this repository (including reading the selected issue, when applicable).
 
-Do not probe, test, or request GitHub write access during preflight. The workflow must never make GitHub issue edits. The eventual visual-PR step may require its own publication authorization; if publication cannot be completed, report that rather than bypassing the required skill.
+Do not probe, test, or request GitHub write access during preflight. This workflow is local-only after read-only issue intake: never push branches/tags or create/edit GitHub issues or pull requests.
 
 ## 3. Protect the workspace and prepare the task
 
@@ -53,7 +52,7 @@ Assign implementation to a **fresh** `factory-implement` agent. Give it the user
 - the implementation agent owns fixing task-related lint failures. Fix findings in task-touched files even when they predate this change; do not hand them back to the Feature Owner or stop after labeling them pre-existing. Make scoped, maintainable fixes and rerun lint. Do not modify protected or unrelated user files, or broadly weaken/exclude lint rules just to get a green check. A narrowly scoped suppression or exclusion is acceptable only when it represents a deliberate boundary and is authorized by the task or Feature Owner;
 - if either required check still fails after task-related findings are fixed, report the exact remaining blocker and do not commit or mark the implementation complete. For failures confined to protected or out-of-scope files, stop and wait for the Feature Owner's direction rather than changing those files;
 - make a verified implementation commit using the branch-slug subject prefix;
-- not perform the independent review or publish a PR.
+- not push the task branch or tags, perform the independent review, or publish a PR.
 
 Do not ask a Foreman or owner agent to implement or supervise the implementer. Wait for the implementer's report and verify its branch, commit, status, and diff before requesting review. Check that reported verification and artifact evidence is available and matches the claims. Do not treat a reported pass as independently verified when its command, result, or required artifact cannot be inspected; rerun a critical check if practical, otherwise label it unverified and report the limitation. If the implementation cannot be safely isolated or verified, stop and report the blocker.
 
@@ -71,10 +70,10 @@ The review-fix process is bounded to **two fix rounds**:
 
 Record concise reasons for rejected findings. If any confirmed finding cannot safely be resolved, stop and ask the user for direction; never hide unresolved issues. Run relevant verification again after fixes and inspect the final status, diff, and commit list. Report checks accurately: give exact commands and outcomes, identify skipped checks and reasons, and distinguish agent-reported results from checks independently verified by the Feature Owner. Never say an unrun check passed. For generated artifacts, report their path and whether the artifact itself—not only its source/build script—was inspected or smoke-tested.
 
-## 6. Publish through visual-pr
+## 6. Leave publication to the user
 
-Only after implementation, review, and verification are complete, explicitly invoke the `visual-pr` skill by name and follow its complete instructions. Supply the issue URL (if applicable), task/implementation context, commits, review outcomes, and verification results. Do not replace or bypass that workflow with a generic PR description. Do not merge. If the visual-PR workflow cannot publish because of authentication, repository access, branch protection, or another blocker, stop and report the exact blocker; never bypass it or claim a PR exists.
+This factory must not publish the task. Do not run `git push` (including `--set-upstream`), push tags, invoke the `visual-pr` skill, or create/update a GitHub PR. Leave the verified task branch and commits local for the user to inspect and publish separately. In the final report, state that no push or PR creation was performed and give the local branch name and final commit. If the user later asks to publish, treat that as a separate request and obtain any required confirmation before performing remote writes.
 
 ## 7. Report to the user
 
-Summarize the selected issue or direct task, implementation and review-fix commits, all review outcomes (including the final review when performed), checks and results, and the open PR URL if successfully published. Include declined findings and reasons where relevant, and call out all remaining blockers or limitations. For material acceptance criteria, distinguish implemented, partial, not implemented, and unverified behavior. Name generated artifact paths and state whether each was inspected/smoke-tested. Never claim an independent review, verification, or publication that did not occur.
+Summarize the selected issue or direct task, local branch and implementation/review-fix commits, all review outcomes (including the final review when performed), checks and results, and any remaining blockers or limitations. Include declined findings and reasons where relevant. For material acceptance criteria, distinguish implemented, partial, not implemented, and unverified behavior. Name generated artifact paths and state whether each was inspected/smoke-tested. State that no branch was pushed and no PR was created. Never claim an independent review, verification, or publication that did not occur.
