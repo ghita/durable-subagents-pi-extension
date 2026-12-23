@@ -59,6 +59,7 @@
     "check:runtime-package": "npm run build:runtime && node scripts/check-runtime-package.mjs",
     "check:workflows-package": "npm run build:workflows && node scripts/check-workflows-package.mjs",
     "check:tools-package": "npm run build:tools && node scripts/check-tools-package.mjs",
+    "check:release": "npm run typecheck && npm run lint && npm test && npm run check:runtime-package && npm run check:workflows-package && npm run check:tools-package && npm pack --dry-run && git diff --check",
     "publish:tools-if-needed": "node scripts/publish-tools-if-needed.mjs",
     "publish:runtime-if-needed": "node scripts/publish-runtime-if-needed.mjs",
     "publish:workflows-if-needed": "node scripts/publish-workflows-if-needed.mjs",

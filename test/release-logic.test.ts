@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bumpVersion, commandInvocation, compareVersions, hasTrackedWorktreeChanges, parseAssessment, releaseTag, validateReleaseInput, versionSatisfiesRange } from "../scripts/release/logic.ts";
+import { commandInvocation, compareVersions, matchesReleaseStatus, parseAssessment, releaseTag, validateReleaseInput } from "../scripts/release/logic.ts";
 
 describe("release workflow policy and validation", () => {
 	it("uses the Windows npm command shell without shelling out for other executables", () => {
@@ -8,25 +8,15 @@ describe("release workflow policy and validation", () => {
 		expect(commandInvocation("git", "win32")).toEqual({ executable: "git", shell: false });
 	});
 
-	it("allows untracked-only work while detecting staged and tracked changes", () => {
-		expect(hasTrackedWorktreeChanges("?? new-file\0?? folder/file\0")).toBe(false);
-		expect(hasTrackedWorktreeChanges(" M tracked-file\0")).toBe(true);
-		expect(hasTrackedWorktreeChanges("A  staged-file\0")).toBe(true);
-		expect(hasTrackedWorktreeChanges("")).toBe(false);
-	});
-
-	it("applies patch by default, minor for substantial pre-1.0 capability or breaking changes", () => {
-		expect(bumpVersion("0.7.0", "patch")).toBe("0.7.1");
-		expect(bumpVersion("0.7.0", "substantial")).toBe("0.8.0");
-		expect(bumpVersion("0.7.0", "breaking")).toBe("0.8.0");
-		expect(bumpVersion("1.7.0", "substantial")).toBe("1.8.0");
-		expect(bumpVersion("1.7.0", "breaking")).toBe("2.0.0");
-	});
-
-	it("uses 1.0.0 only on an explicit request", () => {
-		expect(bumpVersion("0.7.3", "patch")).toBe("0.7.4");
-		expect(bumpVersion("0.7.3", "patch", true)).toBe("1.0.0");
-		expect(() => bumpVersion("1.0.0", "patch", true)).toThrow("only applies to a 0.x");
+	it("requires exactly the allowed release paths in the expected index state", () => {
+		const paths = ["CHANGELOG.md", "package.json"];
+		const edits = " M package.json\0 M CHANGELOG.md\0";
+		expect(matchesReleaseStatus(edits, paths)).toBe(true);
+		expect(matchesReleaseStatus(`${edits}?? extra file\0`, paths)).toBe(false);
+		expect(matchesReleaseStatus(" M package.json\0", paths)).toBe(false);
+		expect(matchesReleaseStatus(" D package.json\0 M CHANGELOG.md\0", paths)).toBe(false);
+		expect(matchesReleaseStatus(edits, paths, "M ")).toBe(false);
+		expect(matchesReleaseStatus("M  package.json\0M  CHANGELOG.md\0", paths, "M ")).toBe(true);
 	});
 
 	it("validates prepare and explicit post-commit publish parameters", () => {
@@ -38,36 +28,22 @@ describe("release workflow policy and validation", () => {
 		expect(() => validateReleaseInput({ action: "other" })).toThrow('action must be "prepare" or "publish"');
 	});
 
-	it("requires a complete, strict package assessment with notes only for released packages", () => {
-		const expected = [{ name: "root", root: true }, { name: "workspace", root: false }];
-
-		const report = JSON.stringify({ packages: [
-			{ name: "root", changed: true, impact: "patch", notes: [{ category: "Fixed", text: "Fix the API." }] },
-			{ name: "workspace", changed: false, impact: "none", notes: [] },
-		] });
-
-		expect(parseAssessment(report, expected)).toHaveLength(2);
-
+	it("validates one package assessment and its proposed version", () => {
+		const expected = { name: "root", root: true };
+		const report = JSON.stringify({ name: "root", changed: true, impact: "patch", targetVersion: "0.7.4", notes: [{ category: "Fixed", text: "Fix the API." }] });
+		expect(parseAssessment(report, expected)).toMatchObject({ name: "root", targetVersion: "0.7.4" });
 		expect(() => parseAssessment("not JSON", expected)).toThrow("valid JSON");
-		expect(() => parseAssessment(JSON.stringify({ packages: [{ name: "workspace", changed: false, impact: "none", notes: [] }] }), expected)).toThrow("exactly one");
-		expect(() => parseAssessment(JSON.stringify({ packages: [
-			{ name: "root", changed: false, impact: "none", notes: [] },
-			{ name: "workspace", changed: false, impact: "none", notes: [] },
-		] }), expected)).toThrow("root extension is always");
-		expect(() => parseAssessment(JSON.stringify({ packages: [
-			{ name: "root", changed: true, impact: "patch", notes: [{ category: "Added", text: "two\nlines" }] },
-			{ name: "workspace", changed: false, impact: "none", notes: [] },
-		] }), expected)).toThrow("Invalid release note");
+		expect(() => parseAssessment(JSON.stringify({ name: "other", changed: true }), expected)).toThrow("must name package");
+		expect(() => parseAssessment(JSON.stringify({ name: "root", changed: true, impact: "patch", targetVersion: "not-semver", notes: [{ category: "Fixed", text: "Fix it." }] }), expected)).toThrow("stable targetVersion");
+		expect(() => parseAssessment(JSON.stringify({ name: "root", changed: false, impact: "none", targetVersion: null, notes: [] }), expected)).toThrow("root extension is always");
+		expect(() => parseAssessment(JSON.stringify({ name: "root", changed: true, impact: "patch", targetVersion: "0.7.4", notes: [{ category: "Added", text: "two\nlines" }] }), expected)).toThrow("Invalid release note");
+		expect(parseAssessment(JSON.stringify({ name: "workspace", changed: false, impact: "none", targetVersion: null, notes: [] }), { name: "workspace", root: false }).changed).toBe(false);
 	});
 
 	it("compares stable versions numerically and formats release tags", () => {
 		expect(compareVersions("0.10.0", "0.9.9")).toBe(1);
 		expect(compareVersions("1.0.0", "1.0.0")).toBe(0);
 		expect(() => compareVersions("latest", "1.0.0")).toThrow("non-stable SemVer");
-		expect(versionSatisfiesRange("1.2.0", "^1.1.1")).toBe(true);
-		expect(versionSatisfiesRange("1.2.0", "^1.2.1")).toBe(false);
-		expect(versionSatisfiesRange("0.8.0", "^0.7.3")).toBe(false);
-		expect(versionSatisfiesRange("0.8.0", "workspace:*")).toBe(null);
 		expect(releaseTag("0.7.4")).toBe("v0.7.4");
 		expect(() => releaseTag("latest")).toThrow("Invalid release version");
 	});

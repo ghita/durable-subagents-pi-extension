@@ -14,14 +14,15 @@ export function commandInvocation(command: string, platform: string): CommandInv
 	return { executable: windowsNpm ? "npm.cmd" : command, shell: windowsNpm };
 }
 
-export function hasTrackedWorktreeChanges(status: string): boolean {
-	return status.split("\0").filter(Boolean).some((entry) => entry.slice(0, 2) !== "??");
+export function matchesReleaseStatus(status: string, paths: Array<string>, mode: " M" | "M " = " M"): boolean {
+	return JSON.stringify(status.split("\0").filter(Boolean).sort()) === JSON.stringify(paths.map((path) => `${mode} ${path}`).sort());
 }
 
 export type PackageAssessment = {
 	name: string;
 	changed: boolean;
 	impact: ReleaseImpact;
+	targetVersion: string | null;
 	notes: Array<{ category: NoteCategory; text: string }>;
 };
 
@@ -51,88 +52,45 @@ export function validateReleaseInput(input: unknown): PrepareReleaseInput | { ac
 	throw new Error('action must be "prepare" or "publish".');
 }
 
-export function bumpVersion(version: string, impact: Exclude<ReleaseImpact, "none">, requestOneZero = false): string {
-	const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version);
-
-	if (!match) {throw new Error(`Unsupported stable SemVer version: ${version}`);}
-
-	let major = Number(match[1]);
-	let minor = Number(match[2]);
-	let patch = Number(match[3]);
-
-	if (requestOneZero) {
-		if (major !== 0) {throw new Error("The explicit 1.0.0 request only applies to a 0.x root version.");}
-
-		return "1.0.0";
-	}
-
-	if (impact === "patch") {patch++;}
-	else if (impact === "substantial" || major === 0) {
-		minor++;
-		patch = 0;
-	} else {
-		major++;
-		minor = 0;
-		patch = 0;
-	}
-
-	return `${major}.${minor}.${patch}`;
-}
-
-export function parseAssessment(report: string, expected: Array<{ name: string; root: boolean }>): Array<PackageAssessment> {
+export function parseAssessment(report: string, expected: { name: string; root: boolean }): PackageAssessment {
 	let value: unknown;
 
 	try {value = JSON.parse(report);}
-	catch {throw new Error("The release analysis agent did not return valid JSON.");}
+	catch {throw new Error(`The release analysis agent for ${expected.name} did not return valid JSON.`);}
 
-	if (!value || typeof value !== "object" || Array.isArray(value) || !Array.isArray((value as { packages?: unknown }).packages)) {
-		throw new Error('Agent response must be JSON shaped as {"packages":[...]} .');
-	}
+	if (!value || typeof value !== "object" || Array.isArray(value)) {throw new Error(`Assessment for ${expected.name} must be a JSON object.`);}
 
-	const items = (value as { packages: Array<unknown> }).packages;
+	const entry = value as Record<string, unknown>;
 
-	if (items.length !== expected.length) {throw new Error("Agent response must contain exactly one assessment per publishable package.");}
+	if (entry.name !== expected.name) {throw new Error(`Assessment must name package ${expected.name}.`);}
 
-	const expectedByName = new Map(expected.map((item) => [item.name, item]));
-	const seen = new Set<string>();
+	if (typeof entry.changed !== "boolean" || !["none", "patch", "substantial", "breaking"].includes(String(entry.impact))) {throw new Error(`Invalid impact assessment for ${expected.name}.`);}
 
-	return items.map((item) => {
-		if (!item || typeof item !== "object" || Array.isArray(item)) {throw new Error("Each package assessment must be an object.");}
+	if (entry.changed === (entry.impact === "none")) {throw new Error(`Changed/impact disagreement for ${expected.name}.`);}
 
-		const entry = item as Record<string, unknown>;
+	if (entry.changed && (typeof entry.targetVersion !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(entry.targetVersion))) {throw new Error(`Changed package ${expected.name} must include a stable targetVersion.`);}
 
-		if (typeof entry.name !== "string" || !expectedByName.has(entry.name) || seen.has(entry.name)) {throw new Error("Assessment contains a missing, unknown, or duplicate package name.");}
+	if (!entry.changed && entry.targetVersion !== null) {throw new Error(`Unchanged package ${expected.name} must have targetVersion:null.`);}
 
-		seen.add(entry.name);
+	if (expected.root && !entry.changed) {throw new Error("The root extension is always part of every release.");}
 
-		if (typeof entry.changed !== "boolean" || !["none", "patch", "substantial", "breaking"].includes(String(entry.impact))) {throw new Error(`Invalid impact assessment for ${entry.name}.`);}
+	const notes = entry.notes;
 
-		if (entry.changed === (entry.impact === "none")) {throw new Error(`Changed/impact disagreement for ${entry.name}.`);}
+	if (!Array.isArray(notes) || (entry.changed && notes.length === 0) || (!entry.changed && notes.length !== 0)) {throw new Error(`Release notes must be non-empty only for changed package ${expected.name}.`);}
 
-		const notes = entry.notes;
+	const parsedNotes = notes.map((note: unknown) => {
+		if (!note || typeof note !== "object" || Array.isArray(note)) {throw new Error(`Invalid release note for ${expected.name}.`);}
 
-		if (!Array.isArray(notes) || (entry.changed && notes.length === 0) || (!entry.changed && notes.length !== 0)) {throw new Error(`Release notes must be non-empty only for changed package ${entry.name}.`);}
+		const row = note as Record<string, unknown>;
 
-		const parsedNotes = notes.map((note: unknown) => {
-			if (!note || typeof note !== "object" || Array.isArray(note)) {throw new Error(`Invalid release note for ${entry.name}.`);}
+		if (!["Added", "Changed", "Fixed", "Breaking changes"].includes(String(row.category)) || typeof row.text !== "string" || !row.text.trim() || /[\r\n]/.test(row.text)) {
+			throw new Error(`Invalid release note for ${expected.name}.`);
+		}
 
-			const row = note as Record<string, unknown>;
-
-			if (!["Added", "Changed", "Fixed", "Breaking changes"].includes(String(row.category)) || typeof row.text !== "string" || !row.text.trim() || /[\r\n]/.test(row.text)) {
-				throw new Error(`Invalid release note for ${entry.name}.`);
-			}
-
-			return { category: row.category as NoteCategory, text: row.text.trim() };
-		});
-
-		const meta = expectedByName.get(entry.name);
-
-		if (!meta) {throw new Error(`Unexpected package ${entry.name}.`);}
-
-		if (meta.root && !entry.changed) {throw new Error("The root extension is always part of every release.");}
-
-		return { name: entry.name, changed: entry.changed, impact: entry.impact as ReleaseImpact, notes: parsedNotes };
+		return { category: row.category as NoteCategory, text: row.text.trim() };
 	});
+
+	return { name: expected.name, changed: entry.changed, impact: entry.impact as ReleaseImpact, targetVersion: entry.targetVersion as string | null, notes: parsedNotes };
 }
 
 export function compareVersions(left: string, right: string): number {
@@ -148,34 +106,6 @@ export function compareVersions(left: string, right: string): number {
 	}
 
 	return 0;
-}
-
-export function versionSatisfiesRange(version: string, range: string): boolean | null {
-	if (range === "*" || range === "latest") {return true;}
-
-	const exact = /^(\^|~|>=)?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(range);
-
-	if (!exact) {return null;}
-
-	const operator = exact[1] ?? "=";
-	const base = `${exact[2]}.${exact[3]}.${exact[4]}`;
-	const comparison = compareVersions(version, base);
-
-	if (operator === "=") {return comparison === 0;}
-
-	if (operator === ">=") {return comparison >= 0;}
-
-	const major = Number(exact[2]);
-	const minor = Number(exact[3]);
-	const patch = Number(exact[4]);
-	let upper: string;
-
-	if (operator === "~") {upper = `${major}.${minor + 1}.0`;}
-	else if (major > 0) {upper = `${major + 1}.0.0`;}
-	else if (minor > 0) {upper = `0.${minor + 1}.0`;}
-	else {upper = `0.0.${patch + 1}`;}
-
-	return comparison >= 0 && compareVersions(version, upper) < 0;
 }
 
 export function releaseTag(version: string): string {

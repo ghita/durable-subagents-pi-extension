@@ -45,26 +45,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Lint
-        run: npm run lint
-
-      - name: Run tests
-        run: npm test
-
-      - name: Verify the runtime package tarball and import
-        run: npm run check:runtime-package
-
-      - name: Clean-install and smoke test the standalone workflow package
-        run: npm run check:workflows-package
-
-      - name: Verify the public tools package tarball and import
-        run: npm run check:tools-package
-
-      - name: Validate extension package contents
-        run: npm pack --dry-run
+      - name: Run release checks
+        run: npm run check:release
 
       - name: Publish runtime if its exact version is missing from npm
         run: node scripts/publish-runtime-if-needed.mjs
