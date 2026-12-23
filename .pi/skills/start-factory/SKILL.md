@@ -46,13 +46,16 @@ Assign implementation to a **fresh** `factory-implement` agent. Give it the user
 - read repository instructions and trace the relevant implementation before editing;
 - preserve pre-existing changes and limit edits/staging/commits to task files;
 - add or update appropriate tests, run relevant checks, and inspect its diff;
+- report verification as evidence, not just a success claim: for each check give the exact command, pass/fail result, and relevant count or concise outcome; identify checks not run and why, and distinguish targeted checks from full-suite checks. Redact secrets and sensitive values from commands and output;
+- for non-trivial tasks, map each acceptance criterion to implementation evidence (file/path and relevant symbol or line) and verification evidence; mark criteria `implemented`, `partial`, `not implemented`, or `unverified` rather than implying code presence proves runtime behavior;
+- for tasks that produce packages, binaries, generated files, or other artifacts, report the exact artifact path, the relevant input(s), and the build/smoke-check command and result. When safe and permitted, keep outputs needed for owner/reviewer verification available until that verification is complete, preferably outside the source tree. Do not retain or expose secrets or sensitive data. If no artifact was produced or checked, say so explicitly;
 - before marking implementation complete or creating the implementation commit, run both `npm run typecheck` and `npm run lint`;
 - the implementation agent owns fixing task-related lint failures. Fix findings in task-touched files even when they predate this change; do not hand them back to the Feature Owner or stop after labeling them pre-existing. Make scoped, maintainable fixes and rerun lint. Do not modify protected or unrelated user files, or broadly weaken/exclude lint rules just to get a green check. A narrowly scoped suppression or exclusion is acceptable only when it represents a deliberate boundary and is authorized by the task or Feature Owner;
 - if either required check still fails after task-related findings are fixed, report the exact remaining blocker and do not commit or mark the implementation complete. For failures confined to protected or out-of-scope files, stop and wait for the Feature Owner's direction rather than changing those files;
 - make a verified implementation commit using the branch-slug subject prefix;
 - not perform the independent review or publish a PR.
 
-Do not ask a Foreman or owner agent to implement or supervise the implementer. Wait for the implementer's report and verify its branch, commit, status, and diff before requesting review. If the implementation cannot be safely isolated or verified, stop and report the blocker.
+Do not ask a Foreman or owner agent to implement or supervise the implementer. Wait for the implementer's report and verify its branch, commit, status, and diff before requesting review. Check that reported verification and artifact evidence is available and matches the claims. Do not treat a reported pass as independently verified when its command, result, or required artifact cannot be inspected; rerun a critical check if practical, otherwise label it unverified and report the limitation. If the implementation cannot be safely isolated or verified, stop and report the blocker.
 
 ## 5. Independent review and bounded fixes
 
@@ -66,7 +69,7 @@ The review-fix process is bounded to **two fix rounds**:
 2. If confirmed fixes are made, ask the **same reviewer** to review the updated diff (review 2). If that review produces no confirmed fixes, finish the review cycle.
 3. If review 2 produces confirmed findings, send them to the same implementer for the second and final fix round. After those fixes, ask the same reviewer for a final review (review 3). If the final review finds confirmed issues, stop and report them for user direction; do not start a third fix round.
 
-Record concise reasons for rejected findings. If any confirmed finding cannot safely be resolved, stop and ask the user for direction; never hide unresolved issues. Run relevant verification again after fixes and inspect the final status, diff, and commit list. Report checks accurately; never say an unrun check passed.
+Record concise reasons for rejected findings. If any confirmed finding cannot safely be resolved, stop and ask the user for direction; never hide unresolved issues. Run relevant verification again after fixes and inspect the final status, diff, and commit list. Report checks accurately: give exact commands and outcomes, identify skipped checks and reasons, and distinguish agent-reported results from checks independently verified by the Feature Owner. Never say an unrun check passed. For generated artifacts, report their path and whether the artifact itself—not only its source/build script—was inspected or smoke-tested.
 
 ## 6. Publish through visual-pr
 
@@ -74,4 +77,4 @@ Only after implementation, review, and verification are complete, explicitly inv
 
 ## 7. Report to the user
 
-Summarize the selected issue or direct task, implementation and review-fix commits, all review outcomes (including the final review when performed), checks and results, and the open PR URL if successfully published. Include declined findings and reasons where relevant, and call out all remaining blockers or limitations. Never claim an independent review or publication that did not occur.
+Summarize the selected issue or direct task, implementation and review-fix commits, all review outcomes (including the final review when performed), checks and results, and the open PR URL if successfully published. Include declined findings and reasons where relevant, and call out all remaining blockers or limitations. For material acceptance criteria, distinguish implemented, partial, not implemented, and unverified behavior. Name generated artifact paths and state whether each was inspected/smoke-tested. Never claim an independent review, verification, or publication that did not occur.
