@@ -23,6 +23,7 @@ import {
 	parseWorkflowRunArguments,
 } from "./workflows/index.ts";
 import { createDurableWorkflowBackend } from "./workflows/durable-adapter.ts";
+import type { WorkflowRunObserver } from "@ghita-m/agent-workflows";
 
 export interface DurableSubagentsContext {
 	mode: ExtensionContext["mode"];
@@ -348,8 +349,14 @@ export default async function durableSubagents(
 	dependencies: DurableSubagentsDependencies = defaultDependencies,
 ): Promise<void> {
 	const workflowAgentDirectory = getAgentDir();
-	registerProjectWorkflowTool(pi, async (workflowName, args, signal, context) => {
+	registerProjectWorkflowTool(pi, async (workflowName, args, signal, context, toolObserver) => {
 		const runtime = await getRuntime(pi, context, dependencies);
+		const workflowFooter = activeFooter?.runtime === runtime ? activeFooter.controller : undefined;
+
+		const observer: WorkflowRunObserver = (event) => {
+			workflowFooter?.workflowEvent(event);
+			toolObserver?.(event);
+		};
 
 		return runAvailableWorkflow({
 			cwd: context.cwd,
@@ -359,6 +366,7 @@ export default async function durableSubagents(
 			workflowName,
 			args: args === undefined ? {} : args,
 			signal,
+			observer,
 		});
 	});
 	// Loading at extension initialization makes the preset view stable until Pi reloads this extension.
@@ -408,41 +416,14 @@ export default async function durableSubagents(
 						const runtime = await getRuntime(pi, context, dependencies);
 						const rawArguments = workflowArgs.slice(3).trim();
 						const { workflowName } = parseWorkflowRunArguments(rawArguments);
-						const statusKey = "durable-subagents-workflow";
-						const frames = ["|", "/", "-", "\\"];
-						const startedAt = Date.now();
-						let frame = 0;
-						let statusReportingFailed = false;
-
-						const reportProgress = () => {
-							if (context.mode !== "tui" || statusReportingFailed) {return;}
-
-							try {
-								context.ui.setStatus(statusKey, `Workflow ${workflowName} ${frames[frame % frames.length]} ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
-								frame += 1;
-							} catch {
-								statusReportingFailed = true;
-							}
-						};
-
-						reportProgress();
+						const workflowFooter = activeFooter?.runtime === runtime ? activeFooter.controller : undefined;
+						const observer: WorkflowRunObserver = (event) => workflowFooter?.workflowEvent(event);
 
 						if (context.mode === "tui") {context.ui.notify(`Workflow "${workflowName}" started; progress is shown in the footer.`, "info");}
 
-						const progressTimer = context.mode !== "tui" || statusReportingFailed ? undefined : setInterval(reportProgress, 200);
-
-						try {
-							return await runWorkflowCommand(rawArguments, context, workflowAgentDirectory, {
-								backend: createDurableWorkflowBackend(runtime.service),
-							});
-						} finally {
-							if (progressTimer !== undefined) {clearInterval(progressTimer);}
-
-							if (context.mode === "tui" && !statusReportingFailed) {
-								try {context.ui.setStatus(statusKey, undefined);}
-								catch { /* Status cleanup must not change the workflow outcome. */ }
-							}
-						}
+						return runWorkflowCommand(rawArguments, { ...context, observer }, workflowAgentDirectory, {
+							backend: createDurableWorkflowBackend(runtime.service),
+						});
 					}
 
 					return handleProjectWorkflows(command.args, context, workflowAgentDirectory);

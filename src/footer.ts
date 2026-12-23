@@ -2,6 +2,7 @@ import { relative, resolve, sep } from "node:path";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentFooterSummary } from "./agent-service.ts";
+import type { WorkflowRunEvent } from "@ghita-m/agent-workflows";
 import { Type } from "typebox";
 import type { Static } from "typebox";
 import { Value } from "typebox/value";
@@ -9,6 +10,8 @@ import { Value } from "typebox/value";
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const FOOTER_REFRESH_MS = 1000;
 const FOOTER_HIDE_DELAY_MS = 3000;
+const WORKFLOW_SETTLEMENT_DISPLAY_MS = 3000;
+const WORKFLOW_AGENT_SETTLEMENT_DISPLAY_MS = 3000;
 
 interface FooterUsage {
 	input?: number;
@@ -74,6 +77,235 @@ export interface AgentFooterContext {
 
 export interface AgentFooterService {
 	footerSummaries(alwaysOn: boolean): Promise<Array<AgentFooterSummary>>;
+}
+
+export interface WorkflowFooterAgent {
+	label: string;
+	status: "starting" | "running" | "completed" | "no_report" | "failed" | "cancelled";
+	activity?: string;
+}
+
+export interface WorkflowFooterRun {
+	runId: string;
+	workflowName: string;
+	phase?: string;
+	latestLog?: string;
+	agents: Map<string, WorkflowFooterAgent>;
+	settled?: "completed" | "failed" | "cancelled";
+}
+
+/** Keep invocation-scoped workflow state independent and briefly retain settlements. */
+export class WorkflowProgressTracker {
+	readonly #runs = new Map<string, WorkflowFooterRun>();
+	readonly #timers = new Map<string, ReturnType<typeof setTimeout>>();
+	readonly #agentTimers = new Map<string, Map<string, ReturnType<typeof setTimeout>>>();
+	readonly #onChange: () => void;
+	#disposed = false;
+
+	constructor(onChange: () => void = () => undefined) { this.#onChange = onChange; }
+
+	get runs(): ReadonlyArray<WorkflowFooterRun> { return [...this.#runs.values()]; }
+
+	get hasRuns(): boolean { return this.#runs.size > 0; }
+
+	apply(event: WorkflowRunEvent): void {
+		if (this.#disposed) {return;}
+
+		let run = this.#runs.get(event.runId);
+
+		if (event.type === "run.started") {
+			if (run === undefined) {
+				run = { runId: event.runId, workflowName: event.workflowName, phase: "Starting", agents: new Map() };
+				this.#runs.set(event.runId, run);
+			}
+		} else {
+			if (run === undefined || run.settled !== undefined) {return;}
+
+			if (event.type === "phase") {run.phase = event.title;}
+			else if (event.type === "log") {run.latestLog = event.message;}
+			else if (event.type === "agent.status") {
+				const agent = run.agents.get(event.agentId) ?? { label: event.label ?? event.presetId, status: event.status };
+				agent.label = event.label ?? agent.label;
+				agent.status = event.status;
+				run.agents.set(event.agentId, agent);
+
+				if (event.status === "starting" || event.status === "running") {this.#clearAgentTimer(event.runId, event.agentId);}
+				else {this.#scheduleAgentRemoval(event.runId, event.agentId, event.status);}
+			} else if (event.type === "agent.activity") {
+				const agent = run.agents.get(event.agentId);
+
+				if (agent !== undefined) {agent.activity = event.message;}
+			} else {
+				run.settled = event.status;
+
+				const timer = setTimeout(() => {
+					this.#timers.delete(event.runId);
+					this.#clearAgentTimers(event.runId);
+					this.#runs.delete(event.runId);
+					this.#onChange();
+				}, WORKFLOW_SETTLEMENT_DISPLAY_MS);
+
+				this.#timers.set(event.runId, timer);
+			}
+		}
+
+		this.#onChange();
+	}
+
+	dispose(): void {
+		if (this.#disposed) {return;}
+
+		this.#disposed = true;
+
+		for (const timer of this.#timers.values()) {clearTimeout(timer);}
+
+		this.#timers.clear();
+
+		for (const runId of this.#agentTimers.keys()) {this.#clearAgentTimers(runId);}
+
+		this.#runs.clear();
+	}
+
+	/** Remove a terminal agent row after the display grace period if its status has not changed. */
+	#scheduleAgentRemoval(runId: string, agentId: string, status: WorkflowFooterAgent["status"]): void {
+		this.#clearAgentTimer(runId, agentId);
+
+		let timers = this.#agentTimers.get(runId);
+
+		if (timers === undefined) {
+			timers = new Map();
+			this.#agentTimers.set(runId, timers);
+		}
+
+		const timer = setTimeout(() => {
+			if (timers.get(agentId) !== timer) {return;}
+
+			timers.delete(agentId);
+
+			if (timers.size === 0) {this.#agentTimers.delete(runId);}
+
+			const agent = this.#runs.get(runId)?.agents.get(agentId);
+
+			if (agent?.status === status) {
+				this.#runs.get(runId)?.agents.delete(agentId);
+				this.#onChange();
+			}
+		}, WORKFLOW_AGENT_SETTLEMENT_DISPLAY_MS);
+
+		timers.set(agentId, timer);
+	}
+
+	/** Cancel one agent's pending removal timer, dropping the run's timer bucket when empty. */
+	#clearAgentTimer(runId: string, agentId: string): void {
+		const timers = this.#agentTimers.get(runId);
+		const timer = timers?.get(agentId);
+
+		if (timer !== undefined) {
+			clearTimeout(timer);
+			timers?.delete(agentId);
+
+			if (timers?.size === 0) {this.#agentTimers.delete(runId);}
+		}
+	}
+
+	/** Cancel all pending agent-removal timers associated with a workflow run. */
+	#clearAgentTimers(runId: string): void {
+		const timers = this.#agentTimers.get(runId);
+
+		if (timers === undefined) {return;}
+
+		for (const timer of timers.values()) {clearTimeout(timer);}
+
+		this.#agentTimers.delete(runId);
+	}
+}
+
+function sanitizeWorkflowFooterText(text: string): string {
+	let output = "";
+
+	for (let index = 0; index < text.length;) {
+		const code = text.codePointAt(index) ?? 0;
+		const character = String.fromCodePoint(code);
+
+		if (code === 0x1b || code === 0x9b || code === 0x9d) {
+			const csi = code === 0x9b || (code === 0x1b && text[index + 1] === "[");
+			const osc = code === 0x9d || (code === 0x1b && text[index + 1] === "]");
+			index += code === 0x1b && (csi || osc) ? 2 : character.length;
+
+			if (csi) {
+				while (index < text.length) {
+					const next = text.codePointAt(index) ?? 0;
+					index += String.fromCodePoint(next).length;
+
+					if (next >= 0x40 && next <= 0x7e) {break;}
+				}
+			} else if (osc) {
+				while (index < text.length) {
+					const next = text.codePointAt(index) ?? 0;
+					index += String.fromCodePoint(next).length;
+
+					if (next === 0x07 || next === 0x9c || (next === 0x1b && text[index] === "\\")) {
+						if (next === 0x1b) {index += 1;}
+
+						break;
+					}
+				}
+			} else if (code === 0x1b && index < text.length) {index += 1;}
+
+			continue;
+		}
+
+		output += code <= 0x1f || (code >= 0x7f && code <= 0x9f) ? " " : character;
+		index += character.length;
+	}
+
+	return output.replaceAll(/\s+/g, " ").trim();
+}
+
+/** Render only observer-provided workflow metadata; never prompts, reports, or tool I/O. */
+export function renderWorkflowProgressLines(runs: ReadonlyArray<WorkflowFooterRun>, width: number): Array<string> {
+	if (width <= 0) {return [];}
+
+	const clip = (text: string): string => sanitizeWorkflowFooterText(truncateToWidth(sanitizeWorkflowFooterText(text), width, "…"));
+	const lines: Array<string> = [];
+
+	for (const run of runs) {
+		const icon = run.settled === "completed" ? "✓" : run.settled === "failed" ? "✗" : run.settled === "cancelled" ? "⊘" : "◌";
+		const heading = `${icon} Workflow ${run.workflowName}`;
+		const detail = run.settled ?? run.phase;
+		const combinedHeading = detail === undefined ? heading : `${heading} · ${detail}`;
+
+		if (visibleWidth(sanitizeWorkflowFooterText(combinedHeading)) <= width) {lines.push(clip(combinedHeading));}
+		else {
+			lines.push(clip(heading));
+
+			if (detail !== undefined) {lines.push(clip(`  ${detail}`));}
+		}
+
+		if (run.latestLog !== undefined) {lines.push(clip(`  note: ${run.latestLog}`));}
+
+		const agents = [...run.agents.values()];
+		const activeAgents = agents.filter(({ status }) => status === "starting" || status === "running");
+		const settledAgents = agents.filter(({ status }) => status !== "starting" && status !== "running");
+		const remainingSlots = Math.max(0, 3 - activeAgents.length);
+		const visibleSettledAgents = remainingSlots > 0 ? settledAgents.slice(-remainingSlots) : [];
+		const visibleAgents = new Set([...activeAgents, ...visibleSettledAgents]);
+		const visible = agents.filter((agent) => visibleAgents.has(agent));
+
+		for (const agent of visible) {
+			const parts = [`  ↳ ${agent.label}`, agent.status];
+
+			if (agent.activity !== undefined) {parts.push(agent.activity);}
+
+			lines.push(clip(parts.join(" · ")));
+		}
+
+		const omittedSettledCount = settledAgents.length - visibleSettledAgents.length;
+
+		if (omittedSettledCount > 0) {lines.push(clip(`  ↳ ${omittedSettledCount} other agents`));}
+	}
+
+	return lines;
 }
 
 type FooterTui = Parameters<FooterFactory>[0];
@@ -379,6 +611,7 @@ export class AgentFooterController {
 	#tui: FooterTui | undefined;
 	#alwaysOn: boolean;
 	#refreshFailureLogged = false;
+	readonly #workflowProgress = new WorkflowProgressTracker(() => this.#workflowProgressChanged());
 
 	constructor(
 		private readonly context: AgentFooterContext,
@@ -414,10 +647,15 @@ export class AgentFooterController {
 		this.wake();
 	}
 
+	workflowEvent(event: WorkflowRunEvent): void {
+		this.#workflowProgress.apply(event);
+	}
+
 	dispose(): void {
 		if (this.#disposed) {return;}
 
 		this.#disposed = true;
+		this.#workflowProgress.dispose();
 
 		if (this.#timer !== undefined) {clearTimeout(this.#timer);}
 
@@ -455,7 +693,7 @@ export class AgentFooterController {
 					this.#spinnerFrame = (this.#spinnerFrame + 1) % SPINNER_FRAMES.length;
 				}
 
-				if (agents.length > 0 || this.#alwaysOn) {
+				if (agents.length > 0 || this.#alwaysOn || this.#workflowProgress.hasRuns) {
 					if (!this.#installed) {this.#installFooter();}
 					else {this.#tui?.requestRender();}
 				} else {
@@ -483,17 +721,27 @@ export class AgentFooterController {
 				this.#timer = undefined;
 				void this.#refresh();
 			}, FOOTER_REFRESH_MS);
-		} else if (this.#installed && !this.#alwaysOn) {
+		} else if (this.#installed && !this.#alwaysOn && !this.#workflowProgress.hasRuns) {
 			this.#timer = setTimeout(() => {
 				this.#timer = undefined;
 
-				if (this.#disposed || this.#agents.length > 0) {return;}
+				if (this.#disposed || this.#agents.length > 0 || this.#workflowProgress.hasRuns) {return;}
 
 				this.context.ui.setFooter(undefined);
 				this.#installed = false;
 				this.#tui = undefined;
 			}, FOOTER_HIDE_DELAY_MS);
 		}
+	}
+
+	#workflowProgressChanged(): void {
+		if (this.#disposed) {return;}
+
+		if (this.#workflowProgress.hasRuns && !this.#installed) {this.#installFooter();}
+
+		this.#tui?.requestRender();
+
+		if (!this.#workflowProgress.hasRuns) {this.wake();}
 	}
 
 	#installFooter(): void {
@@ -510,6 +758,7 @@ export class AgentFooterController {
 				},
 				render: (width: number) => {
 					const defaultLines = getParentFooterLines(this.context, theme, footerData, width);
+					const workflowLines = renderWorkflowProgressLines(this.#workflowProgress.runs, width);
 					const statusLines = renderAgentFooterLines(this.#agents, width, this.#spinnerFrame, false, theme);
 					const leaveRoom = 6;
 					const canShowTasks = tui.terminal.rows >= defaultLines.length + statusLines.length + this.#agents.length + leaveRoom;
@@ -518,7 +767,7 @@ export class AgentFooterController {
 						? renderAgentFooterLines(this.#agents, width, this.#spinnerFrame, true, theme)
 						: statusLines;
 
-					return [...agentLines, ...defaultLines];
+					return [...workflowLines, ...agentLines, ...defaultLines];
 				},
 			};
 		});
