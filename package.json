@@ -48,24 +48,26 @@
     ]
   },
   "scripts": {
-    "build": "npm run build:runtime && npm run build:workflows && npm run build:tools && tsc --noEmit",
+    "build": "npm run build:runtime && npm run build:workflows && npm run build:tools && node scripts/typecheck.mjs",
     "build:tools": "npm --workspace packages/pi-durable-tools run build",
     "build:runtime": "npm --workspace packages/pi-durable-subagents run build",
     "build:workflows": "npm --workspace packages/agent-workflows run build",
     "test": "npm run build:runtime && npm run build:workflows && npm run build:tools && vitest run",
     "test:watch": "npm run build:runtime && npm run build:workflows && npm run build:tools && vitest",
-    "typecheck": "npm run build:runtime && npm run build:workflows && npm run build:tools && tsc --noEmit",
+    "typecheck": "npm run build:runtime && npm run build:workflows && npm run build:tools && node scripts/typecheck.mjs",
     "lint": "oxlint",
     "check:runtime-package": "npm run build:runtime && node scripts/check-runtime-package.mjs",
     "check:workflows-package": "npm run build:workflows && node scripts/check-workflows-package.mjs",
     "check:tools-package": "npm run build:tools && node scripts/check-tools-package.mjs",
-    "check:release": "npm run typecheck && npm run lint && npm test && npm run check:runtime-package && npm run check:workflows-package && npm run check:tools-package && npm pack --dry-run && git diff --check",
+    "check:release": "npm run check && npm test && npm run check:runtime-package && npm run check:workflows-package && npm run check:tools-package && npm pack --dry-run && git diff --check",
     "publish:tools-if-needed": "node scripts/publish-tools-if-needed.mjs",
     "publish:runtime-if-needed": "node scripts/publish-runtime-if-needed.mjs",
     "publish:workflows-if-needed": "node scripts/publish-workflows-if-needed.mjs",
     "publish:extension-if-needed": "node scripts/publish-extension-if-needed.mjs",
     "smoke:published-npm": "node scripts/published-npm-smoke.mjs",
-    "test:model-bridge": "node --experimental-strip-types test/model-bridge-smoke.ts"
+    "test:model-bridge": "node --experimental-strip-types test/model-bridge-smoke.ts",
+    "clean": "npm run clean --workspaces --if-present",
+    "check": "node scripts/check.mjs"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
@@ -77,11 +79,11 @@
     "@earendil-works/pi-ai": "^1.8.0",
     "@earendil-works/pi-coding-agent": "^1.8.0",
     "@oxlint/plugins": "^1.96.0",
-    "@types/node": "^22.19.19", 
+    "@types/node": "22.20.5",
     "oxlint": "^1.96.0",
     "tsrs": "^7.1.0-beta.tsrs9",
     "typebox": "^1.4.7",
-    "typescript": "^6.0.3",
+    "typescript": "7.1.2",
     "vitest": "^4.1.12"
   },
   "dependencies": {

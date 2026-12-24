@@ -29,11 +29,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck and build declarations
-        run: npm run typecheck
-
-      - name: Lint
-        run: npm run lint
+      - name: Run monorepo checks
+        run: npm run check
 
       - name: Run tests
         run: npm test
