@@ -6,6 +6,7 @@ const root = process.cwd();
 
 const steps = [
 	["pinned deps", process.execPath, ["scripts/check-pinned-deps.mjs"]],
+	["runtime deps", process.execPath, ["scripts/check-runtime-deps.mjs"]],
 	["typecheck", process.execPath, ["scripts/typecheck.mjs"]],
 	["lint", process.execPath, [join(root, "node_modules", "oxlint", "bin", "oxlint")]],
 ];

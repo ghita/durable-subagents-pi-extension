@@ -56,6 +56,7 @@
     "test:watch": "npm run build:runtime && npm run build:workflows && npm run build:tools && vitest",
     "typecheck": "npm run build:runtime && npm run build:workflows && npm run build:tools && node scripts/typecheck.mjs",
     "lint": "oxlint",
+    "check:runtime-deps": "node scripts/check-runtime-deps.mjs",
     "check:runtime-package": "npm run build:runtime && node scripts/check-runtime-package.mjs",
     "check:workflows-package": "npm run build:workflows && node scripts/check-workflows-package.mjs",
     "check:tools-package": "npm run build:tools && node scripts/check-tools-package.mjs",
@@ -70,8 +71,10 @@
     "check": "node scripts/check.mjs"
   },
   "peerDependencies": {
+    "@earendil-works/chord": "*",
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
     "typebox": "*"
   },
   "devDependencies": {
