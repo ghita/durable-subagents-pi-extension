@@ -57,7 +57,7 @@
 ## Build and Validation
 
 - After code changes, run `npm run check`.
-- It performs pinned-dependency validation, incremental root typechecking, and linting.
+- It performs pinned-dependency validation, incremental root typechecking across the extension and workspace sources, and linting.
 - Run `npm run build` when work needs rebuilt `dist/` output.
 - Normal workspace builds should not clean output; package clean operations belong in publish/check scripts.
 - Run the narrowest relevant tests for behavior or regression changes.

@@ -6,9 +6,22 @@
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "esModuleInterop": true,
     "allowImportingTsExtensions": true,
-    "types": ["node", "vitest/globals"]
+    "types": ["node", "vitest/globals"],
+    "paths": {
+      "@ghita-m/agent-workflows": ["./packages/agent-workflows/src/index.ts"],
+      "@ghita-m/pi-durable-subagents": ["./packages/pi-durable-subagents/src/index.ts"],
+      "@ghita-m/pi-durable-tools": ["./packages/pi-durable-tools/src/index.ts"]
+    }
   },
-  "include": ["src/**/*.ts", "examples/workflows/**/*.ts", "packages/agent-workflows/src/**/*.ts", "packages/pi-durable-tools/src/**/*.ts", "test/**/*.ts", "vitest.config.ts"]
+  "include": [
+    "src/**/*.ts",
+    "examples/workflows/**/*.ts",
+    "packages/agent-workflows/src/**/*.ts",
+    "packages/pi-durable-subagents/src/**/*.ts",
+    "packages/pi-durable-tools/src/**/*.ts",
+    "test/**/*.ts",
+    "vitest.config.ts"
+  ],
+  "exclude": ["**/dist/**", "**/node_modules/**"]
 }
