@@ -1,12 +1,13 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createRegistry, Harness } from '@earendil-works/pi-durable';
-import type { AgentChange, Conversation, Extension, HarnessOptions, HarnessSettings, ModelRef, Storage } from '@earendil-works/pi-durable';
+import type { AgentChange, Conversation, Extension, Registry, TaskId, HarnessOptions, HarnessSettings, ModelRef, Storage } from '@earendil-works/pi-durable';
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { ManagedAgentService } from "./service.ts";
-import { SubagentTasksExtension } from "./tasks.ts";
+import { AgentReporter, SubagentTasksExtension } from "./tasks.ts";
 import { MANAGED_AGENTS_DOCUMENT_VERSION, ManagedAgentsDoc } from "./state.ts";
+import { createSubmissionExtension, missingSubmissionRegistration, releaseSubmissionRegistration, stripInheritedSubmissionExtensions, hasSubmissionRegistration, WorkflowSubmissionDoc, WORKFLOW_SUBMISSION_PREFIX } from "./submissions.ts";
 
 /** Configuration for opening a managed-agent runtime. */
 export interface OpenManagedAgentRuntimeOptions {
@@ -103,6 +104,28 @@ async function rejectLegacyDocument(storage: Storage, rootId: Conversation["id"]
 	}
 }
 
+/** Restore only unfinished reporters, with no scheduler-driving calls until all registrations exist. */
+async function restoreSubmissionRegistrations(harness: ManagedAgentRuntime["harness"], registry: Registry): Promise<Array<{ extension: Extension; taskId: TaskId }>> {
+	const inspection = await harness.inspect(BACKGROUND_CONTEXT);
+	const restored: Array<{ extension: Extension; taskId: TaskId }> = [];
+
+	for (const { record } of inspection.tasks) {
+		if (record.kind !== AgentReporter.definition.name || !hasSubmissionRegistration(record.input)) {continue;}
+
+		const { conversationId, submissionRegistration: registration } = record.input;
+		const state = await harness.snapshot(WorkflowSubmissionDoc, conversationId, BACKGROUND_CONTEXT);
+
+		if (state?.registration !== registration || state.parameters === null
+			|| !registration.startsWith(WORKFLOW_SUBMISSION_PREFIX) || registry.snapshot().extension(registration) !== undefined) {throw missingSubmissionRegistration(registration);}
+
+		const { extension } = createSubmissionExtension(conversationId, registration, state.parameters);
+		registry.install(extension);
+		restored.push({ extension, taskId: record.id });
+	}
+
+	return restored;
+}
+
 /**
  * Open a Node.js managed-agent runtime backed by Durable.
  *
@@ -131,28 +154,20 @@ export async function openManagedAgentRuntime(options: OpenManagedAgentRuntimeOp
 		const seen = new Set([CodingTools.name, codeMode.name, SubagentTasksExtension.name]);
 
 		for (const extension of options.extensions ?? []) {
-			if (seen.has(extension.name)) {throw new Error(`Additional Durable extension name "${extension.name}" is reserved or duplicated.`);}
+			if (seen.has(extension.name) || extension.name.startsWith(WORKFLOW_SUBMISSION_PREFIX)) {throw new Error(`Additional Durable extension name "${extension.name}" is reserved or duplicated.`);}
 
 			seen.add(extension.name);
 			registry.install(extension);
 		}
 
-		if (options.telemetry === undefined) {
-			harness = await Harness.open(storage, {
-				models: options.models,
-				registry,
-				settings: { ...options.settings, extensions: [CodingTools] },
-				env: options.env,
-			}, BACKGROUND_CONTEXT);
-		} else {
-			harness = await Harness.open(storage, {
-				models: options.models,
-				registry,
-				telemetry: options.telemetry,
-				settings: { ...options.settings, extensions: [CodingTools] },
-				env: options.env,
-			}, BACKGROUND_CONTEXT);
-		}
+		harness = await Harness.open(storage, {
+			models: options.models,
+			registry,
+			telemetry: options.telemetry,
+			settings: { ...options.settings, extensions: [CodingTools] },
+			env: options.env,
+			conversationCreated: (tx, conversation) => stripInheritedSubmissionExtensions(tx, conversation.id),
+		}, BACKGROUND_CONTEXT);
 
 		const rootAgent: AgentChange = {
 			...(options.rootAgent ?? {}),
@@ -164,13 +179,16 @@ export async function openManagedAgentRuntime(options: OpenManagedAgentRuntimeOp
 		await root.commit(async (tx) => { await tx.doc(ManagedAgentsDoc, root.id); }, BACKGROUND_CONTEXT);
 
 		const service = new ManagedAgentService({
-			harness, root, cwd: options.cwd, models: options.models, telemetry: options.telemetry,
+			harness, root, registry, cwd: options.cwd, models: options.models, telemetry: options.telemetry,
 		});
 
 		const openedHarness = harness;
 		const runtimeSandbox = sandbox;
 
+		const restored = await restoreSubmissionRegistrations(harness, registry);
 		harness.resume();
+
+		for (const { extension, taskId } of restored) {releaseSubmissionRegistration(harness, registry, extension, taskId);}
 
 		return {
 			service, harness, root,

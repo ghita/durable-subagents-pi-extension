@@ -159,6 +159,7 @@ export async function openManagedSessionRuntime(
 		const service = new AgentService({
 			harness: managedDurable.harness,
 			root: managedDurable.root,
+			runtimeService: managedDurable.service,
 			cwd,
 			presets,
 			modelRegistry: context.modelRegistry,

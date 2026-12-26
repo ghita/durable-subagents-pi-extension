@@ -12,7 +12,7 @@ The folder must be trusted before its modules can be evaluated or run. Trust app
 
 ### Define and export workflows
 
-The loader provides `defineWorkflow` as a global while loading trusted workflow modules. Export each workflow definition as a default or named export:
+The loader provides `defineWorkflow` as a global while loading trusted workflow modules. `defineWorkflow.schema` exposes the TypeBox builders without requiring an import from the workflow directory. Export each workflow definition as a default or named export:
 
 ```ts
 export default defineWorkflow<{ path: string }, { report: string | null }>({
@@ -80,6 +80,11 @@ interface WorkflowContext {
   /** Start/await one agent report. */
   agent(prompt: string, options?: WorkflowAgentOptions): Promise<string | null>;
 
+  /** Start/await a schema-validated submission from an independent subagent. */
+  agentStructured<TOutput extends TSchema, TInput extends TSchema = TSchema>(
+    call: WorkflowStructuredAgentCall<TOutput, TInput>,
+  ): Promise<WorkflowStructuredOutcome<Static<TOutput>>>;
+
   /** Run calls concurrently; ordinary per-call failures are returned as null. */
   parallel<T>(calls: ReadonlyArray<() => T | Promise<T>>): Promise<Array<T | null>>;
 }
@@ -96,6 +101,43 @@ interface WorkflowContext {
 - The promise resolves to the agent's text report, or `null` when the backend has no usable report. Backend failures may reject; use `try`/`catch` when you need to handle a failure directly.
 - Identical calls within one workflow invocation share their in-flight work and resolved outcome. Identity is the exact prompt, `presetId`, and `label` (omitted preset and label are treated as `null`). Use a different label to request an independent call with the same prompt and configuration. Calls are not shared across separate workflow invocations.
 - Await agent calls. Runs still outstanding when the workflow ends or is cancelled are cancelled by the workflow runner.
+
+#### `ctx.agentStructured(call)`
+
+Use a structured call when later workflow steps require validated data. Give the call an `outputSchema` describing a JSON object and either a string `prompt`, or `inputSchema`, `input`, and a `prompt` builder. The builder receives the input type inferred from `inputSchema`. Input is checked without coercion before the builder runs or any child starts. `presetId` and `label` use the same options as `ctx.agent()`; neither schema belongs to the preset.
+
+```ts
+const Type = defineWorkflow.schema;
+const Question = Type.Object({ question: Type.String({ minLength: 1 }) });
+const Assessment = Type.Object({
+  summary: Type.String(),
+  openQuestions: Type.Array(Type.String()),
+}, { additionalProperties: false });
+
+export default defineWorkflow({
+  name: "assess",
+  description: "Assess a question and identify gaps.",
+  async run(input, ctx) {
+    const result = await ctx.agentStructured({
+      inputSchema: Question,
+      input,
+      prompt: ({ question }) => `Assess the question: ${question}`,
+      outputSchema: Assessment,
+      presetId: "review",
+    });
+    if (result.kind === "no_submission") {
+      return { status: "assessment_failed", diagnostic: result.diagnostic ?? null };
+    }
+    return result.value; // { summary: string; openQuestions: string[] }
+  },
+});
+```
+
+On Durable, the child sees its preset tools plus a model-only `submit_result` tool. Its parameters come from `outputSchema`; describe fields in the schema rather than repeating a JSON shape in the prompt. Durable validates tool arguments and sends its diagnostics to the model so it can correct a call in the same conversation. It does not retry by spawning a new child, and final assistant text is never a submission.
+
+A successful call returns `{ kind: "submitted", value }` with the inferred output type. The first valid submission wins, and the promise resolves only after the child settles, even if a mixed tool round continues after submission. A child that finishes without a valid result returns `{ kind: "no_submission", diagnostic? }`; any diagnostic has Durable's original `code` and `message`. It is not a field-error API. The lifecycle observer uses `no_report` for this no-result case; the structured return value distinguishes it from a text call. Cancellation and runtime failures reject. A backend without `startStructured` rejects with `workflow_structured_unsupported`, including inside `ctx.parallel()`.
+
+Structured calls always start independent requests, even if prompts, presets, or labels match. Durable recovers unfinished private child work and its submission registration when the runtime reopens; the host's JavaScript workflow invocation is not itself replayed.
 
 #### `ctx.parallel(thunks)`
 
@@ -210,7 +252,19 @@ interface WorkflowBackend {
     signal: AbortSignal,
     onActivity: (activity: WorkflowBackendActivity) => void,
   ): Promise<WorkflowBackendRun>;
+  startStructured?(
+    prompt: string,
+    options: WorkflowAgentOptions,
+    outputSchema: WorkflowJsonObject,
+    signal: AbortSignal,
+    onActivity: (activity: WorkflowBackendActivity) => void,
+  ): Promise<WorkflowStructuredBackendRun>;
   isFatalError?(error: unknown): boolean;
+}
+
+interface WorkflowStructuredBackendRun {
+  waitForSubmission(): Promise<WorkflowStructuredOutcome<WorkflowJsonObject>>;
+  cancel(): Promise<void>;
 }
 
 interface WorkflowBackendRun {
@@ -220,6 +274,8 @@ interface WorkflowBackendRun {
 ```
 
 Each successful `start` returns a handle for that specific run. `waitForReport()` resolves to report text or `null`, and may reject on failure. `cancel()` should be idempotent and cancel only that handle's run. The runner passes the invocation signal and an activity callback to `start`, stops waiting when it aborts, and calls `cancel()` for outstanding handles. `isFatalError` lets the host identify failures that should reject `ctx.parallel()`; other per-call failures are converted to `null` there. Backend start failures and invalid workflow-agent arguments are fatal.
+
+Structured backends receive the JSON Schema object for that specific call. They must validate before accepting a submission, isolate each request, wait for the child to settle, and reject on cancellation or runtime failure rather than fabricating `no_submission`. The workflow runner also checks a backend's submitted value before returning it to the caller. A host should classify backend runtime failures as fatal if they must propagate through `ctx.parallel()`.
 
 The callback may be called while `start()` is pending or while the runner waits for the report. Forward only a short, display-safe summary, never a prompt, hidden reasoning, secret, or raw tool input/output. The workflow engine bounds activity messages to 500 characters, adds run/agent IDs and sequence numbers, and ignores activity after that attempt settles. Activity delivery must not affect report waiting, cancellation, or error classification. Backends without an activity source can omit events. Stop/detach the source on report completion, failure, and cancellation; the engine's late-callback guard is not a substitute for source cleanup. If the source attaches after child creation, close the snapshot-to-live gap with an atomic snapshot-and-subscribe/cursor handoff and prevent or deduplicate handoff duplicates.
 
@@ -282,7 +338,7 @@ Observers are synchronous, should return quickly, and are best-effort: thrown ex
 
 ## Public API and types
 
-The package exports `createWorkflowManager`, `defineWorkflow`, and `WORKFLOW_PROGRESS_TEXT_MAX_LENGTH` as values. It exports these types: `WorkflowAgentOptions`, `WorkflowContext`, `WorkflowDefinition`, `WorkflowBackend`, `WorkflowBackendActivity`, `WorkflowBackendRun`, `WorkflowRunEventBase`, `WorkflowRunEvent`, `WorkflowRunObserver`, `WorkflowManager`, `WorkflowManagerOptions`, `WorkflowControlResult`, `ProjectWorkflowListing`, `WorkflowListEntry`, `WorkflowApprovalPrompt`, `WorkflowTrustState`, `WorkflowJsonValue`, and `WorkflowRunOutcome`.
+The package exports `createWorkflowManager`, `defineWorkflow`, and `WORKFLOW_PROGRESS_TEXT_MAX_LENGTH` as values. It exports these types: `WorkflowAgentOptions`, `WorkflowContext`, `WorkflowDefinition`, `WorkflowBackend`, `WorkflowBackendActivity`, `WorkflowBackendRun`, `WorkflowStructuredAgentCall`, `WorkflowStructuredBackendRun`, `WorkflowStructuredOutcome`, `WorkflowRunEventBase`, `WorkflowRunEvent`, `WorkflowRunObserver`, `WorkflowManager`, `WorkflowManagerOptions`, `WorkflowControlResult`, `ProjectWorkflowListing`, `WorkflowListEntry`, `WorkflowApprovalPrompt`, `WorkflowTrustState`, `WorkflowJsonObject`, `WorkflowJsonValue`, and `WorkflowRunOutcome`.
 
 Import the types from the package when writing host-side TypeScript. Workflow modules themselves use the loader-provided global `defineWorkflow` and receive `WorkflowContext` as the second argument to `run`.
 

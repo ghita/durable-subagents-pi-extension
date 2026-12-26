@@ -15,6 +15,9 @@ export type {
 	WorkflowBackend,
 	WorkflowBackendActivity,
 	WorkflowBackendRun,
+	WorkflowStructuredAgentCall,
+	WorkflowStructuredBackendRun,
+	WorkflowStructuredOutcome,
 	WorkflowContext,
 	WorkflowControlResult,
 	WorkflowDefinition,
@@ -27,4 +30,4 @@ export type {
 	WorkflowRunObserver,
 } from "./workflows.ts";
 
-export { runWorkflowDefinition, type WorkflowJsonValue, type WorkflowRunOutcome } from "./execution.ts";
+export { runWorkflowDefinition, type WorkflowJsonObject, type WorkflowJsonValue, type WorkflowRunOutcome } from "./execution.ts";

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT, withTelemetry } from "@earendil-works/chord/context";
 import { AssistantEntry, configure, LiveDoc, ToolResultEntry, UsageDoc } from '@earendil-works/pi-durable';
-import type { AgentChange, Conversation, ConversationId, Cursor, EntryId, Harness, TaskId, Tx, UsageState, HarnessOptions } from '@earendil-works/pi-durable';
+import type { AgentChange, Conversation, ConversationId, Cursor, EntryId, Extension, Harness, JsonObject, Registry, TaskId, Tx, UsageState, HarnessOptions } from '@earendil-works/pi-durable';
 import type { Models, AssistantMessage, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { ManagedAgentsDoc } from './state.ts';
@@ -9,6 +9,8 @@ import type { ManagedAgentRecord, ManagedAgentsState, ManagedReportRecord } from
 import { AgentAnchor, AgentReporter } from "./tasks.ts";
 import type { ReporterInput } from "./tasks.ts";
 import { uniqueAgentName, validateAgentName } from "./names.ts";
+import { createSubmissionExtension, copySubmissionSchema, missingSubmissionRegistration, releaseSubmissionRegistration, hasSubmissionRegistration, withSubmissionTool, WorkflowSubmissionDoc, WORKFLOW_SUBMISSION_PREFIX } from "./submissions.ts";
+import type { PrivateSubmissionOutcome } from "./submissions.ts";
 import { cappedContentAttributes, inTelemetrySpan } from "./telemetry.ts";
 
 /** Summary of a managed agent's current activity and cumulative usage. */
@@ -145,6 +147,8 @@ export interface PrivateSpawnAgentRequest {
 	message: string;
 	/** Native Durable conversation configuration. Extra extensions must be registered at open and selected here. */
 	config?: AgentChange;
+	/** Model submission parameters for this request, not part of its preset. */
+	outputSchema?: object;
 }
 
 /** An accepted request returned by spawn(), spawnPrivate(), or send(), usable with waitForReport(). */
@@ -156,6 +160,8 @@ export interface ManagedAgentServiceOptions {
 	harness: Harness;
 	/** Root conversation under which managed-agent state is stored. */
 	root: Conversation;
+	/** Writable registry for request-specific extensions, supplied by openManagedAgentRuntime(). */
+	registry?: Registry;
 	/** Default working directory for child conversations. */
 	cwd?: string;
 	/** Optional Durable-native model catalog used for model metadata in summaries. */
@@ -286,6 +292,7 @@ export class ManagedAgentService {
 	readonly root: Conversation;
 	/** Default working directory inherited by new child conversations. */
 	readonly cwd?: string;
+	readonly #registry?: Registry;
 	readonly #models?: HarnessOptions["models"];
 	#telemetry?: HarnessOptions["telemetry"];
 	#footerHistory = new Map<ConversationId, AgentHistoryCounts>();
@@ -298,7 +305,7 @@ export class ManagedAgentService {
 	 */
 	constructor(options: ManagedAgentServiceOptions) {
 		this.harness = options.harness; this.root = options.root; this.cwd = options.cwd;
-		this.#models = options.models; this.#telemetry = options.telemetry;
+		this.#registry = options.registry; this.#models = options.models; this.#telemetry = options.telemetry;
 	}
 
 	async #state(): Promise<ManagedAgentsState> {
@@ -325,18 +332,24 @@ export class ManagedAgentService {
 
 	/**
 	 * Create a private one-shot child conversation that is absent from ordinary managed-agent APIs.
-	 * Its report is available only through waitForReport() and is excluded from pendingReports().
+	 * Use waitForPrivateSubmission() when outputSchema is set, or waitForReport() for text. Neither reaches pendingReports().
 	 */
 	async spawnPrivate(request: PrivateSpawnAgentRequest): Promise<PrivateAgentRequest> {
-		const spawned = await this.#spawn({ ...request, name: `workflow-${randomUUID()}` }, true);
+		const spawned = await this.#spawn({ ...request, name: `workflow-${randomUUID()}` }, true, request.outputSchema === undefined ? undefined : copySubmissionSchema(request.outputSchema));
 
 		return { conversationId: spawned.conversationId, reporterTaskId: spawned.reporterTaskId, requestOwner: "workflow" };
 	}
 
-	async #spawn(request: SpawnAgentRequest, privateRequest: boolean): Promise<SpawnResult> {
+	async #spawn(request: SpawnAgentRequest, privateRequest: boolean, outputSchema?: JsonObject): Promise<SpawnResult> {
 		if (request.message.trim() === "") {throw new Error("spawn needs a non-empty task message.");}
 
 		const requestedName = validateAgentName(request.name);
+		const registry = this.#registry;
+
+		if (outputSchema !== undefined && registry === undefined) {
+			throw Object.assign(new Error("This managed-agent runtime does not support structured submissions."), { code: "workflow_structured_unsupported" });
+		}
+
 		const config = request.config ?? {};
 		const rootAgent = await this.root.agent(BACKGROUND_CONTEXT);
 		const model = config.model === undefined ? rootAgent.model : config.model ?? undefined;
@@ -351,60 +364,74 @@ export class ManagedAgentService {
 			name: "durable_subagents.request",
 			attributes: { "managed_agent.operation": privateRequest ? "spawn_private" : "spawn", "managed_agent.name": requestedName,
 				...cappedContentAttributes("managed_agent.task.text", request.message) },
-		}, (span) => {
+		}, async (span) => {
 			const context = span === undefined ? BACKGROUND_CONTEXT : withTelemetry(span, BACKGROUND_CONTEXT);
+			let installed: Extension | undefined;
+			const registration = outputSchema === undefined ? undefined : `${WORKFLOW_SUBMISSION_PREFIX}${operationId}`;
 
-			return this.root.commit(async (tx) => {
-				const state = ensureStateContract(await tx.doc(ManagedAgentsDoc, this.root.id));
-				const name = privateRequest ? requestedName : uniqueAgentName(requestedName, new Set(Object.keys(state.agents)));
-				const anchorTaskId = await tx.createTask(AgentAnchor, null, { ownership: { kind: "conversation" }, background: true });
-				const child = await tx.createConversation({ ownership: { kind: "task", taskId: anchorTaskId } });
+			let spawned: SpawnResult;
 
-				const instructions = [config.instructions?.trim(), request.instructions?.trim(),
-					`You are the managed agent named "${name}". Follow the task from the main agent and return a useful report.`]
-					.filter((part): part is string => part !== undefined && part !== "").join("\n\n");
+			try {
+				spawned = await this.root.commit(async (tx) => {
+					const state = ensureStateContract(await tx.doc(ManagedAgentsDoc, this.root.id));
+					const name = privateRequest ? requestedName : uniqueAgentName(requestedName, new Set(Object.keys(state.agents)));
+					const anchorTaskId = await tx.createTask(AgentAnchor, null, { ownership: { kind: "conversation" }, background: true });
+					const child = await tx.createConversation({ ownership: { kind: "task", taskId: anchorTaskId } });
 
-				if (config.cwd === undefined && this.cwd !== undefined) {
-					await configure(tx, child.id, {
-						...config,
-						extensions: selectedExtensions,
-						model,
-						thinkingLevel,
-						instructions,
-						cwd: this.cwd,
-					});
-				} else {
-					await configure(tx, child.id, {
-						...config,
-						extensions: selectedExtensions,
-						model,
-						thinkingLevel,
-						instructions,
-					});
-				}
+					const instructions = [config.instructions?.trim(), request.instructions?.trim(), registration === undefined
+						? `You are the managed agent named "${name}". Follow the task from the main agent and return a useful report.`
+						: "You are a private workflow subagent. Follow the assigned task."]
+						.filter((part): part is string => part !== undefined && part !== "").join("\n\n");
 
-				const reporterInput: ReporterInput = {
-					agentName: name, conversationId: child.id, message: nativeMessageFor(name, request.message),
-					taskText: request.message, requestId: `managed-agent:${operationId}`, reportId: operationId,
-				};
+					let childConfig: AgentChange = { ...config, extensions: selectedExtensions, model, thinkingLevel, instructions, cwd: config.cwd === undefined ? this.cwd : config.cwd };
 
-				if (privateRequest) {reporterInput.requestOwner = "workflow";}
+					if (registration !== undefined && outputSchema !== undefined && registry !== undefined) {
+						const submission = createSubmissionExtension(child.id, registration, outputSchema);
+						childConfig = withSubmissionTool(childConfig, submission);
+						const requestState = await tx.doc(WorkflowSubmissionDoc, child.id);
+						requestState.registration = registration;
+						requestState.parameters = outputSchema;
 
-				const reporterTaskId = await tx.createTask(AgentReporter, reporterInput, { ownership: { kind: "conversation" }, background: true });
+						// Publish the definition before the commit can make the reporter runnable.
+						registry.install(submission.extension);
+						installed = submission.extension;
+					}
 
-				if (privateRequest) {
-					state.workflowPrivateConversations ??= [];
+					await configure(tx, child.id, childConfig);
 
-					if (!state.workflowPrivateConversations.includes(child.id)) {state.workflowPrivateConversations.push(child.id);}
-				} else {
-					state.agents[name] = {
-						conversationId: child.id, incomingCount: 1, outgoingCount: 0, latestTask: request.message, fresh: true,
-						reporterTaskIds: [reporterTaskId], workReporterTaskIds: [reporterTaskId], workKey: operationId, workStart: null,
+					const reporterInput: ReporterInput = {
+						agentName: name, conversationId: child.id, message: registration === undefined ? nativeMessageFor(name, request.message) : request.message,
+						taskText: request.message, requestId: `managed-agent:${operationId}`, reportId: operationId,
 					};
-				}
 
-				return { name, conversationId: child.id, reporterTaskId };
-			}, context);
+					if (privateRequest) {reporterInput.requestOwner = "workflow";}
+
+					if (registration !== undefined) {reporterInput.submissionRegistration = registration;}
+
+					const reporterTaskId = await tx.createTask(AgentReporter, reporterInput, { ownership: { kind: "conversation" }, background: true });
+
+					if (privateRequest) {
+						state.workflowPrivateConversations ??= [];
+
+						if (!state.workflowPrivateConversations.includes(child.id)) {state.workflowPrivateConversations.push(child.id);}
+					} else {
+						state.agents[name] = {
+							conversationId: child.id, incomingCount: 1, outgoingCount: 0, latestTask: request.message, fresh: true,
+							reporterTaskIds: [reporterTaskId], workReporterTaskIds: [reporterTaskId], workKey: operationId, workStart: null,
+						};
+					}
+
+					return { name, conversationId: child.id, reporterTaskId };
+				}, context);
+			} catch (error) {
+				if (installed !== undefined) {registry?.uninstall(installed);}
+
+				throw error;
+			}
+
+			if (installed !== undefined && registry !== undefined) {releaseSubmissionRegistration(this.harness, registry, installed, spawned.reporterTaskId);}
+
+			return spawned;
 		});
 	}
 
@@ -485,6 +512,32 @@ export class ManagedAgentService {
 
 		// An explicitly aborted reporter or a completed reporter with no answer is an ordinary no-report result.
 		return undefined;
+	}
+
+	/** Wait for one accepted structured request, including any remaining work in the child. */
+	async waitForPrivateSubmission(request: PrivateAgentRequest): Promise<PrivateSubmissionOutcome> {
+		const task = await this.harness.getTask(request.reporterTaskId, BACKGROUND_CONTEXT);
+
+		if (task?.kind !== AgentReporter.definition.name || !hasSubmissionRegistration(task.input) || task.input.conversationId !== request.conversationId) {
+			throw Object.assign(new Error(`Task ${request.reporterTaskId} is not a structured private workflow request.`), { code: "managed_agent_runtime_failure" });
+		}
+
+		const { state: { outcome } } = await this.harness.waitForTask(request.reporterTaskId, BACKGROUND_CONTEXT);
+
+		if (outcome.status === "aborted") {throw new DOMException("The private workflow request was cancelled.", "AbortError");}
+
+		if (outcome.status !== "completed") {
+			const detail = outcome.status === "orphaned" ? outcome.reason : outcome.error.message;
+			throw Object.assign(new Error(`Structured workflow reporter ${outcome.status}: ${detail}`), { code: "managed_agent_runtime_failure" });
+		}
+
+		const state = await this.harness.snapshot(WorkflowSubmissionDoc, request.conversationId, BACKGROUND_CONTEXT);
+
+		if (state?.registration !== task.input.submissionRegistration || state.result === null) {
+			throw missingSubmissionRegistration(task.input.submissionRegistration);
+		}
+
+		return state.result;
 	}
 
 	/** List all managed agents with activity and cumulative usage summaries. */

@@ -1,10 +1,11 @@
-import type { ManagedReportRecord, PrivateAgentRequest } from "@ghita-m/pi-durable-subagents";
-import type { WorkflowAgentOptions, WorkflowBackend, WorkflowBackendActivity, WorkflowBackendRun } from "@ghita-m/agent-workflows";
+import type { ManagedReportRecord, PrivateAgentRequest, PrivateSubmissionOutcome } from "@ghita-m/pi-durable-subagents";
+import type { WorkflowAgentOptions, WorkflowBackend, WorkflowBackendActivity, WorkflowBackendRun, WorkflowJsonObject } from "@ghita-m/agent-workflows";
 
 export interface DurableWorkflowAgentService {
-	spawnPrivate?: (presetId: string | undefined, prompt: string) => Promise<PrivateAgentRequest>;
+	spawnPrivate?: (presetId: string | undefined, prompt: string, outputSchema?: WorkflowJsonObject) => Promise<PrivateAgentRequest>;
 	cancelPrivate?: (request: PrivateAgentRequest) => Promise<void>;
 	waitForPrivateReport?: (request: PrivateAgentRequest) => Promise<ManagedReportRecord | undefined>;
+	waitForPrivateSubmission?: (request: PrivateAgentRequest) => Promise<PrivateSubmissionOutcome>;
 }
 
 function isObject(value: unknown): value is { name?: unknown; code?: unknown; message?: unknown } {
@@ -31,34 +32,41 @@ export function createDurableWorkflowBackend(service: DurableWorkflowAgentServic
 	const spawnPrivate = service.spawnPrivate?.bind(service);
 	const cancelPrivate = service.cancelPrivate?.bind(service);
 	const waitForPrivateReport = service.waitForPrivateReport?.bind(service);
+	const waitForPrivateSubmission = service.waitForPrivateSubmission?.bind(service);
 
 	if (spawnPrivate === undefined || cancelPrivate === undefined || waitForPrivateReport === undefined) {
 		throw new Error("Private workflow subagents are unavailable in this runtime.");
 	}
 
-	return {
+	// The private-agent service has no trustworthy, request-scoped safe activity source. Keep lifecycle-only progress.
+	const startPrivate = async (prompt: string, options: WorkflowAgentOptions, outputSchema?: WorkflowJsonObject) => {
+		let request: PrivateAgentRequest;
+
+		try {request = await spawnPrivate(options.presetId, prompt, outputSchema);}
+		catch (error) {
+			const detail = isObject(error) && isString(error.message) ? error.message : undefined;
+
+			const message = detail === undefined
+				? "Private workflow subagent spawn failed before request acceptance."
+				: `Private workflow subagent spawn failed before request acceptance: ${detail}`;
+
+			throw Object.assign(new Error(message, { cause: error }), { code: "workflow_agent_spawn_failure" });
+		}
+
+		let cancellation: Promise<void> | undefined;
+
+		const cancel = (): Promise<void> => {
+			cancellation ??= Promise.resolve().then(() => cancelPrivate(request));
+
+			return cancellation;
+		};
+
+		return { request, cancel };
+	};
+
+	const backend: WorkflowBackend = {
 		async start(prompt: string, options: WorkflowAgentOptions, _signal: AbortSignal, _onActivity: (activity: WorkflowBackendActivity) => void): Promise<WorkflowBackendRun> {
-			// The private-agent service has no trustworthy, request-scoped safe activity source. Keep lifecycle-only progress.
-			let request: PrivateAgentRequest;
-
-			try {request = await spawnPrivate(options.presetId, prompt);}
-			catch (error) {
-				const detail = isObject(error) && isString(error.message) ? error.message : undefined;
-
-				const message = detail === undefined
-					? "Private workflow subagent spawn failed before request acceptance."
-					: `Private workflow subagent spawn failed before request acceptance: ${detail}`;
-
-				throw Object.assign(new Error(message, { cause: error }), { code: "workflow_agent_spawn_failure" });
-			}
-
-			let cancellation: Promise<void> | undefined;
-
-			const cancel = (): Promise<void> => {
-				cancellation ??= Promise.resolve().then(() => cancelPrivate(request));
-
-				return cancellation;
-			};
+			const { request, cancel } = await startPrivate(prompt, options);
 
 			return {
 				async waitForReport() {
@@ -79,5 +87,25 @@ export function createDurableWorkflowBackend(service: DurableWorkflowAgentServic
 		isFatalError(error: unknown) {
 			return isFatalDurableError(error);
 		},
-	} satisfies WorkflowBackend;
+	};
+
+	if (waitForPrivateSubmission !== undefined) {
+		backend.startStructured = async (prompt, options, outputSchema) => {
+			const { request, cancel } = await startPrivate(prompt, options, outputSchema);
+
+			return {
+				cancel,
+				async waitForSubmission() {
+					try {return await waitForPrivateSubmission(request);}
+					catch (error) {
+						if (isFatalDurableError(error)) {throw error;}
+
+						throw Object.assign(new Error("Private workflow submission failed.", { cause: error }), { code: "managed_agent_runtime_failure" });
+					}
+				},
+			};
+		};
+	}
+
+	return backend;
 }

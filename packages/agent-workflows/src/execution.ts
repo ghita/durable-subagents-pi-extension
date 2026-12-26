@@ -1,8 +1,14 @@
 import { randomUUID } from "node:crypto";
-import type { WorkflowAgentOptions, WorkflowBackend, WorkflowBackendRun, WorkflowContext, WorkflowDefinition, WorkflowRunEvent, WorkflowRunObserver } from "./workflows.ts";
+import { Value } from "typebox/value";
+import type { Static, TSchema } from "typebox";
+import type { WorkflowAgentOptions, WorkflowBackend, WorkflowBackendActivity, WorkflowBackendRun, WorkflowContext, WorkflowDefinition, WorkflowRunEvent, WorkflowRunObserver, WorkflowStructuredAgentCall, WorkflowStructuredOutcome } from "./workflows.ts";
 import { WORKFLOW_PROGRESS_TEXT_MAX_LENGTH } from "./workflows.ts";
 
-export type WorkflowJsonValue = null | boolean | number | string | Array<WorkflowJsonValue> | { [key: string]: WorkflowJsonValue };
+export interface WorkflowJsonObject { [key: string]: WorkflowJsonValue }
+
+export type WorkflowJsonValue = null | boolean | number | string | Array<WorkflowJsonValue> | WorkflowJsonObject;
+
+type CancellableRun = Pick<WorkflowBackendRun, "cancel">;
 
 export interface WorkflowRunOutcome {
 	workflowName: string;
@@ -102,7 +108,7 @@ function isReport(value: unknown): value is string | null {
 }
 
 /** Recursively check JSON compatibility, rejecting cycles and non-finite numbers. */
-function isJsonValue(value: unknown, seen = new Set<object>()): value is WorkflowJsonValue {
+function isJsonValue<T>(value: T, seen = new Set<object>()): value is T & WorkflowJsonValue {
 	if (value === null || typeof value === "string" || typeof value === "boolean") {return true;}
 
 	if (typeof value === "number") {return Number.isFinite(value);}
@@ -187,7 +193,7 @@ function validateAgent(prompt: unknown, value: unknown): ValidatedAgentCall {
 function isFatalFailure(error: unknown, backend: WorkflowBackend, signal: AbortSignal): boolean {
 	if (signal.aborted) {return true;}
 
-	if (hasFailureCode(error) && (error.code === "workflow_invalid_arguments" || error.code === "workflow_backend_start_failure")) {return true;}
+	if (hasFailureCode(error) && (error.code === "workflow_invalid_arguments" || error.code === "workflow_backend_start_failure" || error.code === "workflow_structured_unsupported" || error.code === "workflow_invalid_submission")) {return true;}
 
 	return backend.isFatalError?.(error) ?? false;
 }
@@ -258,13 +264,13 @@ export async function runWorkflowDefinition(options: {
 	};
 
 	const outcomes = new Map<string, Promise<string | null>>();
-	const outstanding = new Set<WorkflowBackendRun>();
-	const pendingStarts = new Set<Promise<WorkflowBackendRun>>();
-	const cancellations = new WeakMap<WorkflowBackendRun, Promise<void>>();
+	const outstanding = new Set<CancellableRun>();
+	const pendingStarts = new Set<Promise<CancellableRun>>();
+	const cancellations = new WeakMap<CancellableRun, Promise<void>>();
 	const activeAttemptCancellations = new Set<() => void>();
 
 	/** Cancel a backend handle at most once and suppress unobserved cancellation rejections. */
-	const cancelRun = (handle: WorkflowBackendRun): Promise<void> => {
+	const cancelRun = (handle: CancellableRun): Promise<void> => {
 		const existing = cancellations.get(handle);
 
 		if (existing !== undefined) {return existing;}
@@ -286,7 +292,7 @@ export async function runWorkflowDefinition(options: {
 		});
 
 		const starting = [...pendingStarts].map(async (start) => {
-			let handle: WorkflowBackendRun;
+			let handle: CancellableRun;
 
 			try {handle = await start;}
 			catch {return;}
@@ -304,7 +310,11 @@ export async function runWorkflowDefinition(options: {
 	};
 
 	/** Track one real backend attempt, emitting exactly one lifecycle terminal status. */
-	const executeAgent = async (prompt: string, agentOptions: WorkflowAgentOptions): Promise<string | null> => {
+	const executeAgent = async <TRun extends CancellableRun, TResult>(
+		agentOptions: WorkflowAgentOptions,
+		startAgent: (onActivity: (activity: WorkflowBackendActivity) => void) => Promise<TRun>,
+		wait: (handle: TRun) => Promise<{ result: TResult; status: "no_report" | "completed" }>,
+	): Promise<TResult> => {
 		if (signal.aborted) {throw abortError(signal);}
 
 		const agentId = randomUUID();
@@ -349,13 +359,13 @@ export async function runWorkflowDefinition(options: {
 		};
 
 		status("starting");
-		let start: Promise<WorkflowBackendRun>;
+		let start: Promise<TRun>;
 
-		try {start = Promise.resolve(backend.start(prompt, agentOptions, signal, onActivity));}
+		try {start = Promise.resolve(startAgent(onActivity));}
 		catch (error) {start = Promise.reject(error);}
 
 		pendingStarts.add(start);
-		let handle: WorkflowBackendRun | undefined;
+		let handle: TRun | undefined;
 
 		try {
 			try {handle = await start;}
@@ -379,16 +389,14 @@ export async function runWorkflowDefinition(options: {
 
 			if (signal.aborted) {throw abortError(signal);}
 
-			const report = await withAbort(handle.waitForReport(), signal);
+			const settled = await withAbort(wait(handle), signal);
 
 			if (signal.aborted) {throw abortError(signal);}
 
-			if (!isReport(report)) {throw new TypeError("Workflow backend reports must be text or null.");}
-
 			outstanding.delete(handle);
-			status(report === null ? "no_report" : "completed");
+			status(settled.status);
 
-			return report;
+			return settled.result;
 		} catch (error) {
 			if (signal.aborted) {
 				status("cancelled");
@@ -416,11 +424,71 @@ export async function runWorkflowDefinition(options: {
 
 		if (existing !== undefined) {return existing;}
 
-		const outcome = executeAgent(validated.prompt, agentOptions);
+		const outcome = executeAgent(agentOptions, (onActivity) => backend.start(validated.prompt, agentOptions, signal, onActivity), async (handle) => {
+			const report = await handle.waitForReport();
+
+			if (!isReport(report)) {throw new TypeError("Workflow backend reports must be text or null.");}
+
+			return { result: report, status: report === null ? "no_report" : "completed" };
+		});
+
 		outcomes.set(key, outcome);
 		void outcome.catch(() => {if (outcomes.get(key) === outcome) {outcomes.delete(key);}});
 
 		return outcome;
+	};
+
+	/** Structured calls are independent requests, even when their prompts and labels match. */
+	const agentStructured = async <TOutput extends TSchema, TInput extends TSchema>(
+		call: WorkflowStructuredAgentCall<TOutput, TInput>,
+	): Promise<WorkflowStructuredOutcome<Static<TOutput>>> => {
+		const startStructured = backend.startStructured?.bind(backend);
+
+		if (startStructured === undefined) {
+			throw codedError("This workflow backend does not support structured submissions.", "workflow_structured_unsupported");
+		}
+
+		const { inputSchema, input, outputSchema, prompt: source, presetId, label } = call;
+
+		if (!isJsonValue(outputSchema) || !isJsonObject(outputSchema)) {
+			throw codedError("Structured workflow output schemas must be JSON Schema objects.", "workflow_invalid_arguments");
+		}
+
+		const parameters = Object.fromEntries(Object.entries(outputSchema).map(([name, value]) => [name, copyJson(value)]));
+		let prompt: string;
+
+		// oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: Validate the prompt/builder choice for dynamically loaded JS workflows.
+		if (typeof source === "function") {
+			if (inputSchema === undefined) {throw codedError("A prompt builder requires an input schema.", "workflow_invalid_arguments");}
+
+			if (!Value.Check(inputSchema, input)) {
+				const error = Value.Errors(inputSchema, input)[0];
+				throw codedError(`Invalid structured workflow input at ${error?.instancePath || "/"}: ${error?.message ?? "does not match the schema"}.`, "workflow_invalid_arguments");
+			}
+
+			prompt = source(input);
+		} else {
+			if (inputSchema !== undefined) {throw codedError("An input schema requires a prompt builder.", "workflow_invalid_arguments");}
+
+			prompt = source;
+		}
+
+		const validated = validateAgent(prompt, { presetId, label });
+
+		return executeAgent(validated.options,
+			(onActivity) => startStructured(validated.prompt, validated.options, parameters, signal, onActivity),
+			async (handle): Promise<{ result: WorkflowStructuredOutcome<Static<TOutput>>; status: "no_report" | "completed" }> => {
+				const result = await handle.waitForSubmission();
+
+				if (result.kind === "no_submission") {return { result, status: "no_report" };}
+
+				const value = result.value;
+
+				if (!Value.Check(outputSchema, value)) {throw codedError("Workflow backend submission does not match the output schema.", "workflow_invalid_submission");}
+
+				return { result: { kind: "submitted", value }, status: "completed" };
+			},
+		);
 	};
 
 	/** Run workflow thunks concurrently and return results in input order, nulling ordinary failures and propagating fatal ones. */
@@ -448,6 +516,7 @@ export async function runWorkflowDefinition(options: {
 		phase(title) { emit({ type: "phase", title: progressText(title, "Workflow phase") }); },
 		log(message) { emit({ type: "log", message: progressText(message, "Workflow log") }); },
 		agent,
+		agentStructured,
 		parallel,
 	};
 

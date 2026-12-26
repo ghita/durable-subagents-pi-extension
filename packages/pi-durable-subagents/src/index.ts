@@ -10,6 +10,8 @@ export type {
 	MessageResult, PrivateAgentRequest, PrivateSpawnAgentRequest, SpawnAgentRequest, SpawnResult, StatsRow, UsageTotals,
 } from "./service.ts";
 
+export type { PrivateSubmissionOutcome } from "./submissions.ts";
+
 export { ManagedAgentsDoc } from "./state.ts";
 
 export { AgentAnchor, AgentReporter, SubagentTasksExtension } from "./tasks.ts";

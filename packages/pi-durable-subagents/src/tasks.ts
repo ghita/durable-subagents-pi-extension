@@ -1,5 +1,6 @@
 import { AssistantEntry, ToolResultEntry, UserEntry, defineExtension, defineTask } from '@earendil-works/pi-durable';
 import type { ConversationId, ContextView, EntryId, SettledSubmissionRecord, TaskId } from '@earendil-works/pi-durable';
+import { lastSubmissionDiagnostic, missingSubmissionRegistration, WorkflowSubmissionDoc } from "./submissions.ts";
 import { ManagedAgentsDoc } from "./state.ts";
 import { withTelemetry } from "@earendil-works/chord/context";
 import type { AssistantMessage, JsonValue, Message, ToolCall } from "@earendil-works/pi-ai";
@@ -22,6 +23,8 @@ export interface ReporterInput {
 	reportId: string;
 	/** Request ownership controls whether a report is delivered to ordinary host chat. */
 	requestOwner?: "workflow";
+	/** Request-specific registration required before a structured child may run. */
+	submissionRegistration?: string;
 }
 
 /** Persisted phase state for {@link AgentReporter}. */
@@ -236,7 +239,7 @@ export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 	initial: () => ({ phase: "deliver" }),
 	phases: {
 		deliver: async (task, runtime, context) => {
-			const { agentName, conversationId, message, taskText, requestId, reportId, requestOwner } = task.input;
+			const { agentName, conversationId, message, taskText, requestId, reportId, requestOwner, submissionRegistration } = task.input;
 			await inTelemetrySpan(
 				context.telemetry,
 				{
@@ -252,6 +255,11 @@ export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 					const child = await runtime.conversation(conversationId, executionContext);
 
 					if (child === undefined) {throw new Error(`Managed agent "${agentName}" has no durable conversation.`);}
+
+					if (submissionRegistration !== undefined && runtime.registry.extension(submissionRegistration) === undefined) {
+						await child.abort(executionContext);
+						throw missingSubmissionRegistration(submissionRegistration);
+					}
 
 					const submission = await child.submit(
 						{ type: "input", content: message, whenBusy: "steer", requestId },
@@ -298,6 +306,39 @@ export const AgentReporter = defineTask<ReporterInput, ReporterState, null>({
 
 						safeAddEvent(span, "managed_agent.execution_failed", { "error.type": errorKind });
 						throw error;
+					}
+
+					if (submissionRegistration !== undefined) {
+						await child.waitForIdle(executionContext);
+
+						if (settled.status === "unanswered" && settled.reason === "aborted") {
+							await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), executionContext);
+
+							return;
+						}
+
+						if (settled.status === "unanswered" && settled.reason !== "turn_limit") {
+							const detail = isString(settled.detail) ? `: ${settled.detail}` : "";
+							throw new Error(`Structured workflow subagent failed (${settled.reason})${detail}`);
+						}
+
+						const view = await runtime.context(conversationId, executionContext);
+						await captureSubmissionContentBestEffort(span, settled.entry, undefined, async () => view);
+
+						const diagnostic = lastSubmissionDiagnostic(view) ?? (settled.status === "unanswered" && isString(settled.detail)
+							? { code: settled.reason, message: settled.detail } : undefined);
+
+						await runtime.commit(async (tx) => {
+							const state = await tx.doc(WorkflowSubmissionDoc, conversationId);
+
+							if (state.registration !== submissionRegistration) {throw missingSubmissionRegistration(submissionRegistration);}
+
+							state.result ??= diagnostic === undefined ? { kind: "no_submission" } : { kind: "no_submission", diagnostic };
+
+							return { status: "terminal", outcome: { status: "completed", result: null } };
+						}, executionContext);
+
+						return;
 					}
 
 					let reportText: string | undefined;
