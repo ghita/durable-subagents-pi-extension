@@ -107,16 +107,15 @@ export function createSubmissionExtension(conversationId: ConversationId, regist
 			: "Submit your final result by calling submit_result with the tool's arguments. Final assistant text is not a submission. If the tool reports invalid arguments, correct them and call it again. Once accepted, do not submit another result.")],
 	});
 
-	return { tool, extension };
+	return extension;
 }
 
 function isList<T, TOther>(value: ReadonlyArray<T> | TOther): value is ReadonlyArray<T> {
 	return Array.isArray(value);
 }
 
-/** Extend both the enabled and offered tool filters without widening any preset's other selections. */
-export function withSubmissionTool(config: AgentChange, registration: ReturnType<typeof createSubmissionExtension>): AgentChange {
-	const { tool, extension } = registration;
+/** Select the private extension without changing the preset's other extensions. */
+export function withSubmissionExtension(config: AgentChange, extension: Extension): AgentChange {
 	const extensions = config.extensions ?? [CodingTools];
 
 	const selected = isList(extensions) ? extensions
@@ -126,15 +125,25 @@ export function withSubmissionTool(config: AgentChange, registration: ReturnType
 		throw new Error(`The tool name ${SUBMIT_RESULT} is reserved for structured workflow submissions.`);
 	}
 
-	const { tools, modelTools } = config;
+	return { ...config, extensions: [...selected, extension] };
+}
 
-	return {
-		...config,
-		extensions: [...selected, extension],
-		tools: tools === undefined || tools === null ? tools : isList(tools) ? [...tools, tool] : { remove: tools.remove.filter(({ name }) => name !== SUBMIT_RESULT) },
-		modelTools: modelTools === undefined || modelTools === null ? modelTools : isList(modelTools) ? [...modelTools, tool]
-			: { ...modelTools, remove: modelTools.remove?.filter(({ name }) => name !== SUBMIT_RESULT) },
-	};
+/** Modify the child's stored filters after configure applies preset overrides to the inherited AgentDoc. */
+export async function offerSubmissionTool(tx: Tx, conversationId: ConversationId): Promise<void> {
+	const agent = await tx.doc(AgentDoc, conversationId);
+	const { tools, modelTools } = agent;
+
+	if (Array.isArray(tools)) {
+		if (!tools.includes(SUBMIT_RESULT)) {agent.tools = [...tools, SUBMIT_RESULT];}
+	} else if (tools?.remove.includes(SUBMIT_RESULT)) {
+		agent.tools = { remove: tools.remove.filter((name) => name !== SUBMIT_RESULT) };
+	}
+
+	if (Array.isArray(modelTools)) {
+		if (!modelTools.includes(SUBMIT_RESULT)) {agent.modelTools = [...modelTools, SUBMIT_RESULT];}
+	} else if (modelTools?.remove?.includes(SUBMIT_RESULT)) {
+		agent.modelTools = { ...modelTools, remove: modelTools.remove.filter((name) => name !== SUBMIT_RESULT) };
+	}
 }
 
 /** Keep registrations installed until the reporter and its child have settled. */

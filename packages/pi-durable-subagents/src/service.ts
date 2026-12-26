@@ -9,7 +9,7 @@ import type { ManagedAgentRecord, ManagedAgentsState, ManagedReportRecord } from
 import { AgentAnchor, AgentReporter } from "./tasks.ts";
 import type { ReporterInput } from "./tasks.ts";
 import { uniqueAgentName, validateAgentName } from "./names.ts";
-import { createSubmissionExtension, copySubmissionSchema, missingSubmissionRegistration, releaseSubmissionRegistration, hasSubmissionRegistration, withSubmissionTool, WorkflowSubmissionDoc, WORKFLOW_SUBMISSION_PREFIX } from "./submissions.ts";
+import { createSubmissionExtension, copySubmissionSchema, missingSubmissionRegistration, releaseSubmissionRegistration, hasSubmissionRegistration, offerSubmissionTool, withSubmissionExtension, WorkflowSubmissionDoc, WORKFLOW_SUBMISSION_PREFIX } from "./submissions.ts";
 import type { PrivateSubmissionOutcome } from "./submissions.ts";
 import { cappedContentAttributes, inTelemetrySpan } from "./telemetry.ts";
 
@@ -387,17 +387,19 @@ export class ManagedAgentService {
 
 					if (registration !== undefined && outputSchema !== undefined && registry !== undefined) {
 						const submission = createSubmissionExtension(child.id, registration, outputSchema);
-						childConfig = withSubmissionTool(childConfig, submission);
+						childConfig = withSubmissionExtension(childConfig, submission);
 						const requestState = await tx.doc(WorkflowSubmissionDoc, child.id);
 						requestState.registration = registration;
 						requestState.parameters = outputSchema;
 
 						// Publish the definition before the commit can make the reporter runnable.
-						registry.install(submission.extension);
-						installed = submission.extension;
+						registry.install(submission);
+						installed = submission;
 					}
 
 					await configure(tx, child.id, childConfig);
+
+					if (registration !== undefined) {await offerSubmissionTool(tx, child.id);}
 
 					const reporterInput: ReporterInput = {
 						agentName: name, conversationId: child.id, message: registration === undefined ? nativeMessageFor(name, request.message) : request.message,

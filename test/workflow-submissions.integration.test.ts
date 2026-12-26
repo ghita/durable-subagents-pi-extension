@@ -7,7 +7,8 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
 import { defineExtension, defineTool, hook, MemoryStorage, ToolResultEntry, ToolTask, UserEntry } from "@earendil-works/pi-durable";
-import type { Extension, JsonObject, Storage } from "@earendil-works/pi-durable";
+import type { AgentChange, Extension, JsonObject, Storage } from "@earendil-works/pi-durable";
+import { createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { defineWorkflow, runWorkflowDefinition } from "@ghita-m/agent-workflows";
@@ -58,11 +59,11 @@ function modelSetup(responses: Array<FauxResponseStep>) {
 	return { faux, models, model, ref };
 }
 
-async function open(setup: ReturnType<typeof modelSetup>, storage: Storage = new MemoryStorage(), extensions: Array<Extension> = []) {
+async function open(setup: ReturnType<typeof modelSetup>, storage: Storage = new MemoryStorage(), extensions: Array<Extension> = [], rootAgent?: AgentChange) {
 	const runtime = await openManagedAgentRuntime({
 		storage,
 		models: setup.models,
-		rootAgent: { model: setup.ref },
+		rootAgent: { model: setup.ref, ...rootAgent },
 		env: () => new NodeExecutionEnv({ cwd: process.cwd() }),
 		extensions,
 		settings: { retry: { enabled: false } },
@@ -167,6 +168,22 @@ describe("structured workflow submissions", () => {
 		expect(await runtime.service.pendingReports()).toEqual([]);
 	});
 
+	it.each(["tools", "modelTools"] as const)("adds submit_result to an inherited %s allowlist without widening it", async (filter) => {
+		const setup = modelSetup([({ messages }) => {
+			const system = messages.find((message) => message.role === "system");
+			expect(system?.toolsAdded?.map(({ name }) => name)).toEqual(["read", "submit_result"]);
+
+			return toolResponse("submit_result", { answer: "inherited" });
+		}]);
+
+		const runtime = await open(setup, new MemoryStorage(), [], { [filter]: [createReadTool()] });
+
+		await expect(runWorkflowDefinition({ backend: backendFor(runtime), definition: structuredDefinition() })).resolves.toMatchObject({
+			result: { kind: "submitted", value: { answer: "inherited" } },
+		});
+		expect((await runtime.root.agent(context)).tools.map(({ name }) => name)).toEqual(["read"]);
+	});
+
 	it("offers preset tools and a model-only submission tool, then corrects invalid arguments in the same Pi child", async () => {
 		const setup = modelSetup([
 			({ messages }) => {
@@ -189,7 +206,8 @@ describe("structured workflow submissions", () => {
 
 		const policy = readManagedAgentExecutionPolicy(undefined);
 		const managedTools = createManagedAgentToolsExtension(policy);
-		const runtime = await open(setup, new MemoryStorage(), [managedTools]);
+		const write = createWriteTool();
+		const runtime = await open(setup, new MemoryStorage(), [managedTools], { tools: [write], modelTools: [write] });
 		const modelRegistry = new ModelRegistry(await ModelRuntime.create({ refreshOnCreate: false, modelsPath: null }));
 		vi.spyOn(modelRegistry, "find").mockReturnValue(setup.model);
 		vi.spyOn(modelRegistry, "hasConfiguredAuth").mockReturnValue(true);

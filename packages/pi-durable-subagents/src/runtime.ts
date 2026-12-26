@@ -118,7 +118,7 @@ async function restoreSubmissionRegistrations(harness: ManagedAgentRuntime["harn
 		if (state?.registration !== registration || state.parameters === null
 			|| !registration.startsWith(WORKFLOW_SUBMISSION_PREFIX) || registry.snapshot().extension(registration) !== undefined) {throw missingSubmissionRegistration(registration);}
 
-		const { extension } = createSubmissionExtension(conversationId, registration, state.parameters);
+		const extension = createSubmissionExtension(conversationId, registration, state.parameters);
 		registry.install(extension);
 		restored.push({ extension, taskId: record.id });
 	}
