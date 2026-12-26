@@ -75,7 +75,7 @@ function fakeAgentRuntime(behavior: FakeBehavior = {}) {
 			const conversationId = index + 1 as PrivateAgentRequest["conversationId"];
 			// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- SAFETY: fake runtime values are monotonic opaque Durable ID stand-ins.
 			const reporterTaskId = index + 1 as PrivateAgentRequest["reporterTaskId"];
-			const request: PrivateAgentRequest = { conversationId, reporterTaskId, requestOwner: "workflow" };
+			const request: PrivateAgentRequest = { kind: "private", conversationId, reporterTaskId, requestOwner: "workflow" };
 			const call: IssuedCall = { prompt, options, request };
 			calls.push(call);
 			callsByRequest.set(reporterTaskId, call);
@@ -198,6 +198,7 @@ describe("blocking project workflow execution", () => {
 		const reportWait = deferred<ManagedReportRecord | undefined>();
 
 		const request: PrivateAgentRequest = {
+			kind: "private",
 			// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- SAFETY: Numeric branded IDs are opaque test stand-ins for Durable identifiers.
 			conversationId: 1 as PrivateAgentRequest["conversationId"],
 			// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- SAFETY: Numeric branded IDs are opaque test stand-ins for Durable identifiers.
@@ -214,10 +215,11 @@ describe("blocking project workflow execution", () => {
 				return request;
 			},
 			cancelPrivate: async () => undefined,
-			waitForPrivateReport: async () => {
+			waitForReport: async () => {
 				reportWaiting = true;
+				const report = await reportWait.promise;
 
-				return reportWait.promise;
+				return report === undefined ? { kind: "no_report" } : { kind: "report", report };
 			},
 		});
 

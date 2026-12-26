@@ -12,10 +12,34 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ManagedAgentsDoc, openManagedAgentRuntime } from "@ghita-m/pi-durable-subagents";
+import type { ManagedAgentRequest, ManagedAgentService, ManagedReportRecord, MessageResult, PrivateAgentRequest, PrivateAgentWaitOutcome, SpawnResult } from "@ghita-m/pi-durable-subagents";
+import type { AgentService } from "../src/agent-service.ts";
 
 type JsonValue = null | string | number | boolean | Array<JsonValue> | { [key: string]: JsonValue };
 
 const directories: Array<string> = [];
+
+function assertWaitForReportOverloads(service: ManagedAgentService, unionRequest: ManagedAgentRequest, privateRequest: PrivateAgentRequest,
+	namedRequest: SpawnResult, followUp: MessageResult): void {
+	const unionResult: Promise<ManagedReportRecord | undefined | PrivateAgentWaitOutcome> = service.waitForReport(unionRequest);
+	const privateResult: Promise<PrivateAgentWaitOutcome> = service.waitForReport(privateRequest);
+	const namedResult: Promise<ManagedReportRecord | undefined> = service.waitForReport(namedRequest);
+	const followUpResult: Promise<ManagedReportRecord | undefined> = service.waitForReport(followUp);
+
+	void [unionResult, privateResult, namedResult, followUpResult];
+}
+
+function assertAgentServiceWaitForReportOverloads(service: AgentService, unionRequest: ManagedAgentRequest, privateRequest: PrivateAgentRequest,
+	namedRequest: SpawnResult, followUp: MessageResult): void {
+	const unionResult: Promise<ManagedReportRecord | undefined | PrivateAgentWaitOutcome> = service.waitForReport(unionRequest);
+	const privateResult: Promise<PrivateAgentWaitOutcome> = service.waitForReport(privateRequest);
+	const namedResult: Promise<ManagedReportRecord | undefined> = service.waitForReport(namedRequest);
+	const followUpResult: Promise<ManagedReportRecord | undefined> = service.waitForReport(followUp);
+
+	void [unionResult, privateResult, namedResult, followUpResult];
+}
+
+void [assertWaitForReportOverloads, assertAgentServiceWaitForReportOverloads];
 
 afterEach(async () => { await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))); });
 
@@ -109,9 +133,9 @@ describe("independent Durable managed-agent runtime package", () => {
 			const followUp = await runtime.service.send(first.name, "Follow-up request.");
 
 			// These existing APIs still return only their asynchronous acceptance acknowledgements.
-			expect(Object.keys(first).sort()).toEqual(["conversationId", "name", "reporterTaskId"]);
-			expect(Object.keys(second).sort()).toEqual(["conversationId", "name", "reporterTaskId"]);
-			expect(Object.keys(followUp).sort()).toEqual(["conversationId", "reporterTaskId", "requestId"]);
+			expect(Object.keys(first).sort()).toEqual(["conversationId", "kind", "name", "reporterTaskId"]);
+			expect(Object.keys(second).sort()).toEqual(["conversationId", "kind", "name", "reporterTaskId"]);
+			expect(Object.keys(followUp).sort()).toEqual(["conversationId", "kind", "reporterTaskId", "requestId"]);
 
 			const requests = [first, second, followUp];
 
@@ -147,10 +171,20 @@ describe("independent Durable managed-agent runtime package", () => {
 
 			const privateName = privateTask.input.agentName;
 
-			await Promise.all([
+			const [ordinaryResult, privateResult] = await Promise.all([
 				runtime.service.waitForReport(ordinary),
 				runtime.service.waitForReport(privateRequest),
 			]);
+
+			expect(ordinaryResult).toMatchObject({ agentName: "same-as-workflow-label", requestOwner: null });
+
+			expect(privateResult).toMatchObject({ kind: "report", report: { agentName: privateName, requestOwner: "workflow" } });
+
+			await expect(runtime.service.waitForReport({ ...privateRequest, conversationId: ordinary.conversationId }))
+				.rejects.toThrow(/not an accepted managed-agent request/);
+			await expect(runtime.service.waitForReport({ kind: "spawn", conversationId: privateRequest.conversationId,
+				reporterTaskId: privateRequest.reporterTaskId, name: "ordinary" }))
+				.rejects.toThrow(/not an accepted managed-agent request/);
 
 			expect(await runtime.service.list()).toHaveLength(1);
 			expect(await runtime.service.status("same-as-workflow-label")).toMatchObject({ name: "same-as-workflow-label" });
@@ -179,7 +213,7 @@ describe("independent Durable managed-agent runtime package", () => {
 			const privateRequest = await runtime.service.spawnPrivate({ message: "Cancel this one-shot request." });
 			await runtime.service.cancelPrivate(privateRequest);
 
-			await expect(runtime.service.waitForReport(privateRequest)).resolves.toBeUndefined();
+			await expect(runtime.service.waitForReport(privateRequest)).resolves.toEqual({ kind: "no_report" });
 			await expect(runtime.service.waitForReport(ordinary)).resolves.toMatchObject({ agentName: "ordinary-survivor", requestOwner: null });
 			expect((await runtime.service.list()).map(({ name }) => name)).toEqual(["ordinary-survivor"]);
 		} finally { await runtime.close(); }
@@ -207,7 +241,7 @@ describe("independent Durable managed-agent runtime package", () => {
 			}), BACKGROUND_CONTEXT);
 
 			await expect(runtime.service.waitForReport({
-				name: "faulting", conversationId: runtime.root.id, reporterTaskId,
+				kind: "spawn", name: "faulting", conversationId: runtime.root.id, reporterTaskId,
 			})).rejects.toMatchObject({
 				code: "managed_agent_runtime_failure", message: expect.stringContaining("injected reporter fault"),
 			});

@@ -2,11 +2,11 @@ import type { ModelRegistry, Skill } from "@earendil-works/pi-coding-agent";
 import { readFile } from "node:fs/promises";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { createPiModelBridge } from "./model-bridge.ts";
-import type { AgentChange, Conversation, ConversationId, Extension, Harness, ModelRef, ToolRegistration } from '@earendil-works/pi-durable';
+import type { AgentChange, Conversation, ConversationId, Extension, Harness, JsonObject, ModelRef, ToolRegistration } from '@earendil-works/pi-durable';
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { ManagedAgentService, orderStatsRows } from '@ghita-m/pi-durable-subagents';
-import type { AgentFooterSummary as RuntimeAgentFooterSummary, AgentSummary as RuntimeAgentSummary, ManagedAgentActivitySummary, ManagedAgentRequest, ManagedReportRecord, MessageResult, PrivateAgentRequest, SpawnResult, StatsRow, UsageTotals } from '@ghita-m/pi-durable-subagents';
+import type { AgentFooterSummary as RuntimeAgentFooterSummary, AgentSummary as RuntimeAgentSummary, ManagedAgentActivitySummary, ManagedAgentRequest, ManagedReportRecord, MessageResult, PrivateAgentRequest, PrivateAgentWaitOutcome, SpawnResult, StatsRow, UsageTotals } from '@ghita-m/pi-durable-subagents';
 import { getPresetOrFallback } from './presets.ts';
 import type { AgentPreset, PresetCatalog } from './presets.ts';
 import type { ToolRegistry } from "./tool-registry.ts";
@@ -33,6 +33,7 @@ export type HerdrDisplayAgent = ManagedAgentActivitySummary;
 export interface AgentServiceOptions {
 	harness: Harness;
 	root: Conversation;
+	runtimeService?: ManagedAgentService;
 	cwd: string;
 	presets: PresetCatalog;
 	modelRegistry: ModelRegistry;
@@ -128,7 +129,7 @@ export class AgentService {
 		this.#skills = options.skills ?? [];
 		this.#executionPolicy = options.executionPolicy;
 		this.#managedAgentToolsExtension = options.managedAgentToolsExtension;
-		this.#runtime = new ManagedAgentService({ harness: options.harness, root: options.root, cwd: options.cwd,
+		this.#runtime = options.runtimeService ?? new ManagedAgentService({ harness: options.harness, root: options.root, cwd: options.cwd,
 			models: createPiModelBridge(options.modelRegistry), telemetry: options.telemetry });
 	}
 
@@ -163,7 +164,7 @@ export class AgentService {
 	}
 
 	/** Spawn one private child that has no ordinary managed-agent name or lookup entry. */
-	async spawnPrivate(presetId: string | undefined, message: string): Promise<PrivateAgentRequest> {
+	async spawnPrivate(presetId: string | undefined, message: string, outputSchema?: JsonObject & { readonly type: "object" }): Promise<PrivateAgentRequest> {
 		let preset: AgentPreset | undefined;
 
 		if (presetId !== undefined) {
@@ -180,17 +181,28 @@ export class AgentService {
 
 		const config = await this.#agentConfiguration(preset);
 
-		return this.#runtime.spawnPrivate({ message, config });
+		return this.#runtime.spawnPrivate({ message, config, outputSchema });
 	}
 
 	cancelPrivate(request: PrivateAgentRequest): Promise<void> { return this.#runtime.cancelPrivate(request); }
 
-	async waitForPrivateReport(request: PrivateAgentRequest): Promise<ManagedReportRecord | undefined> {
-		const report = await this.#runtime.waitForReport(request);
+	waitForReport(request: PrivateAgentRequest): Promise<PrivateAgentWaitOutcome>;
+	waitForReport(request: SpawnResult | MessageResult): Promise<ManagedReportRecord | undefined>;
+	waitForReport(request: ManagedAgentRequest): Promise<ManagedReportRecord | undefined | PrivateAgentWaitOutcome>;
+	async waitForReport(request: ManagedAgentRequest): Promise<ManagedReportRecord | undefined | PrivateAgentWaitOutcome> {
+		switch (request.kind) {
+			case "private": {
+				const result = await this.#runtime.waitForReport(request);
 
-		if (report !== undefined) {await this.#runtime.markReportDelivered(report.id);}
+				if (result.kind === "report") {await this.#runtime.markReportDelivered(result.report.id);}
 
-		return report;
+				return result;
+			}
+
+			case "spawn":
+			case "message":
+				return this.#runtime.waitForReport(request);
+		}
 	}
 
 	async #agentConfiguration(preset: AgentPreset | undefined): Promise<AgentChange> {
@@ -294,7 +306,6 @@ export class AgentService {
 	activityAgents(): Promise<Array<ManagedAgentActivitySummary>> { return this.#runtime.activityAgents(); }
 	herdrDisplayAgents(): Promise<Array<HerdrDisplayAgent>> { return this.activityAgents(); }
 	pendingReports() { return this.#runtime.pendingReports(); }
-	waitForReport(request: ManagedAgentRequest): Promise<ManagedReportRecord | undefined> { return this.#runtime.waitForReport(request); }
 	markReportDelivered(reportId: string) { return this.#runtime.markReportDelivered(reportId); }
 	async stats(): Promise<{ total: UsageTotals; rows: Array<StatsRow> }> {
 		const stats = await this.#runtime.stats();

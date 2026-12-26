@@ -101,6 +101,9 @@ The interactive confirmation that grants workflow folder trust.
 **Workflow subagent call**:
 A one-shot, preset-backed private subagent request owned by one workflow run. Its optional label describes the call and distinguishes memoized attempts; it is not an address or follow-up handle.
 
+**Structured workflow subagent call**:
+A workflow subagent call that returns a schema-validated submission instead of a text report. Its submission tool and accepted result belong only to that request.
+
 **Workflow run**:
 One execution of a workflow within a Pi session, with a run ID and minimal lifecycle state.
 

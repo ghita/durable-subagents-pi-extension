@@ -92,7 +92,7 @@ const SubagentParameters = Type.Object({
 
 export interface DurableManagedSessionRuntime {
 	sessionFile: string;
-	service: Pick<ManagedSessionRuntime["service"], "list"> & Partial<Pick<ManagedSessionRuntime["service"], "footerSummaries" | "status" | "stats" | "stopAll" | "stop" | "send" | "spawn" | "updateInherited" | "spawnPrivate" | "cancelPrivate" | "waitForPrivateReport">>;
+	service: Pick<ManagedSessionRuntime["service"], "list"> & Partial<Pick<ManagedSessionRuntime["service"], "footerSummaries" | "status" | "stats" | "stopAll" | "stop" | "send" | "spawn" | "updateInherited" | "spawnPrivate" | "cancelPrivate" | "waitForReport">>;
 	herdrMonitor?: ManagedSessionRuntime["herdrMonitor"];
 	reportDisplayError(error: Error): void;
 	flushUsage?(): Promise<void>;

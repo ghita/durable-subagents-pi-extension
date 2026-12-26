@@ -1,8 +1,15 @@
 import { randomUUID } from "node:crypto";
-import type { WorkflowAgentOptions, WorkflowBackend, WorkflowBackendRun, WorkflowContext, WorkflowDefinition, WorkflowRunEvent, WorkflowRunObserver } from "./workflows.ts";
+import { Value } from "typebox/value";
+import type { Static, TObject, TSchema } from "typebox";
+import { unsupportedSubmissionKeyword } from "./submission-schema.ts";
+import type { WorkflowAgentOptions, WorkflowBackend, WorkflowBackendActivity, WorkflowBackendRun, WorkflowContext, WorkflowDefinition, WorkflowRunEvent, WorkflowRunObserver, WorkflowStructuredAgentCall, WorkflowStructuredOutcome } from "./workflows.ts";
 import { WORKFLOW_PROGRESS_TEXT_MAX_LENGTH } from "./workflows.ts";
 
-export type WorkflowJsonValue = null | boolean | number | string | Array<WorkflowJsonValue> | { [key: string]: WorkflowJsonValue };
+export interface WorkflowJsonObject { [key: string]: WorkflowJsonValue }
+
+export type WorkflowJsonValue = null | boolean | number | string | Array<WorkflowJsonValue> | WorkflowJsonObject;
+
+type CancellableRun = Pick<WorkflowBackendRun, "cancel">;
 
 export interface WorkflowRunOutcome {
 	workflowName: string;
@@ -80,9 +87,8 @@ function truncateProgressText(value: string): string {
 	return Array.from(value).slice(0, WORKFLOW_PROGRESS_TEXT_MAX_LENGTH).join("");
 }
 
-// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Classify unknown thrown values from workflow or backend execution.
-function hasAbortName(value: unknown): boolean {
-	// oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: Narrow an unknown thrown value before reading its error name.
+/** Classify unknown thrown values from workflow or backend execution. */
+function hasAbortName(value: unknown): value is { name: "AbortError" } {
 	return value !== null && typeof value === "object" && "name" in value && value.name === "AbortError";
 }
 
@@ -102,7 +108,7 @@ function isReport(value: unknown): value is string | null {
 }
 
 /** Recursively check JSON compatibility, rejecting cycles and non-finite numbers. */
-function isJsonValue(value: unknown, seen = new Set<object>()): value is WorkflowJsonValue {
+function isJsonValue<T>(value: T, seen = new Set<object>()): value is T & WorkflowJsonValue {
 	if (value === null || typeof value === "string" || typeof value === "boolean") {return true;}
 
 	if (typeof value === "number") {return Number.isFinite(value);}
@@ -145,6 +151,20 @@ function copyJson(value: WorkflowJsonValue): WorkflowJsonValue {
 	return value;
 }
 
+/** Check the public schema contract at the dynamically loaded workflow boundary. */
+function isObjectOutputSchema<T>(value: T): value is T & WorkflowJsonObject & { readonly type: "object" } {
+	return isJsonValue(value) && isJsonObject(value) && value.type === "object";
+}
+
+/** Backend registration and the workflow's result check must see the same schema throughout the request. */
+function freezeSchema(value: WorkflowJsonValue): void {
+	if (Array.isArray(value) || isJsonObject(value)) {
+		for (const child of Object.values(value)) {freezeSchema(child);}
+
+		Object.freeze(value);
+	}
+}
+
 /** Validate and copy an untrusted workflow argument or result, throwing with its label if invalid. */
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Validate workflow inputs and returns before crossing the JSON boundary.
 function validateJson(value: unknown, label: string): WorkflowJsonValue {
@@ -157,13 +177,19 @@ function validateJson(value: unknown, label: string): WorkflowJsonValue {
 function isAgentOptions(value: unknown): value is WorkflowAgentOptions {
 	if (value === undefined) {return true;}
 
-	if (value === null || typeof value !== "object" || Array.isArray(value)) {return false;}
+	if (value === null || typeof value !== "object" || Array.isArray(value) || (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)) {return false;}
 
-	if ("presetId" in value && value.presetId !== undefined && (!isString(value.presetId) || !/^\S(?:[\s\S]*\S)?$/.test(value.presetId))) {return false;}
+	// oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: Property keys are dynamically supplied option names.
+	if (Reflect.ownKeys(value).some((key) => typeof key !== "string" || (key !== "presetId" && key !== "label"))) {return false;}
 
-	if ("label" in value && value.label !== undefined && (!isString(value.label) || !/\S/.test(value.label))) {return false;}
+	const presetId: unknown = Object.getOwnPropertyDescriptor(value, "presetId")?.value;
+	const label: unknown = Object.getOwnPropertyDescriptor(value, "label")?.value;
 
-	return Object.keys(value).every((key) => key === "presetId" || key === "label");
+	if (presetId !== undefined && (!isString(presetId) || !/^\S(?:[\s\S]*\S)?$/.test(presetId))) {return false;}
+
+	if (label !== undefined && (!isString(label) || !/\S/.test(label))) {return false;}
+
+	return true;
 }
 
 /** Validate an untrusted `ctx.agent` call and normalize omitted options and fields. */
@@ -187,7 +213,7 @@ function validateAgent(prompt: unknown, value: unknown): ValidatedAgentCall {
 function isFatalFailure(error: unknown, backend: WorkflowBackend, signal: AbortSignal): boolean {
 	if (signal.aborted) {return true;}
 
-	if (hasFailureCode(error) && (error.code === "workflow_invalid_arguments" || error.code === "workflow_backend_start_failure")) {return true;}
+	if (hasFailureCode(error) && (error.code === "workflow_invalid_arguments" || error.code === "workflow_backend_start_failure" || error.code === "workflow_structured_unsupported" || error.code === "workflow_invalid_submission")) {return true;}
 
 	return backend.isFatalError?.(error) ?? false;
 }
@@ -228,9 +254,9 @@ function failedStart(error: unknown): Error {
 }
 
 /** Run a previously loaded trusted definition with the supplied host backend. */
-export async function runWorkflowDefinition(options: {
+export async function runWorkflowDefinition<TInput, TResult>(options: {
 	backend: WorkflowBackend;
-	definition: WorkflowDefinition;
+	definition: WorkflowDefinition<TInput, TResult>;
 	workflowName?: string;
 	args?: unknown;
 	signal?: AbortSignal;
@@ -246,6 +272,11 @@ export async function runWorkflowDefinition(options: {
 	if (signal.aborted) {throw abortError(signal);}
 
 	const args = validateJson(options.args === undefined ? {} : options.args, "Workflow arguments");
+
+	if (definition.argsSchema !== undefined && !Value.Check(definition.argsSchema, args)) {
+		throw codedError("Workflow arguments do not match the workflow's argsSchema.", "workflow_invalid_arguments");
+	}
+
 	const runId = randomUUID();
 	let seq = 0;
 
@@ -258,13 +289,18 @@ export async function runWorkflowDefinition(options: {
 	};
 
 	const outcomes = new Map<string, Promise<string | null>>();
-	const outstanding = new Set<WorkflowBackendRun>();
-	const pendingStarts = new Set<Promise<WorkflowBackendRun>>();
-	const cancellations = new WeakMap<WorkflowBackendRun, Promise<void>>();
+	const outstanding = new Set<CancellableRun>();
+	const pendingStarts = new Set<Promise<CancellableRun>>();
+	const cancellations = new WeakMap<CancellableRun, Promise<void>>();
 	const activeAttemptCancellations = new Set<() => void>();
+	let acceptingStarts = true;
+	// Only cancellations from structured waits affect status without an invocation abort.
+	const structuredCancellations = new WeakSet<object>();
+	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Rejections may escape a workflow or parallel thunk unchanged.
+	const isStructuredCancellation = (error: unknown): boolean => hasAbortName(error) && structuredCancellations.has(error);
 
 	/** Cancel a backend handle at most once and suppress unobserved cancellation rejections. */
-	const cancelRun = (handle: WorkflowBackendRun): Promise<void> => {
+	const cancelRun = (handle: CancellableRun): Promise<void> => {
 		const existing = cancellations.get(handle);
 
 		if (existing !== undefined) {return existing;}
@@ -286,7 +322,7 @@ export async function runWorkflowDefinition(options: {
 		});
 
 		const starting = [...pendingStarts].map(async (start) => {
-			let handle: WorkflowBackendRun;
+			let handle: CancellableRun;
 
 			try {handle = await start;}
 			catch {return;}
@@ -304,8 +340,15 @@ export async function runWorkflowDefinition(options: {
 	};
 
 	/** Track one real backend attempt, emitting exactly one lifecycle terminal status. */
-	const executeAgent = async (prompt: string, agentOptions: WorkflowAgentOptions): Promise<string | null> => {
+	const executeAgent = async <TRun extends CancellableRun, TResult>(
+		kind: "text" | "structured",
+		agentOptions: WorkflowAgentOptions,
+		startAgent: (onActivity: (activity: WorkflowBackendActivity) => void) => Promise<TRun>,
+		wait: (handle: TRun) => Promise<{ result: TResult; status: "no_report" | "completed" }>,
+	): Promise<TResult> => {
 		if (signal.aborted) {throw abortError(signal);}
+
+		if (!acceptingStarts) {throw new DOMException("The workflow invocation is no longer accepting agent starts.", "AbortError");}
 
 		const agentId = randomUUID();
 		const eventOptions: AgentEventOptions = {};
@@ -349,13 +392,13 @@ export async function runWorkflowDefinition(options: {
 		};
 
 		status("starting");
-		let start: Promise<WorkflowBackendRun>;
+		let start: Promise<TRun>;
 
-		try {start = Promise.resolve(backend.start(prompt, agentOptions, signal, onActivity));}
+		try {start = Promise.resolve(startAgent(onActivity));}
 		catch (error) {start = Promise.reject(error);}
 
 		pendingStarts.add(start);
-		let handle: WorkflowBackendRun | undefined;
+		let handle: TRun | undefined;
 
 		try {
 			try {handle = await start;}
@@ -379,26 +422,36 @@ export async function runWorkflowDefinition(options: {
 
 			if (signal.aborted) {throw abortError(signal);}
 
-			const report = await withAbort(handle.waitForReport(), signal);
+			const settled = await withAbort(wait(handle), signal);
 
 			if (signal.aborted) {throw abortError(signal);}
 
-			if (!isReport(report)) {throw new TypeError("Workflow backend reports must be text or null.");}
-
 			outstanding.delete(handle);
-			status(report === null ? "no_report" : "completed");
+			status(settled.status);
 
-			return report;
+			return settled.result;
 		} catch (error) {
 			if (signal.aborted) {
 				status("cancelled");
 				throw abortError(signal);
 			}
 
-			status("failed");
+			const structuredCancellation = kind === "structured" && hasAbortName(error);
+
+			if (structuredCancellation) {
+				structuredCancellations.add(error);
+				status("cancelled");
+			} else {status("failed");}
 
 			if (handle !== undefined) {
-				await cancelRun(handle);
+				try {await cancelRun(handle);}
+				catch (cleanupError) {
+					if (!structuredCancellation) {throw cleanupError;}
+
+					// Once the invocation closes, outstanding-run cleanup reports this failure instead.
+					if (acceptingStarts) {emit({ type: "log", message: "Cleanup failed for a cancelled structured workflow subagent." });}
+				}
+
 				outstanding.delete(handle);
 			}
 
@@ -408,7 +461,7 @@ export async function runWorkflowDefinition(options: {
 
 	/** Validate and deduplicate one agent call, sharing identical in-flight or successful outcomes in this invocation. */
 	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Dynamically loaded workflow JS can violate the declared context types.
-	const agent = (prompt: unknown, rawOptions?: unknown): Promise<string | null> => {
+	const agentText = (prompt: unknown, rawOptions?: unknown): Promise<string | null> => {
 		const validated = validateAgent(prompt, rawOptions);
 		const agentOptions = validated.options;
 		const key = JSON.stringify([validated.prompt, agentOptions.presetId ?? null, agentOptions.label ?? null]);
@@ -416,11 +469,91 @@ export async function runWorkflowDefinition(options: {
 
 		if (existing !== undefined) {return existing;}
 
-		const outcome = executeAgent(validated.prompt, agentOptions);
+		const outcome = executeAgent("text", agentOptions, (onActivity) => backend.start(validated.prompt, agentOptions, signal, onActivity), async (handle) => {
+			const report = await handle.waitForReport();
+
+			if (!isReport(report)) {throw new TypeError("Workflow backend reports must be text or null.");}
+
+			return { result: report, status: report === null ? "no_report" : "completed" };
+		});
+
 		outcomes.set(key, outcome);
 		void outcome.catch(() => {if (outcomes.get(key) === outcome) {outcomes.delete(key);}});
 
 		return outcome;
+	};
+
+	/** Structured calls are independent requests, even when their prompts and labels match. */
+	const agentStructured = async <TOutput extends TObject, TInput extends TSchema>(
+		call: WorkflowStructuredAgentCall<TOutput, TInput>,
+	): Promise<WorkflowStructuredOutcome<Static<TOutput>>> => {
+		// oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: Structured calls may originate in dynamically loaded JavaScript.
+		if (call === null || typeof call !== "object" || Array.isArray(call) || (Object.getPrototypeOf(call) !== Object.prototype && Object.getPrototypeOf(call) !== null)) {
+			throw codedError("Structured ctx.agent calls require a plain options object.", "workflow_invalid_arguments");
+		}
+
+		const allowed = new Set(["prompt", "inputSchema", "input", "outputSchema", "presetId", "label"]);
+
+		// oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: Property keys are dynamically supplied call arguments.
+		if (Reflect.ownKeys(call).some((key) => typeof key !== "string" || !allowed.has(key))) {
+			throw codedError("Structured ctx.agent calls contain an unsupported option.", "workflow_invalid_arguments");
+		}
+
+		const startStructured = backend.startStructured?.bind(backend);
+
+		if (startStructured === undefined) {
+			throw codedError("This workflow backend does not support structured submissions.", "workflow_structured_unsupported");
+		}
+
+		const { inputSchema, input, outputSchema, prompt: source, presetId, label } = call;
+
+		if (!isObjectOutputSchema(outputSchema)) {
+			throw codedError('Structured workflow output schemas must have type "object" at the root.', "workflow_invalid_arguments");
+		}
+
+		const unsupported = unsupportedSubmissionKeyword(outputSchema);
+
+		if (unsupported !== undefined) {
+			throw codedError(`Unsupported structured workflow output schema at ${unsupported}. Use JSON Schema constraints supported by structured calls.`, "workflow_invalid_arguments");
+		}
+
+		// Cloning retains JSON Schema but discards TypeBox's non-enumerable builder metadata.
+		const parameters = structuredClone(outputSchema);
+		freezeSchema(parameters);
+		let prompt: string;
+
+		// oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: Validate the prompt/builder choice for dynamically loaded JS workflows.
+		if (typeof source === "function") {
+			if (inputSchema === undefined) {throw codedError("A prompt builder requires an input schema.", "workflow_invalid_arguments");}
+
+			if (!Value.Check(inputSchema, input)) {
+				const error = Value.Errors(inputSchema, input)[0];
+				throw codedError(`Invalid structured workflow input at ${error?.instancePath || "/"}: ${error?.message ?? "does not match the schema"}.`, "workflow_invalid_arguments");
+			}
+
+			prompt = source(input);
+		} else {
+			if (inputSchema !== undefined) {throw codedError("An input schema requires a prompt builder.", "workflow_invalid_arguments");}
+
+			prompt = source;
+		}
+
+		const validated = validateAgent(prompt, { presetId, label });
+
+		return executeAgent("structured", validated.options,
+			(onActivity) => startStructured(validated.prompt, validated.options, parameters, signal, onActivity),
+			async (handle): Promise<{ result: WorkflowStructuredOutcome<Static<TOutput>>; status: "no_report" | "completed" }> => {
+				const result = await handle.waitForSubmission();
+
+				if (result.kind === "no_submission") {return { result, status: "no_report" };}
+
+				const value = result.value;
+
+				if (!isJsonValue(value) || !Value.Check(parameters, value)) {throw codedError("Workflow backend submission does not match the output schema.", "workflow_invalid_submission");}
+
+				return { result: { kind: "submitted", value }, status: "completed" };
+			},
+		);
 	};
 
 	/** Run workflow thunks concurrently and return results in input order, nulling ordinary failures and propagating fatal ones. */
@@ -428,6 +561,9 @@ export async function runWorkflowDefinition(options: {
 		const values = await withAbort(Promise.all(calls.map(async (call): Promise<{ value: T | null; error?: unknown }> => {
 			try {return { value: await call() };}
 			catch (error) {
+				// A request-scoped structured cancellation settles only this call; it does not cancel siblings.
+				if (isStructuredCancellation(error)) {return { value: null };}
+
 				if (signal.aborted || isFatalFailure(error, backend, signal)) {return { value: null, error };}
 
 				return { value: null };
@@ -442,6 +578,18 @@ export async function runWorkflowDefinition(options: {
 
 		return values.map(({ value }) => value);
 	};
+
+	// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- SAFETY: Runtime dispatch below verifies the string or structured-call branch before use.
+	const agent: WorkflowContext["agent"] = ((promptOrCall: string | WorkflowStructuredAgentCall<TObject, TSchema>, rawOptions?: WorkflowAgentOptions) => {
+		// oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: Distinguish the two declared public invocation forms.
+		if (typeof promptOrCall === "string") {return agentText(promptOrCall, rawOptions);}
+
+		if (rawOptions !== undefined) {
+			throw codedError("Structured ctx.agent calls accept options in their call object.", "workflow_invalid_arguments");
+		}
+
+		return agentStructured(promptOrCall);
+	}) as WorkflowContext["agent"];
 
 	const context: WorkflowContext = {
 		signal,
@@ -459,7 +607,9 @@ export async function runWorkflowDefinition(options: {
 	emit({ type: "run.started", workflowName: displayText(workflowName) });
 
 	try {
-		const returned: unknown = await withAbort(Promise.resolve(definition.run(args, context)), signal);
+		// SAFETY: Schema-backed definitions receive only args checked against argsSchema above; the cast bridges that runtime validation to the generic input type. Untyped definitions retain their legacy optional-input contract and JSON-only trust boundary.
+		// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- SAFETY: Dynamic workflow input is checked against argsSchema when declared; otherwise the untyped workflow accepts optional JSON-compatible input.
+		const returned: unknown = await withAbort(Promise.resolve(definition.run(args as TInput, context)), signal);
 		outcome = returned === undefined
 			? { workflowName, result: undefined }
 			: { workflowName, result: validateJson(returned, `Result from workflow "${workflowName}"`) };
@@ -467,14 +617,21 @@ export async function runWorkflowDefinition(options: {
 	} catch (error) {
 		failed = true;
 		failure = error;
-		finalStatus = signal.aborted && hasAbortName(error) ? "cancelled" : "failed";
+		finalStatus = isStructuredCancellation(error) || (signal.aborted && hasAbortName(error)) ? "cancelled" : "failed";
 	}
+
+	// Parallel siblings may resume after cleanup takes its snapshot, even with no signal abort.
+	acceptingStarts = false;
 
 	try {await cancelOutstanding();}
 	catch (error) {
-		failed = true;
-		failure = error;
-		finalStatus = "failed";
+		if (isStructuredCancellation(failure)) {
+			emit({ type: "log", message: "Cleanup failed while cancelling outstanding workflow subagents." });
+		} else {
+			failed = true;
+			failure = error;
+			finalStatus = "failed";
+		}
 	}
 
 	emit({ type: "run.settled", status: finalStatus });

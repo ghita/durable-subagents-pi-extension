@@ -5,11 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { createWorkflowManager } from "@ghita-m/agent-workflows";
-import type { WorkflowBackend, WorkflowBackendRun, WorkflowAgentOptions } from "../packages/agent-workflows/src/workflows.ts";
+import type { WorkflowBackend, WorkflowAgentOptions, WorkflowJsonObject } from "@ghita-m/agent-workflows";
 
 const directories: Array<string> = [];
-const SOURCE_START = "--- SOURCES ---";
-const SOURCE_END = "--- END SOURCES ---";
 
 const WebResearchResultSchema = Type.Object({
 	question: Type.String(),
@@ -34,7 +32,7 @@ const WebResearchResultSchema = Type.Object({
 		label: Type.String(),
 		presetId: Type.String(),
 		prompt: Type.String(),
-		response: Type.Union([Type.String(), Type.Null()]),
+		response: Type.Union([Type.String(), Type.Null(), Type.Object({ kind: Type.String() }, { additionalProperties: true })]),
 	})),
 	sources: Type.Array(Type.Object({ title: Type.String(), url: Type.String(), relevance: Type.String() })),
 	unavailableSources: Type.Array(Type.Object({ title: Type.String(), url: Type.Optional(Type.String()), reason: Type.String() })),
@@ -74,8 +72,8 @@ async function approvedExample() {
 	return { projectDirectory, approvalDirectory };
 }
 
-function sourceBlock(title: string, url: string, relevance = "Supports the finding."): string {
-	return `- Title: ${title}\n  URL: ${url}\n  Relevance: ${relevance}`;
+function source(title: string, url: string, relevance = "Supports the finding.") {
+	return { title, url, relevance };
 }
 
 function abortableFetch() {
@@ -99,44 +97,52 @@ function abortableFetch() {
 	return { fetcher, started, requestSignal: () => signal };
 }
 
-function fakeBackend(options: { clarityReport?: string | null; sourceReports?: ReadonlyArray<string | null>; planReports?: ReadonlyArray<string | null>; synthesis?: string | null } = {}) {
-	const calls: Array<{ prompt: string; options: WorkflowAgentOptions }> = [];
+type FakeResponses = {
+	claritySubmission?: WorkflowJsonObject | null;
+	investigations?: ReadonlyArray<WorkflowJsonObject | null>;
+	plans?: ReadonlyArray<WorkflowJsonObject | null>;
+	synthesis?: string | null;
+};
+
+function fakeBackend(responses: FakeResponses = {}) {
+	const calls: Array<{ prompt: string; options: WorkflowAgentOptions; schema?: WorkflowJsonObject }> = [];
 	let activeReports = 0;
 	let maximumConcurrentReports = 0;
 	let planningCalls = 0;
 
 	const backend: WorkflowBackend = {
-		async start(prompt, agentOptions): Promise<WorkflowBackendRun> {
-			calls.push({ prompt, options: agentOptions });
-			const label = agentOptions.label;
+		async start(prompt, options) {
+			calls.push({ prompt, options });
+			expect(options.label).toBe("research synthesis");
+
+			return { waitForReport: async () => responses.synthesis ?? null, async cancel() {} };
+		},
+		async startStructured(prompt, options, schema) {
+			calls.push({ prompt, options, schema });
+			const label = options.label;
 			const planIndex = label?.includes("planning") ? planningCalls++ : -1;
+			const investigator = label?.match(/investigator (\d+)$/)?.[1];
+			let value: WorkflowJsonObject | null = null;
+
+			if (label === "research question clarity") {
+				value = responses.claritySubmission === undefined ? { decision: { kind: "clear" } } : responses.claritySubmission;
+			} else if (planIndex >= 0) {
+				const plan = responses.plans?.[planIndex];
+				value = plan !== undefined ? plan : planIndex === 0
+					? { coverageSufficient: false, tasks: ["Investigate primary evidence", "Investigate limitations and counterevidence", "Investigate historical context"], evidenceGaps: [] }
+					: { coverageSufficient: true, tasks: [], evidenceGaps: [] };
+			} else if (investigator !== undefined) {
+				value = responses.investigations?.[Number(investigator) - 1] ?? null;
+			}
 
 			return {
-				async waitForReport() {
+				async waitForSubmission() {
 					activeReports++;
 					maximumConcurrentReports = Math.max(maximumConcurrentReports, activeReports);
+					await new Promise<void>((resolve) => { setImmediate(resolve); });
+					activeReports--;
 
-					try {
-						await new Promise<void>((resolve) => { setImmediate(resolve); });
-
-						if (label === "research question clarity") {
-							return options.clarityReport === undefined
-								? JSON.stringify({ clear: true, missingClarification: "" })
-								: options.clarityReport;
-						}
-
-						if (planIndex >= 0) {
-							return options.planReports?.[planIndex] ?? (planIndex === 0
-								? JSON.stringify({ coverageSufficient: false, tasks: ["Investigate primary evidence", "Investigate limitations and counterevidence", "Investigate historical context"], evidenceGaps: [] })
-								: JSON.stringify({ coverageSufficient: true, tasks: [], evidenceGaps: [] }));
-						}
-
-						const investigator = label?.match(/investigator (\d+)$/)?.[1];
-
-						if (investigator !== undefined) {return options.sourceReports?.[Number(investigator) - 1] ?? null;}
-
-						return options.synthesis ?? null;
-					} finally {activeReports--;}
+					return value === null ? { kind: "no_submission" } : { kind: "submitted", value };
 				},
 				async cancel() {},
 			};
@@ -176,15 +182,15 @@ describe("copyable blocking web-research workflow", () => {
 		expect(preset).toContain("tools: [web_search]");
 		expect(preset).not.toContain("skills:");
 		expect(preset).toContain("configured search tools and skills");
-		expect(preset).not.toContain(SOURCE_START);
-		expect(preset).not.toContain(SOURCE_END);
+		expect(preset).not.toContain("submit_result");
+		expect(preset).not.toContain("--- SOURCES ---");
 	});
 
 	it("does not preflight Tavily credentials and defers search method to the researcher preset", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
 
 		const fake = fakeBackend({
-			planReports: [JSON.stringify({ coverageSufficient: false, tasks: ["Investigate the topic"], evidenceGaps: [] })],
+			plans: [{ coverageSufficient: false, tasks: ["Investigate the topic"], evidenceGaps: [] }],
 		});
 
 		vi.stubEnv("TAVILY_API_KEY", "");
@@ -216,7 +222,7 @@ describe("copyable blocking web-research workflow", () => {
 		const clarificationQuestion = "How old is your child, and what is your budget for the 3D printer?";
 
 		const fake = fakeBackend({
-			clarityReport: JSON.stringify({ clear: false, missingClarification: clarificationQuestion }),
+			claritySubmission: { decision: { kind: "unclear", question: clarificationQuestion } },
 		});
 
 		const question = "noa ctually I want a research on what a 3D printer i could buy for my kid";
@@ -252,18 +258,50 @@ describe("copyable blocking web-research workflow", () => {
 		expect(markdown).toContain("## Run settings");
 		expect(markdown).toContain("\"investigatorLimit\": 5");
 		expect(markdown).toContain("\"followUpRoundLimit\": 2");
-		expect(markdown).toContain("\"clear\": false,\n  \"missingClarification\":");
+		expect(markdown).toContain('"kind": "unclear"');
 		expect(markdown).toContain("You are the intake assessor");
 		expect(markdown).toContain("\nQUESTION\n");
+	});
+
+	it("stops planning on a missing clarity submission without asking for clarification", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
+		const fake = fakeBackend({ claritySubmission: null });
+		const outcome = await runExample({ question: "What is the evidence?" }, fake.backend, projectDirectory, approvalDirectory);
+		const result = Value.Parse(WebResearchResponseSchema, outcome.result);
+		const saved = await readSavedResult(result.metadata.savedTo);
+
+		expect(fake.calls.map(({ options }) => options.label)).toEqual(["research question clarity"]);
+		expect(result.report).toContain("the clarity check did not submit a valid decision");
+		expect(result.report).not.toContain("Please clarify");
+		expect(saved.agentCalls[0]?.response).toEqual({ kind: "no_submission" });
+	});
+
+	it("treats missing planning submissions as failures and preserves earlier evidence gaps", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
+		const initialMissing = fakeBackend({ plans: [null] });
+		const followUpMissing = fakeBackend({ plans: [{ coverageSufficient: false, tasks: ["Collect evidence"], evidenceGaps: ["Unresolved span"] }, null] });
+		const initial = await runExample({ question: "Missing initial plan" }, initialMissing.backend, projectDirectory, approvalDirectory);
+		const followUp = await runExample({ question: "Missing follow-up plan" }, followUpMissing.backend, projectDirectory, approvalDirectory);
+		const initialResult = Value.Parse(WebResearchResponseSchema, initial.result);
+		const followUpResult = Value.Parse(WebResearchResponseSchema, followUp.result);
+
+		expect(initialMissing.calls.map(({ options }) => options.label)).toEqual(["research question clarity", "research planning"]);
+		expect(initialResult.report).toContain("no investigators were scheduled");
+		expect(followUpMissing.calls.map(({ options }) => options.label)).toEqual([
+			"research question clarity", "research planning", "investigator 1", "follow-up planning 1",
+		]);
+		expect((await readSavedResult(followUpResult.metadata.savedTo)).evidenceGaps).toEqual([
+			"Unresolved span", "Follow-up round 1 could not be planned.", "No findings were returned for failed research task: Collect evidence",
+		]);
 	});
 
 	it("adds matching suffixes instead of overwriting existing result files", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
 		const question = "No overwrite";
-		const first = await runExample({ question }, fakeBackend({ clarityReport: JSON.stringify({ clear: false, missingClarification: "First clarification" }) }).backend, projectDirectory, approvalDirectory);
+		const first = await runExample({ question }, fakeBackend({ claritySubmission: { decision: { kind: "unclear", question: "First clarification" } } }).backend, projectDirectory, approvalDirectory);
 		const firstResponse = Value.Parse(WebResearchResponseSchema, first.result);
 		const firstSaved = await readSavedResult(firstResponse.metadata.savedTo);
-		const second = await runExample({ question }, fakeBackend({ clarityReport: JSON.stringify({ clear: false, missingClarification: "Second clarification" }) }).backend, projectDirectory, approvalDirectory);
+		const second = await runExample({ question }, fakeBackend({ claritySubmission: { decision: { kind: "unclear", question: "Second clarification" } } }).backend, projectDirectory, approvalDirectory);
 		const secondResponse = Value.Parse(WebResearchResponseSchema, second.result);
 
 		expect(firstResponse.metadata.fileName).toBe("no-overwrite_research.json");
@@ -278,8 +316,8 @@ describe("copyable blocking web-research workflow", () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
 
 		const fake = fakeBackend({
-			clarityReport: JSON.stringify({ clear: true, missingClarification: "" }),
-			planReports: [JSON.stringify({ coverageSufficient: false, tasks: ["Assess effects on human communities"], evidenceGaps: [] })],
+			claritySubmission: { decision: { kind: "clear" } },
+			plans: [{ coverageSufficient: false, tasks: ["Assess effects on human communities"], evidenceGaps: [] }],
 		});
 
 		await runExample({ question: "How is climate change affecting people and natural systems?", investigators: 1, followUpRounds: 0 }, fake.backend, projectDirectory, approvalDirectory);
@@ -297,11 +335,11 @@ describe("copyable blocking web-research workflow", () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
 
 		const fake = fakeBackend({
-			planReports: [JSON.stringify({
+			plans: [{
 				coverageSufficient: false,
 				tasks: ["Task 1", "Task 2", "Task 3", "Task 4", "Task 5"],
 				evidenceGaps: [],
-			})],
+			}],
 		});
 
 		const result = await runExample({ question: "Five investigator tasks", investigators: 5, followUpRounds: 0 }, fake.backend, projectDirectory, approvalDirectory);
@@ -323,8 +361,8 @@ describe("copyable blocking web-research workflow", () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
 
 		const fake = fakeBackend({
-			planReports: [JSON.stringify({ coverageSufficient: false, tasks: ["Task one", "Task two", "Task three"], evidenceGaps: [] })],
-			sourceReports: ["Research report without sources."],
+			plans: [{ coverageSufficient: false, tasks: ["Task one", "Task two", "Task three"], evidenceGaps: [] }],
+			investigations: [{ findings: "Research report without sources.", sources: [] }],
 		});
 
 		const result = await runExample({ question: "Limit deferred tasks", investigators: 1, followUpRounds: 0 }, fake.backend, projectDirectory, approvalDirectory);
@@ -349,14 +387,14 @@ describe("copyable blocking web-research workflow", () => {
 			{ title: "Unsupported scheme", url: "file:///private/notes", relevance: "Not fetchable." },
 		];
 
-		const reports = [
-			`Investigator one found evidence.\n${SOURCE_START}\n${sources.slice(0, 3).map(({ title, url, relevance }) => sourceBlock(title, url, relevance)).join("\n")}\n${SOURCE_END}`,
+		const investigations = [
+			{ findings: "Investigator one found evidence.", sources: sources.slice(0, 3) },
 			null,
-			`Investigator three adds a finding.\n${SOURCE_START}\n${sourceBlock(sources[3].title, sources[3].url, sources[3].relevance)}\n${sourceBlock(sources[4].title, sources[4].url, sources[4].relevance)}\n${SOURCE_END}`,
+			{ findings: "Investigator three adds a finding.", sources: sources.slice(3) },
 		];
 
 		const fake = fakeBackend({
-			sourceReports: reports,
+			investigations,
 			synthesis: "Finding [verified](https://research.example/one), [parenthesized](https://research.example/source_(one)), and unsupported [invented](https://hallucinated.example/bad). Also ftp://untrusted.example/data. Quoted: 'https://hallucinated.example/quoted'.\nhttps://research.example/version.",
 		});
 
@@ -391,11 +429,11 @@ describe("copyable blocking web-research workflow", () => {
 		expect(fake.calls[2]?.prompt).toContain("Your assigned standalone research task: Investigate primary evidence");
 		expect(fake.calls[3]?.prompt).toContain("Your assigned standalone research task: Investigate limitations and counterevidence");
 		expect(fake.calls[2]?.prompt).not.toBe(fake.calls[3]?.prompt);
-		expect(fake.calls[2]?.prompt).toContain(SOURCE_START);
-		expect(fake.calls[2]?.prompt).toContain(SOURCE_END);
-		expect(fake.calls[2]?.prompt).toContain("including the space before the final dashes");
-		expect(fake.calls[2]?.prompt).toContain("Every URL cited anywhere in your findings must also appear");
-		expect(fake.calls[2]?.prompt).toContain("source section empty if you cite URLs.");
+		expect(fake.calls[2]?.prompt).not.toContain("--- SOURCES ---");
+		expect(fake.calls[2]?.prompt.replaceAll(/\s+/g, " ")).toContain("Every URL cited anywhere in your findings must also appear in the source list.");
+		expect(fake.calls[2]?.schema).toMatchObject({ properties: { findings: { type: "string" }, sources: { type: "array" } } });
+		expect(fake.calls[1]?.prompt).not.toContain("JSON");
+		expect(fake.calls[6]?.schema).toBeUndefined();
 		expect(fake.calls[6]?.options).toEqual({ presetId: "review", label: "research synthesis" });
 		expect(fetcher).toHaveBeenCalledTimes(4);
 		expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(sources.slice(0, 4).map(({ url }) => url));
@@ -419,8 +457,8 @@ describe("copyable blocking web-research workflow", () => {
 			],
 		});
 		expect(workflowResult.agentCalls).toEqual(expect.arrayContaining([
-			expect.objectContaining({ stage: "research", response: expect.stringContaining("Investigator one found evidence.") }),
-			expect.objectContaining({ stage: "research", response: null }),
+			expect.objectContaining({ stage: "research", response: { kind: "submitted", value: investigations[0] } }),
+			expect.objectContaining({ stage: "research", response: { kind: "no_submission" } }),
 		]));
 		expect(workflowResult.unavailableSources).toEqual([
 			{ title: "Unavailable source", url: "https://research.example/missing", reason: "HTTP 404" },
@@ -447,15 +485,15 @@ describe("copyable blocking web-research workflow", () => {
 
 	it("plans bounded follow-ups from accumulated findings, attempted tasks, and failures, then stops early", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
-		const report = `Alpha findings.\n${SOURCE_START}\n${sourceBlock("Evidence", "https://research.example/evidence")}\n${SOURCE_END}`;
+		const investigation = { findings: "Alpha findings.", sources: [source("Evidence", "https://research.example/evidence")] };
 
 		const fake = fakeBackend({
-			planReports: [
-				JSON.stringify({ coverageSufficient: false, tasks: ["Task alpha", "Task beta", "Task not scheduled"], evidenceGaps: ["Initial pre-research gap"] }),
-				JSON.stringify({ coverageSufficient: false, tasks: ["Task alpha", "Task gamma"], evidenceGaps: ["Gap after initial findings"] }),
-				JSON.stringify({ coverageSufficient: true, tasks: ["Task delta"], evidenceGaps: ["Current unresolved evidence gap"] }),
+			plans: [
+				{ coverageSufficient: false, tasks: ["Task alpha", "Task beta", "Task not scheduled"], evidenceGaps: ["Initial pre-research gap"] },
+				{ coverageSufficient: false, tasks: ["Task alpha", "Task gamma"], evidenceGaps: ["Gap after initial findings"] },
+				{ coverageSufficient: true, tasks: ["Task delta"], evidenceGaps: ["Current unresolved evidence gap"] },
 			],
-			sourceReports: [report, null],
+			investigations: [investigation, null],
 			synthesis: "Evidence supports a qualified finding: https://research.example/evidence",
 		});
 
@@ -493,7 +531,7 @@ describe("copyable blocking web-research workflow", () => {
 		expect(planningCalls[1]?.prompt).toContain("Alpha findings.");
 		expect(planningCalls[2]?.prompt).toContain("Task gamma: completed successfully");
 		expect(planningCalls[1]?.prompt).toContain("Initial pre-research gap");
-		expect(planningCalls[1]?.prompt).toContain("Set coverageSufficient=false when a material unresolved gap");
+		expect(planningCalls[1]?.prompt).toContain("Mark coverage insufficient when a material unresolved gap");
 		expect(planningCalls[2]?.prompt).toContain("Gap after initial findings");
 		expect(researchCalls[2]?.prompt).toContain("Your assigned standalone research task: Task gamma");
 		expect(researchCalls[2]?.prompt).not.toContain("Task alpha");
@@ -518,10 +556,10 @@ describe("copyable blocking web-research workflow", () => {
 			expect(invalid.calls).toEqual([]);
 		}
 
-		const defaultRounds = fakeBackend({ planReports: [
-			JSON.stringify({ coverageSufficient: false, tasks: ["Initial task"], evidenceGaps: [] }),
-			JSON.stringify({ coverageSufficient: false, tasks: ["First follow-up task"], evidenceGaps: [] }),
-			JSON.stringify({ coverageSufficient: false, tasks: ["Second follow-up task"], evidenceGaps: [] }),
+		const defaultRounds = fakeBackend({ plans: [
+			{ coverageSufficient: false, tasks: ["Initial task"], evidenceGaps: [] },
+			{ coverageSufficient: false, tasks: ["First follow-up task"], evidenceGaps: [] },
+			{ coverageSufficient: false, tasks: ["Second follow-up task"], evidenceGaps: [] },
 		] });
 
 		const defaultRoundsResult = await runExample({ question: "Omitted follow-up count", investigators: 1 }, defaultRounds.backend, projectDirectory, approvalDirectory);
@@ -539,9 +577,9 @@ describe("copyable blocking web-research workflow", () => {
 		expect(disabled.calls.filter(({ options }) => options.label?.includes("follow-up planning"))).toEqual([]);
 		expect(disabled.calls.filter(({ options }) => options.label?.includes("investigator"))).toHaveLength(2);
 
-		const noNewTasks = fakeBackend({ planReports: [
-			JSON.stringify({ coverageSufficient: false, tasks: ["Task 1"], evidenceGaps: [] }),
-			JSON.stringify({ coverageSufficient: false, tasks: ["task 1"], evidenceGaps: [] }),
+		const noNewTasks = fakeBackend({ plans: [
+			{ coverageSufficient: false, tasks: ["Task 1"], evidenceGaps: [] },
+			{ coverageSufficient: false, tasks: ["task 1"], evidenceGaps: [] },
 		] });
 
 		const noNewTasksResult = await runExample({ question: "No new task remains", investigators: 1, followUpRounds: 3 }, noNewTasks.backend, projectDirectory, approvalDirectory);
@@ -553,7 +591,7 @@ describe("copyable blocking web-research workflow", () => {
 		expect(noNewTasks.calls.filter(({ options }) => options.label?.startsWith("follow-up planning"))).toHaveLength(1);
 		expect(noNewTasks.calls.filter(({ options }) => options.label?.includes("investigator"))).toHaveLength(1);
 
-		const maximumRounds = fakeBackend({ planReports: Array.from({ length: 6 }, (_unused, index) => JSON.stringify({
+		const maximumRounds = fakeBackend({ plans: Array.from({ length: 6 }, (_unused, index) => ({
 			coverageSufficient: false,
 			tasks: [`Task ${index + 1}`],
 			evidenceGaps: [],
@@ -573,18 +611,15 @@ describe("copyable blocking web-research workflow", () => {
 	it("rejects incomplete source entries before fetching them", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
 
-		const report = [
-			"Research report.",
-			SOURCE_START,
-			"- Title: Omitted relevance\n  URL: https://research.example/omitted",
-			"- Title: Empty relevance\n  URL: https://research.example/empty\n  Relevance:   ",
-			"- URL: https://research.example/no-title\n  Relevance: Has a URL but no title.",
-			"- Title: Missing URL\n  Relevance: Has no URL.",
-			sourceBlock("Complete source", "https://research.example/complete", "Complete relevance note."),
-			SOURCE_END,
-		].join("\n");
+		const sources: Array<WorkflowJsonObject> = [
+			{ title: "Omitted relevance", url: "https://research.example/omitted" },
+			{ title: "Empty relevance", url: "https://research.example/empty", relevance: "  " },
+			{ url: "https://research.example/no-title", relevance: "Has a URL but no title." },
+			{ title: "Missing URL", relevance: "Has no URL." },
+			source("Complete source", "https://research.example/complete", "Complete relevance note."),
+		];
 
-		const fake = fakeBackend({ sourceReports: [report], synthesis: "Supported by https://research.example/complete" });
+		const fake = fakeBackend({ investigations: [{ findings: "Research report.", sources }], synthesis: "Supported by https://research.example/complete" });
 
 		const fetcher = vi.fn<typeof fetch>(async () => new Response("response body", { status: 200 }));
 
@@ -605,16 +640,50 @@ describe("copyable blocking web-research workflow", () => {
 		]);
 	});
 
+	it("does not fetch or admit URLs with embedded line breaks or tabs, but preserves them in the audit trace", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
+		const valid = source("Valid source", "https://research.example/valid");
+
+		const invalid = [
+			source("Line feed", "https://research.example/a\nb"),
+			source("Carriage return", "https://research.example/a\rb"),
+			source("Tab", "https://research.example/a\tb"),
+		];
+
+		const investigation = { findings: "Research report.", sources: [valid, ...invalid] };
+
+		const fake = fakeBackend({
+			investigations: [investigation],
+			synthesis: "Verified: https://research.example/valid. Unverified: https://research.example/ab",
+		});
+
+		const fetcher = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
+		vi.stubGlobal("fetch", fetcher);
+
+		const outcome = await runExample({ question: "Check exact URLs", investigators: 1, followUpRounds: 0 }, fake.backend, projectDirectory, approvalDirectory);
+		const result = Value.Parse(WebResearchResponseSchema, outcome.result);
+		const saved = await readSavedResult(result.metadata.savedTo);
+		const synthesis = fake.calls.find(({ options }) => options.label === "research synthesis");
+
+		expect(fetcher.mock.calls.map(([url]) => url)).toEqual([valid.url]);
+		expect(result.sources).toEqual([valid]);
+		expect(saved.unavailableSources).toEqual(invalid.map(({ title }) => ({ title, reason: "invalid or unsupported URL" })));
+		expect(saved.agentCalls.find(({ stage }) => stage === "research")?.response).toEqual({ kind: "submitted", value: investigation });
+		expect(synthesis?.prompt.split("Allowed citation URLs (the only URLs you may cite):\n")[1]?.split("\n\nCite claims")[0]).toBe(valid.url);
+		expect(result.report).toContain("Unverified: [unsupported source omitted]");
+		expect(result.report).not.toContain("https://research.example/ab");
+	});
+
 	it("skips synthesis when no source is reachable and includes a clear unavailable section", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
 
 		const fake = fakeBackend({
-			sourceReports: [`Research with no usable sources.\n${SOURCE_START}\n${[
-				sourceBlock("Unavailable", "https://research.example/down"),
-				sourceBlock("Timed out", "https://research.example/slow"),
-				sourceBlock("Network error", "https://research.example/network"),
-				sourceBlock("Rate limited", "https://research.example/rate-limited"),
-			].join("\n")}\n${SOURCE_END}`],
+			investigations: [{ findings: "Research with no usable sources.", sources: [
+				source("Unavailable", "https://research.example/down"),
+				source("Timed out", "https://research.example/slow"),
+				source("Network error", "https://research.example/network"),
+				source("Rate limited", "https://research.example/rate-limited"),
+			] }],
 		});
 
 		const fetcher = vi.fn<typeof fetch>(async (input) => {
@@ -656,13 +725,13 @@ describe("copyable blocking web-research workflow", () => {
 	it("checks and includes every valid URL while keeping request concurrency at five", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
 
-		const sourceEntries = Array.from({ length: 36 }, (_unused, index) => sourceBlock(
+		const sourceEntries = Array.from({ length: 36 }, (_unused, index) => source(
 			`Source ${index + 1}`,
 			`https://research.example/${index + 1}`,
 		));
 
-		sourceEntries.push(sourceBlock("Source 1", "https://research.example/1"));
-		const fake = fakeBackend({ sourceReports: [`Research report.\n${SOURCE_START}\n${sourceEntries.join("\n")}\n${SOURCE_END}`], synthesis: "Evidence." });
+		sourceEntries.push(source("Source 1", "https://research.example/1"));
+		const fake = fakeBackend({ investigations: [{ findings: "Research report.", sources: sourceEntries }], synthesis: "Evidence." });
 		let active = 0;
 		let maximum = 0;
 
@@ -692,12 +761,12 @@ describe("copyable blocking web-research workflow", () => {
 	it("continues checking after unavailable sources so later reachable URLs can be included", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
 
-		const sourceEntries = Array.from({ length: 16 }, (_unused, index) => sourceBlock(
+		const sourceEntries = Array.from({ length: 16 }, (_unused, index) => source(
 			`Source ${index + 1}`,
 			`https://research.example/${index + 1}`,
 		));
 
-		const fake = fakeBackend({ sourceReports: [`Research report.\n${SOURCE_START}\n${sourceEntries.join("\n")}\n${SOURCE_END}`], synthesis: "Evidence." });
+		const fake = fakeBackend({ investigations: [{ findings: "Research report.", sources: sourceEntries }], synthesis: "Evidence." });
 
 		const fetcher = vi.fn<typeof fetch>(async (input) => String(input).endsWith("/16")
 			? new Response("response body", { status: 200 })
@@ -717,7 +786,7 @@ describe("copyable blocking web-research workflow", () => {
 
 	it("aborts a source fetch at its five-second timeout", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
-		const fake = fakeBackend({ sourceReports: [`Research report.\n${SOURCE_START}\n${sourceBlock("Slow source", "https://research.example/slow")}\n${SOURCE_END}`] });
+		const fake = fakeBackend({ investigations: [{ findings: "Research report.", sources: [source("Slow source", "https://research.example/slow")] }] });
 		const timeoutController = new AbortController();
 
 		const timeoutFactory = vi.spyOn(AbortSignal, "timeout").mockImplementation((milliseconds) => {
@@ -743,7 +812,7 @@ describe("copyable blocking web-research workflow", () => {
 
 	it("propagates workflow cancellation to an in-flight fetch instead of returning source outage data", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
-		const fake = fakeBackend({ sourceReports: [`Research report.\n${SOURCE_START}\n${sourceBlock("In-flight source", "https://research.example/pending")}\n${SOURCE_END}`] });
+		const fake = fakeBackend({ investigations: [{ findings: "Research report.", sources: [source("In-flight source", "https://research.example/pending")] }] });
 		const controller = new AbortController();
 		const mockedFetch = abortableFetch();
 		vi.stubGlobal("fetch", mockedFetch.fetcher);
@@ -758,9 +827,9 @@ describe("copyable blocking web-research workflow", () => {
 		expect(mockedFetch.requestSignal()?.reason).toBe(reason);
 	});
 
-	it("returns a no-source section when investigators have no delimited sources", async () => {
+	it("returns a no-source section when investigators submit no sources", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
-		const fake = fakeBackend({ sourceReports: ["Research report without a source section."] });
+		const fake = fakeBackend({ investigations: [{ findings: "Research report without sources.", sources: [] }] });
 
 		const result = await runExample({ question: "No source section", investigators: 1 }, fake.backend, projectDirectory, approvalDirectory);
 		const userResult = Value.Parse(WebResearchResponseSchema, result.result);

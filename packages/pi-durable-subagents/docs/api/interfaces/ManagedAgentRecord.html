@@ -14,7 +14,7 @@
 <div class="tsd-comment tsd-typography"><p>Persisted registry entry and activity counters for one managed agent.</p>
 </div></section>
 <div class="tsd-signature"><span class="tsd-signature-keyword">interface</span> <span class="tsd-kind-interface">ManagedAgentRecord</span> <span class="tsd-signature-symbol">{</span><br/>    <a class="tsd-kind-property" href="#conversationid">conversationId</a><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">ConversationId</span><span class="tsd-signature-symbol">;</span><br/>    <a class="tsd-kind-property" href="#fresh">fresh</a><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">boolean</span><span class="tsd-signature-symbol">;</span><br/>    <a class="tsd-kind-property" href="#incomingcount">incomingCount</a><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">number</span><span class="tsd-signature-symbol">;</span><br/>    <a class="tsd-kind-property" href="#latesttask">latestTask</a><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">string</span><span class="tsd-signature-symbol">;</span><br/>    <a class="tsd-kind-property" href="#outgoingcount">outgoingCount</a><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">number</span><span class="tsd-signature-symbol">;</span><br/>    <a class="tsd-kind-property" href="#reportertaskids">reporterTaskIds</a><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">TaskId</span><span class="tsd-signature-symbol">[]</span><span class="tsd-signature-symbol">;</span><br/>    <a class="tsd-kind-property" href="#workkey">workKey</a><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">string</span> <span class="tsd-signature-symbol">|</span> <span class="tsd-signature-type">null</span><span class="tsd-signature-symbol">;</span><br/>    <a class="tsd-kind-property" href="#workreportertaskids">workReporterTaskIds</a><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">TaskId</span><span class="tsd-signature-symbol">[]</span> <span class="tsd-signature-symbol">|</span> <span class="tsd-signature-type">null</span><span class="tsd-signature-symbol">;</span><br/>    <a class="tsd-kind-property" href="#workstart">workStart</a><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">EntryId</span> <span class="tsd-signature-symbol">|</span> <span class="tsd-signature-type">null</span><span class="tsd-signature-symbol">;</span><br/>    <span class="tsd-signature-symbol">[</span><span class="tsd-kind-index-signature">key</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">string</span><span class="tsd-signature-symbol">]:</span> <span class="tsd-signature-type">JsonValue</span><span class="tsd-signature-symbol">;</span><br/><span class="tsd-signature-symbol">}</span></div>
-<section class="tsd-panel tsd-hierarchy" data-refl="184">
+<section class="tsd-panel tsd-hierarchy" data-refl="245">
 <h4>Hierarchy</h4>
 <ul class="tsd-hierarchy">
 <li class="tsd-hierarchy-item"><span class="tsd-signature-type">JsonObject</span>
@@ -26,7 +26,7 @@
 <li class="tsd-index-signature">
 <div class="tsd-signature"><span class="tsd-signature-symbol">[</span><span class="tsd-kind-parameter">key</span>: <span class="tsd-signature-type">string</span><span class="tsd-signature-symbol">]:</span> <span class="tsd-signature-type">JsonValue</span></div></li></ul></section><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/b8234934ad3b36ba0cf3d382835a3a5674fc2352/packages/pi-durable-subagents/src/state.ts#L5">packages/pi-durable-subagents/src/state.ts:5</a></li></ul></aside>
+<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/5758932abbcecb49ec8dad999243db7ffb1b55e3/packages/pi-durable-subagents/src/state.ts#L5">packages/pi-durable-subagents/src/state.ts:5</a></li></ul></aside>
 <section class="tsd-panel-group tsd-index-group">
 <section class="tsd-panel tsd-index-panel">
 <details class="tsd-index-content tsd-accordion" open><summary class="tsd-accordion-summary tsd-index-summary"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-chevronDown"></use></svg>
@@ -53,63 +53,63 @@
 <div class="tsd-comment tsd-typography"><p>Durable child conversation containing the agent's history and usage.</p>
 </div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/b8234934ad3b36ba0cf3d382835a3a5674fc2352/packages/pi-durable-subagents/src/state.ts#L7">packages/pi-durable-subagents/src/state.ts:7</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/5758932abbcecb49ec8dad999243db7ffb1b55e3/packages/pi-durable-subagents/src/state.ts#L7">packages/pi-durable-subagents/src/state.ts:7</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="fresh"><span>fresh</span><a href="#fresh" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">fresh</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">boolean</span></div>
 <div class="tsd-comment tsd-typography"><p>Whether the agent has not yet received follow-up work.</p>
 </div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/b8234934ad3b36ba0cf3d382835a3a5674fc2352/packages/pi-durable-subagents/src/state.ts#L15">packages/pi-durable-subagents/src/state.ts:15</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/5758932abbcecb49ec8dad999243db7ffb1b55e3/packages/pi-durable-subagents/src/state.ts#L15">packages/pi-durable-subagents/src/state.ts:15</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="incomingcount"><span>incoming<wbr/>Count</span><a href="#incomingcount" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">incomingCount</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">number</span></div>
 <div class="tsd-comment tsd-typography"><p>Number of task messages accepted for this agent.</p>
 </div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/b8234934ad3b36ba0cf3d382835a3a5674fc2352/packages/pi-durable-subagents/src/state.ts#L9">packages/pi-durable-subagents/src/state.ts:9</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/5758932abbcecb49ec8dad999243db7ffb1b55e3/packages/pi-durable-subagents/src/state.ts#L9">packages/pi-durable-subagents/src/state.ts:9</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="latesttask"><span>latest<wbr/>Task</span><a href="#latesttask" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">latestTask</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">string</span></div>
 <div class="tsd-comment tsd-typography"><p>Most recently accepted task text.</p>
 </div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/b8234934ad3b36ba0cf3d382835a3a5674fc2352/packages/pi-durable-subagents/src/state.ts#L13">packages/pi-durable-subagents/src/state.ts:13</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/5758932abbcecb49ec8dad999243db7ffb1b55e3/packages/pi-durable-subagents/src/state.ts#L13">packages/pi-durable-subagents/src/state.ts:13</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="outgoingcount"><span>outgoing<wbr/>Count</span><a href="#outgoingcount" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">outgoingCount</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">number</span></div>
 <div class="tsd-comment tsd-typography"><p>Number of reports acknowledged by the host.</p>
 </div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/b8234934ad3b36ba0cf3d382835a3a5674fc2352/packages/pi-durable-subagents/src/state.ts#L11">packages/pi-durable-subagents/src/state.ts:11</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/5758932abbcecb49ec8dad999243db7ffb1b55e3/packages/pi-durable-subagents/src/state.ts#L11">packages/pi-durable-subagents/src/state.ts:11</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="reportertaskids"><span>reporter<wbr/>Task<wbr/>Ids</span><a href="#reportertaskids" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">reporterTaskIds</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">TaskId</span><span class="tsd-signature-symbol">[]</span></div>
 <div class="tsd-comment tsd-typography"><p>Durable reporter task IDs created for this agent.</p>
 </div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/b8234934ad3b36ba0cf3d382835a3a5674fc2352/packages/pi-durable-subagents/src/state.ts#L17">packages/pi-durable-subagents/src/state.ts:17</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/5758932abbcecb49ec8dad999243db7ffb1b55e3/packages/pi-durable-subagents/src/state.ts#L17">packages/pi-durable-subagents/src/state.ts:17</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="workkey"><span>work<wbr/>Key</span><a href="#workkey" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">workKey</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">string</span> <span class="tsd-signature-symbol">|</span> <span class="tsd-signature-type">null</span></div>
 <div class="tsd-comment tsd-typography"><p>Stable identity of the current work period, or <code>null</code> when inactive.</p>
 </div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/b8234934ad3b36ba0cf3d382835a3a5674fc2352/packages/pi-durable-subagents/src/state.ts#L19">packages/pi-durable-subagents/src/state.ts:19</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/5758932abbcecb49ec8dad999243db7ffb1b55e3/packages/pi-durable-subagents/src/state.ts#L19">packages/pi-durable-subagents/src/state.ts:19</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="workreportertaskids"><span>work<wbr/>Reporter<wbr/>Task<wbr/>Ids</span><a href="#workreportertaskids" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">workReporterTaskIds</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">TaskId</span><span class="tsd-signature-symbol">[]</span> <span class="tsd-signature-symbol">|</span> <span class="tsd-signature-type">null</span></div>
 <div class="tsd-comment tsd-typography"><p>Reporter tasks in the current work period; <code>null</code> is reserved for legacy records.</p>
 </div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/b8234934ad3b36ba0cf3d382835a3a5674fc2352/packages/pi-durable-subagents/src/state.ts#L23">packages/pi-durable-subagents/src/state.ts:23</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/5758932abbcecb49ec8dad999243db7ffb1b55e3/packages/pi-durable-subagents/src/state.ts#L23">packages/pi-durable-subagents/src/state.ts:23</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="workstart"><span>work<wbr/>Start</span><a href="#workstart" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">workStart</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">EntryId</span> <span class="tsd-signature-symbol">|</span> <span class="tsd-signature-type">null</span></div>
 <div class="tsd-comment tsd-typography"><p>Inclusive transcript replay boundary for the current work period.</p>
 </div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/b8234934ad3b36ba0cf3d382835a3a5674fc2352/packages/pi-durable-subagents/src/state.ts#L21">packages/pi-durable-subagents/src/state.ts:21</a></li></ul></aside></section></section></details></div>
+<li>Defined in <a href="https://github.com/ghita/durable-subagents-pi-extension/blob/5758932abbcecb49ec8dad999243db7ffb1b55e3/packages/pi-durable-subagents/src/state.ts#L21">packages/pi-durable-subagents/src/state.ts:21</a></li></ul></aside></section></section></details></div>
 <div class="col-sidebar">
 <div class="page-menu">
 <div class="tsd-navigation settings">

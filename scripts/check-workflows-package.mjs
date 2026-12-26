@@ -14,7 +14,7 @@ const metadata = JSON.parse(await readFile(join(packageDirectory, "package.json"
 
 if (metadata.name !== "@ghita-m/agent-workflows") {throw new Error("Unexpected workflow package name.");}
 
-if (Object.keys(metadata.dependencies ?? {}).length !== 0 || Object.keys(metadata.peerDependencies ?? {}).length !== 0) {
+if (Object.keys(metadata.dependencies ?? {}).some((name) => name !== "typebox") || Object.keys(metadata.peerDependencies ?? {}).length !== 0) {
 	throw new Error("The standalone workflow package must not require host, Pi, or Durable dependencies.");
 }
 
@@ -63,7 +63,7 @@ try {
 
 	const declaration = await readFile(join(installedRoot, "dist", "index.d.ts"), "utf8");
 
-	if (!declaration.includes("createWorkflowManager") || !declaration.includes("WorkflowBackendRun")) {
+	if (!declaration.includes("createWorkflowManager") || !declaration.includes("WorkflowBackendRun") || !declaration.includes("WorkflowStructuredBackendRun")) {
 		throw new Error("The packed workflow package is missing its public API declarations.");
 	}
 
@@ -81,7 +81,15 @@ try {
 		"export default defineWorkflow({",
 		"  name: 'clean-install-smoke',",
 		"  description: 'Exercise the packed package with an in-memory backend.',",
-		"  run(input, ctx) { return ctx.agent(input.prompt, { presetId: 'smoke' }); },",
+		"  async run(input, ctx) {",
+		"    const Type = defineWorkflow.schema;",
+		"    const report = await ctx.agent(input.prompt, { presetId: 'smoke' });",
+		"    const submitted = await ctx.agent({",
+		"      inputSchema: Type.Object({ prompt: Type.String() }), input,",
+		"      prompt: ({ prompt }) => prompt, outputSchema: Type.Object({ value: Type.String() }),",
+		"    });",
+		"    return { report, submitted };",
+		"  },",
 		"});",
 	].join("\n"));
 
@@ -93,6 +101,9 @@ try {
 			async start(prompt) {
 				return { waitForReport: async () => `report: ${prompt}`, cancel: async () => undefined };
 			},
+			async startStructured(prompt) {
+				return { waitForSubmission: async () => ({ kind: "submitted", value: { value: prompt } }), cancel: async () => undefined };
+			},
 		},
 	});
 
@@ -103,7 +114,10 @@ try {
 	await manager.approve();
 	const result = await manager.run("clean-install-smoke", { prompt: "standalone" });
 
-	if (result.result !== "report: standalone") {throw new Error("The clean-installed workflow package failed to run through its host backend.");}
+	if (result.result?.report !== "report: standalone" || result.result?.submitted?.kind !== "submitted"
+		|| result.result.submitted.value?.value !== "standalone") {
+		throw new Error("The clean-installed workflow package failed to run through its host backend.");
+	}
 
 	for (const internalName of ["importWorkflowModuleSnapshots", "loadTrustedProjectWorkflowDefinitions", "runProjectWorkflow"]) {
 		if (internalName in imported) {throw new Error(`The package exposes unchecked internal API ${internalName}.`);}

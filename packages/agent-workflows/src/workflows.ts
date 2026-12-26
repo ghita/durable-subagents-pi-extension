@@ -1,10 +1,12 @@
+import { Type } from "typebox";
+import type { Static, TObject, TSchema } from "typebox";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { importWorkflowModuleSnapshots, runInWorkflowSnapshot } from "./module-loader.ts";
 import { runWorkflowDefinition } from "./execution.ts";
-import type { WorkflowRunOutcome } from "./execution.ts";
+import type { WorkflowJsonObject, WorkflowRunOutcome } from "./execution.ts";
 
 const WORKFLOW_TRUST_FILENAME = "project-workflow-trust.json";
 const WORKFLOW_TRUST_SCHEMA_VERSION = 1;
@@ -16,6 +18,17 @@ export interface WorkflowAgentOptions {
 	label?: string;
 }
 
+export type WorkflowStructuredOutcome<T> =
+	| { kind: "submitted"; value: T }
+	| { kind: "no_submission"; diagnostic?: { code: string; message: string } };
+
+export type WorkflowStructuredAgentCall<TOutput extends TObject, TInput extends TSchema = TSchema> = WorkflowAgentOptions & {
+	outputSchema: TOutput;
+} & (
+	| { prompt: string; inputSchema?: never; input?: never }
+	| { inputSchema: TInput; input: unknown; prompt: (input: Static<NoInfer<TInput>>) => string }
+);
+
 export const WORKFLOW_PROGRESS_TEXT_MAX_LENGTH = 500;
 
 export interface WorkflowContext {
@@ -25,8 +38,11 @@ export interface WorkflowContext {
 	phase(title: string): void;
 	/** Emit informational progress without changing the current phase. */
 	log(message: string): void;
-	/** Start one backend run and return its text report, or null when no usable report exists. */
+	/** Start a text-report call, or a schema-validated submission call when given a structured call object. */
 	agent(prompt: string, options?: WorkflowAgentOptions): Promise<string | null>;
+	agent<TOutput extends TObject, TInput extends TSchema = TSchema>(
+		call: WorkflowStructuredAgentCall<TOutput, TInput>,
+	): Promise<WorkflowStructuredOutcome<Static<TOutput>>>;
 	/** Run calls concurrently; ordinary per-call failures are returned as null. */
 	parallel<T>(calls: ReadonlyArray<() => T | Promise<T>>): Promise<Array<T | null>>;
 }
@@ -56,10 +72,12 @@ export type WorkflowRunEvent = WorkflowRunEventBase & (
 /** Synchronous, best-effort callback. The observer should return quickly. */
 export type WorkflowRunObserver = (event: WorkflowRunEvent) => void;
 
-export interface WorkflowDefinition<TInput = unknown, TResult = unknown> {
+export interface WorkflowDefinition<TInput = unknown, TResult = unknown, TArgsSchema extends TSchema = TSchema> {
 	name: string;
 	description: string;
-	run: (input: TInput | undefined, context: WorkflowContext) => TResult | Promise<TResult>;
+	/** Optional TypeBox schema used to validate invocation arguments before the workflow runs. */
+	argsSchema?: TArgsSchema;
+	run: (input: TInput, context: WorkflowContext) => TResult | Promise<TResult>;
 }
 
 function isObject<T>(value: T): value is T & object {
@@ -85,8 +103,20 @@ function isWorkflowDefinition(value: unknown): value is WorkflowDefinition {
 		"run" in value && isFunction(value.run);
 }
 
+/** Schema-backed definitions receive only values validated against their declared schema. */
+type SchemaWorkflowDefinition<TArgsSchema extends TSchema, TResult> = Omit<WorkflowDefinition<Static<TArgsSchema>, TResult, TArgsSchema>, "run"> & {
+	argsSchema: TArgsSchema;
+	run: (input: Static<TArgsSchema>, context: WorkflowContext) => TResult | Promise<TResult>;
+};
+
 /** Validate and freeze a workflow definition for a project-local workflow module. */
-export function defineWorkflow<TInput = unknown, TResult = unknown>(
+function makeWorkflow<TArgsSchema extends TSchema, TResult = unknown>(
+	definition: SchemaWorkflowDefinition<TArgsSchema, TResult>,
+): SchemaWorkflowDefinition<TArgsSchema, TResult>;
+function makeWorkflow<TInput = unknown, TResult = unknown>(
+	definition: WorkflowDefinition<TInput | undefined, TResult> & { argsSchema?: never },
+): WorkflowDefinition<TInput | undefined, TResult>;
+function makeWorkflow<TInput = unknown, TResult = unknown>(
 	definition: WorkflowDefinition<TInput, TResult>,
 ): WorkflowDefinition<TInput, TResult> {
 	if (!isObject(definition)) {throw new TypeError("defineWorkflow expects an object.");}
@@ -100,6 +130,9 @@ export function defineWorkflow<TInput = unknown, TResult = unknown>(
 	// SAFETY: The object is validated above and only branded metadata is added.
 	return Object.freeze({ ...definition, [WORKFLOW_BRAND]: true }) as WorkflowDefinition<TInput, TResult>;
 }
+
+/** Define a workflow; the schema builders are also available to scripts loaded outside node_modules. */
+export const defineWorkflow: typeof makeWorkflow & { readonly schema: typeof Type } = Object.assign(makeWorkflow, { schema: Type });
 
 type DefineWorkflow = typeof defineWorkflow;
 
@@ -327,7 +360,7 @@ function bindDefinitionToSnapshot<TInput = unknown, TResult = unknown>(
 
 	const run = function (
 		this: WorkflowDefinition<TInput, TResult>,
-		input: TInput | undefined,
+		input: TInput,
 		context: WorkflowContext,
 	): TResult | Promise<TResult> {
 		return runInWorkflowSnapshot(snapshotId, () => originalRun.call(this, input, context));
@@ -467,6 +500,12 @@ export interface WorkflowBackendRun {
 	cancel(): Promise<void>;
 }
 
+export interface WorkflowStructuredBackendRun {
+	/** Resolve only after the request settles; never use assistant text as a submission. Reject cancellation with AbortError. */
+	waitForSubmission(): Promise<WorkflowStructuredOutcome<WorkflowJsonObject>>;
+	cancel(): Promise<void>;
+}
+
 /** The host supplies its agent implementation; the workflows package knows no Pi or Durable types. */
 export interface WorkflowBackend {
 	start(
@@ -475,6 +514,14 @@ export interface WorkflowBackend {
 		signal: AbortSignal,
 		onActivity: (activity: WorkflowBackendActivity) => void,
 	): Promise<WorkflowBackendRun>;
+	/** Optional structured capability. Validate before acceptance using the immutable, request-specific schema. */
+	startStructured?(
+		prompt: string,
+		options: WorkflowAgentOptions,
+		outputSchema: WorkflowJsonObject & { readonly type: "object" },
+		signal: AbortSignal,
+		onActivity: (activity: WorkflowBackendActivity) => void,
+	): Promise<WorkflowStructuredBackendRun>;
 	/** Classify host-specific fatal failures; unclassified failures become null only when handled by `ctx.parallel()`. */
 	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Host-specific backend failures are untrusted values classified by the caller.
 	isFatalError?(error: unknown): boolean;

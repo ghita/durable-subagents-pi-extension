@@ -20,6 +20,7 @@
       "import": "./dist/index.js"
     }
   },
+  "dependencies": { "typebox": "^1.4.7" },
   "scripts": {
     "clean": "node scripts/clean.mjs",
     "build": "tsc -p tsconfig.build.json",
