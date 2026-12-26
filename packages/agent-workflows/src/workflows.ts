@@ -72,9 +72,11 @@ export type WorkflowRunEvent = WorkflowRunEventBase & (
 /** Synchronous, best-effort callback. The observer should return quickly. */
 export type WorkflowRunObserver = (event: WorkflowRunEvent) => void;
 
-export interface WorkflowDefinition<TInput = unknown, TResult = unknown> {
+export interface WorkflowDefinition<TInput = unknown, TResult = unknown, TArgsSchema extends TSchema = TSchema> {
 	name: string;
 	description: string;
+	/** Optional TypeBox schema used to validate invocation arguments before the workflow runs. */
+	argsSchema?: TArgsSchema;
 	run: (input: TInput | undefined, context: WorkflowContext) => TResult | Promise<TResult>;
 }
 
@@ -102,6 +104,12 @@ function isWorkflowDefinition(value: unknown): value is WorkflowDefinition {
 }
 
 /** Validate and freeze a workflow definition for a project-local workflow module. */
+function makeWorkflow<TArgsSchema extends TSchema, TResult = unknown>(
+	definition: WorkflowDefinition<Static<TArgsSchema>, TResult, TArgsSchema> & { argsSchema: TArgsSchema },
+): WorkflowDefinition<Static<TArgsSchema>, TResult, TArgsSchema>;
+function makeWorkflow<TInput = unknown, TResult = unknown>(
+	definition: WorkflowDefinition<TInput, TResult> & { argsSchema?: never },
+): WorkflowDefinition<TInput, TResult>;
 function makeWorkflow<TInput = unknown, TResult = unknown>(
 	definition: WorkflowDefinition<TInput, TResult>,
 ): WorkflowDefinition<TInput, TResult> {

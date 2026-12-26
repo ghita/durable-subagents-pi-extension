@@ -49,11 +49,27 @@ The public definition shape is:
 interface WorkflowDefinition<TInput = unknown, TResult = unknown> {
   name: string;
   description: string;
+  argsSchema?: TSchema;
   run: (input: TInput | undefined, context: WorkflowContext) => TResult | Promise<TResult>;
 }
 ```
 
-Use the type parameters to describe the input and result for TypeScript scripts. The host passes the JSON-compatible `args` supplied to `run`; if no args are provided, the input is `{}`. The `input` parameter is typed as possibly `undefined`, so handle that if your workflow allows it.
+The host passes the JSON-compatible `args` supplied to `run`; if no args are provided, the input is `{}`. The `input` parameter is typed as possibly `undefined`, so handle that if your workflow allows it. Generic annotations describe types but do not validate application fields at runtime. For runtime shape validation, add an `argsSchema` TypeBox schema; only definitions declaring `argsSchema` get this additional check. Validation happens before `run` and before any backend agent starts, without coercion. Invalid inputs reject with code `workflow_invalid_arguments`. Definitions without a schema remain JSON-compatibility-only. The schema also infers the input type:
+
+```ts
+const Type = defineWorkflow.schema;
+const Args = Type.Object({ path: Type.String({ minLength: 1 }) }, { additionalProperties: false });
+
+export default defineWorkflow({
+  name: "inspect",
+  description: "Inspect a project path.",
+  argsSchema: Args,
+  run(input, ctx) {
+    // input is inferred as { path: string }
+    return ctx.agent(`Inspect ${input.path}`);
+  },
+});
+```
 
 A workflow may return synchronously or return a promise. Its result must be JSON-compatible: `null`, booleans, strings, finite numbers, arrays, or plain objects containing JSON-compatible values. A top-level `undefined` is also allowed to mean “no result.” Nested `undefined`, `bigint`, functions, class instances, `Date`, `Map`, cyclic values, `NaN`, and infinities are not valid results. Workflow arguments are subject to the same JSON-compatible validation.
 

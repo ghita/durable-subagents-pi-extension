@@ -128,6 +128,41 @@ afterEach(async () => {
 
 // Issue #66: exercise the installed Durable validator, scheduler, and on-disk recovery, not an emulated tool loop.
 describe("structured workflow submissions", () => {
+	it("validates declared workflow args before run or backend execution and infers the schema input", async () => {
+		const setup = modelSetup([]);
+		const runtime = await open(setup);
+		const run = vi.fn((input: { term: string } | undefined) => input);
+
+		const definition = defineWorkflow({
+			name: "args-schema",
+			description: "Validate declared workflow arguments.",
+			argsSchema: InputSchema,
+			run(input) {
+				expectTypeOf(input).toEqualTypeOf<{ term: string } | undefined>();
+
+				return run(input);
+			},
+		});
+
+		const backend = backendFor(runtime);
+
+		await expect(runWorkflowDefinition({ backend, definition, args: { term: "trees" } })).resolves.toMatchObject({ result: { term: "trees" } });
+
+		expect(run).toHaveBeenCalledTimes(1);
+
+		await expect(runWorkflowDefinition({ backend, definition, args: { term: 1 } })).rejects.toMatchObject({
+			code: "workflow_invalid_arguments",
+			message: "Workflow arguments do not match the workflow's argsSchema.",
+		});
+		await expect(runWorkflowDefinition({ backend, definition, args: {} })).rejects.toMatchObject({ code: "workflow_invalid_arguments" });
+		expect(run).toHaveBeenCalledTimes(1);
+		const legacyRun = vi.fn((input: JsonObject | undefined) => input);
+		const legacyDefinition = defineWorkflow({ name: "legacy-args", description: "Keep JSON-compatible arguments without a schema.", run: legacyRun });
+		await expect(runWorkflowDefinition({ backend, definition: legacyDefinition, args: { anything: 1 } })).resolves.toMatchObject({ result: { anything: 1 } });
+		expect(legacyRun).toHaveBeenCalledWith({ anything: 1 }, expect.anything());
+		expect(setup.faux.state.callCount).toBe(0);
+	});
+
 	it("validates input before building the prompt or spawning; infers builder input and result types", async () => {
 		const setup = modelSetup([toolResponse("submit_result", { answer: "typed" })]);
 		const runtime = await open(setup);

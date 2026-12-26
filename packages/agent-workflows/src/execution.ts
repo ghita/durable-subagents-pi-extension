@@ -254,9 +254,9 @@ function failedStart(error: unknown): Error {
 }
 
 /** Run a previously loaded trusted definition with the supplied host backend. */
-export async function runWorkflowDefinition(options: {
+export async function runWorkflowDefinition<TInput, TResult>(options: {
 	backend: WorkflowBackend;
-	definition: WorkflowDefinition;
+	definition: WorkflowDefinition<TInput, TResult>;
 	workflowName?: string;
 	args?: unknown;
 	signal?: AbortSignal;
@@ -272,6 +272,11 @@ export async function runWorkflowDefinition(options: {
 	if (signal.aborted) {throw abortError(signal);}
 
 	const args = validateJson(options.args === undefined ? {} : options.args, "Workflow arguments");
+
+	if (definition.argsSchema !== undefined && !Value.Check(definition.argsSchema, args)) {
+		throw codedError("Workflow arguments do not match the workflow's argsSchema.", "workflow_invalid_arguments");
+	}
+
 	const runId = randomUUID();
 	let seq = 0;
 
@@ -602,7 +607,9 @@ export async function runWorkflowDefinition(options: {
 	emit({ type: "run.started", workflowName: displayText(workflowName) });
 
 	try {
-		const returned: unknown = await withAbort(Promise.resolve(definition.run(args, context)), signal);
+		// SAFETY: An argsSchema, when declared, was checked above; untyped workflows retain their documented JSON-only contract.
+		// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- SAFETY: Dynamic workflow input is a host-validated trust-boundary value.
+		const returned: unknown = await withAbort(Promise.resolve(definition.run(args as TInput, context)), signal);
 		outcome = returned === undefined
 			? { workflowName, result: undefined }
 			: { workflowName, result: validateJson(returned, `Result from workflow "${workflowName}"`) };

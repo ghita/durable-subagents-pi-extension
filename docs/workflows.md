@@ -88,7 +88,24 @@ The `agent_workflow` tool uses `action: "run"`, a workflow `name`, and optional 
 }
 ```
 
-`args` is passed as the `input` parameter to `run(input, ctx)`. If omitted, it defaults to `{}`. It can be any JSON-compatible value; TypeScript generic annotations on `defineWorkflow<TInput, TResult>` describe the expected types but do not validate application-specific fields at runtime. Validate required fields in `run` and report a useful error when they are missing or malformed.
+`args` is passed as the `input` parameter to `run(input, ctx)`. If omitted, it defaults to `{}`. All invocation arguments must be JSON-compatible. To validate their application shape at runtime, declare an `argsSchema` using TypeBox; only definitions that declare this field get shape validation. Validation runs before `run` and before any backend agent starts, without coercion, and invalid arguments reject with `workflow_invalid_arguments`. Definitions without `argsSchema` retain JSON-compatibility-only behavior. The schema also infers the `run` input type:
+
+```ts
+const Type = defineWorkflow.schema;
+const Args = Type.Object({ path: Type.String({ minLength: 1 }) }, { additionalProperties: false });
+
+export default defineWorkflow({
+  name: "inspect",
+  description: "Inspect a project path.",
+  argsSchema: Args,
+  async run(input, ctx) {
+    // input is inferred as { path: string }
+    return ctx.agent(`Inspect ${input.path}`);
+  },
+});
+```
+
+A TypeScript generic alone still describes types only; use `argsSchema` when runtime field validation is required.
 
 A workflow may return synchronously or return a promise. Its result must be JSON-compatible: `null`, a boolean, a finite number, a string, an array, or a plain object recursively containing those values. Top-level `undefined` is also allowed and means there is no result. Values such as `Date`, `Map`, `bigint`, functions, class instances, cyclic objects, nested `undefined`, `NaN`, and infinities are rejected. Both the command and tool wait for the workflow to finish and return its result once. `ctx.signal` is aborted when the invocation is cancelled.
 
