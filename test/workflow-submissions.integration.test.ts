@@ -82,8 +82,7 @@ function backendFor(runtime: ManagedAgentRuntime, extension?: Extension): Workfl
 			message, outputSchema, config: extension === undefined ? undefined : { extensions: [extension] },
 		}),
 		cancelPrivate: runtime.service.cancelPrivate.bind(runtime.service),
-		waitForPrivateReport: runtime.service.waitForReport.bind(runtime.service),
-		waitForPrivateSubmission: runtime.service.waitForPrivateSubmission.bind(runtime.service),
+		waitForReport: runtime.service.waitForReport.bind(runtime.service),
 	});
 }
 
@@ -485,7 +484,7 @@ describe("structured workflow submissions", () => {
 		const request = await runtime.service.spawnPrivate({ message: "Mixed tools.", outputSchema: ResultSchema, config: { extensions: [preset] } });
 		const settled = vi.fn();
 
-		const waiting = runtime.service.waitForPrivateSubmission(request).then((value) => {settled();
+		const waiting = runtime.service.waitForReport(request).then((value) => {settled();
 
  return value;});
 
@@ -498,7 +497,7 @@ describe("structured workflow submissions", () => {
 			expect(settled).not.toHaveBeenCalled();
 		} finally {finish.resolve();}
 
-		await expect(waiting).resolves.toEqual({ kind: "submitted", value: { answer: "winner" } });
+		await expect(waiting).resolves.toEqual({ kind: "submission", outcome: { kind: "submitted", value: { answer: "winner" } } });
 		expect(setup.faux.state.callCount).toBe(2);
 	});
 
@@ -724,7 +723,7 @@ describe("structured workflow submissions", () => {
 
 		gate.unblock();
 		const reopened = await open(setup, await openNodeSqliteStorage(path), [gate.extension]);
-		await expect(reopened.service.waitForPrivateSubmission(request)).resolves.toEqual({ kind: "submitted", value: { answer: "durable" } });
+		await expect(reopened.service.waitForReport(request)).resolves.toEqual({ kind: "submission", outcome: { kind: "submitted", value: { answer: "durable" } } });
 		const child = await reopened.harness.conversation(request.conversationId, context);
 		const transcript = await child?.context(context);
 		const result = transcript?.messages.find((message) => message.role === "toolResult" && message.toolName === "submit_result");

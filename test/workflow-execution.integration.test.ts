@@ -214,10 +214,11 @@ describe("blocking project workflow execution", () => {
 				return request;
 			},
 			cancelPrivate: async () => undefined,
-			waitForPrivateReport: async () => {
+			waitForReport: async () => {
 				reportWaiting = true;
+				const report = await reportWait.promise;
 
-				return reportWait.promise;
+				return report === undefined ? { kind: "no_report" } : { kind: "report", report };
 			},
 		});
 

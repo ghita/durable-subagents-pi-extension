@@ -147,10 +147,20 @@ describe("independent Durable managed-agent runtime package", () => {
 
 			const privateName = privateTask.input.agentName;
 
-			await Promise.all([
+			const [ordinaryResult, privateResult] = await Promise.all([
 				runtime.service.waitForReport(ordinary),
 				runtime.service.waitForReport(privateRequest),
 			]);
+
+			expect(ordinaryResult).toMatchObject({ agentName: "same-as-workflow-label", requestOwner: null });
+
+			expect(privateResult).toMatchObject({ kind: "report", report: { agentName: privateName, requestOwner: "workflow" } });
+
+			await expect(runtime.service.waitForReport({ ...privateRequest, conversationId: ordinary.conversationId }))
+				.rejects.toThrow(/not an accepted managed-agent request/);
+			await expect(runtime.service.waitForReport({ conversationId: privateRequest.conversationId,
+				reporterTaskId: privateRequest.reporterTaskId, name: "ordinary" }))
+				.rejects.toThrow(/not an accepted managed-agent request/);
 
 			expect(await runtime.service.list()).toHaveLength(1);
 			expect(await runtime.service.status("same-as-workflow-label")).toMatchObject({ name: "same-as-workflow-label" });
@@ -179,7 +189,7 @@ describe("independent Durable managed-agent runtime package", () => {
 			const privateRequest = await runtime.service.spawnPrivate({ message: "Cancel this one-shot request." });
 			await runtime.service.cancelPrivate(privateRequest);
 
-			await expect(runtime.service.waitForReport(privateRequest)).resolves.toBeUndefined();
+			await expect(runtime.service.waitForReport(privateRequest)).resolves.toEqual({ kind: "no_report" });
 			await expect(runtime.service.waitForReport(ordinary)).resolves.toMatchObject({ agentName: "ordinary-survivor", requestOwner: null });
 			expect((await runtime.service.list()).map(({ name }) => name)).toEqual(["ordinary-survivor"]);
 		} finally { await runtime.close(); }

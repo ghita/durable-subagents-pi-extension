@@ -154,6 +154,12 @@ export interface PrivateSpawnAgentRequest<TOutputSchema extends { readonly type:
 /** An accepted request returned by spawn(), spawnPrivate(), or send(), usable with waitForReport(). */
 export type ManagedAgentRequest = SpawnResult | MessageResult | PrivateAgentRequest;
 
+/** Result of waiting for a private request, tagged by its registered output mode. */
+export type PrivateAgentWaitOutcome =
+	| { kind: "report"; report: ManagedReportRecord }
+	| { kind: "submission"; outcome: PrivateSubmissionOutcome }
+	| { kind: "no_report" };
+
 /** Dependencies and host-owned resources required by {@link ManagedAgentService}. */
 export interface ManagedAgentServiceOptions {
 	/** Durable harness that owns agent conversations and tasks. */
@@ -332,7 +338,7 @@ export class ManagedAgentService {
 
 	/**
 	 * Create a private one-shot child conversation that is absent from ordinary managed-agent APIs.
-	 * Use waitForPrivateSubmission() when outputSchema is set, or waitForReport() for text. Neither reaches pendingReports().
+	 * Use waitForReport() for either text or structured output. Neither reaches pendingReports().
 	 */
 	async spawnPrivate<TOutputSchema extends { readonly type: "object" }>(request: PrivateSpawnAgentRequest<TOutputSchema>): Promise<PrivateAgentRequest> {
 		const spawned = await this.#spawn({ ...request, name: `workflow-${randomUUID()}` }, true, request.outputSchema === undefined ? undefined : copySubmissionSchema(request.outputSchema));
@@ -485,61 +491,56 @@ export class ManagedAgentService {
 		});
 	}
 
-	/** Wait for the report produced by one accepted request. Aborted requests may finish without a report. */
-	async waitForReport(request: ManagedAgentRequest): Promise<ManagedReportRecord | undefined> {
+	/** Wait for the result produced by one accepted request. Aborted requests may finish without a result. */
+	waitForReport(request: PrivateAgentRequest): Promise<PrivateAgentWaitOutcome>;
+	waitForReport(request: SpawnResult | MessageResult): Promise<ManagedReportRecord | undefined>;
+	async waitForReport(request: ManagedAgentRequest): Promise<ManagedReportRecord | undefined | PrivateAgentWaitOutcome> {
 		const task = await this.harness.getTask(request.reporterTaskId, BACKGROUND_CONTEXT);
+		const privateRequest = "requestOwner" in request;
 
-		if (task === undefined || !isReporterInput(task.input)) {
+		if (task === undefined || !isReporterInput(task.input)
+			|| (privateRequest && (!isPrivateReporterInput(task.input) || task.input.conversationId !== request.conversationId))
+			|| (!privateRequest && isPrivateReporterInput(task.input))) {
 			throw new Error(`Task ${request.reporterTaskId} is not an accepted managed-agent request.`);
+		}
+
+		if (privateRequest && task.kind !== AgentReporter.definition.name) {
+			throw Object.assign(new Error(`Task ${request.reporterTaskId} is not a private workflow request.`), { code: "managed_agent_runtime_failure" });
+		}
+
+		if (privateRequest && hasSubmissionRegistration(task.input)) {
+			const { state: { outcome } } = await this.harness.waitForTask(request.reporterTaskId, BACKGROUND_CONTEXT);
+
+			if (outcome.status === "aborted") {throw new DOMException("The private workflow request was cancelled.", "AbortError");}
+
+			if (outcome.status !== "completed") {
+				const detail = outcome.status === "orphaned" ? outcome.reason : outcome.error.message;
+				throw Object.assign(new Error(`Structured workflow reporter ${outcome.status}: ${detail}`), { code: "managed_agent_runtime_failure" });
+			}
+
+			const submission = await this.harness.snapshot(WorkflowSubmissionDoc, request.conversationId, BACKGROUND_CONTEXT);
+
+			if (submission?.registration !== task.input.submissionRegistration || submission.result === null) {
+				throw missingSubmissionRegistration(task.input.submissionRegistration);
+			}
+
+			return { kind: "submission", outcome: submission.result };
 		}
 
 		const settled = await this.harness.waitForTask(request.reporterTaskId, BACKGROUND_CONTEXT);
 		const state = await this.#state();
 		const report = Object.hasOwn(state.reports, task.input.reportId) ? state.reports[task.input.reportId] : undefined;
 
-		if (report !== undefined) {
-			return report;
-		}
+		if (report !== undefined) {return privateRequest ? { kind: "report", report } : report;}
 
 		const outcome = settled.state.outcome;
 
 		if (outcome.status === "faulted" || outcome.status === "orphaned" || outcome.status === "failed") {
 			const detail = outcome.status === "orphaned" ? outcome.reason : outcome.error.message;
-
-			throw Object.assign(
-				new Error(`Managed-agent reporter task ${request.reporterTaskId} ${outcome.status}: ${detail}`),
-				{ code: "managed_agent_runtime_failure" },
-			);
+			throw Object.assign(new Error(`Managed-agent reporter task ${request.reporterTaskId} ${outcome.status}: ${detail}`), { code: "managed_agent_runtime_failure" });
 		}
 
-		// An explicitly aborted reporter or a completed reporter with no answer is an ordinary no-report result.
-		return undefined;
-	}
-
-	/** Wait for one accepted structured request, including any remaining work in the child. */
-	async waitForPrivateSubmission(request: PrivateAgentRequest): Promise<PrivateSubmissionOutcome> {
-		const task = await this.harness.getTask(request.reporterTaskId, BACKGROUND_CONTEXT);
-
-		if (task?.kind !== AgentReporter.definition.name || !hasSubmissionRegistration(task.input) || task.input.conversationId !== request.conversationId) {
-			throw Object.assign(new Error(`Task ${request.reporterTaskId} is not a structured private workflow request.`), { code: "managed_agent_runtime_failure" });
-		}
-
-		const { state: { outcome } } = await this.harness.waitForTask(request.reporterTaskId, BACKGROUND_CONTEXT);
-
-		if (outcome.status === "aborted") {throw new DOMException("The private workflow request was cancelled.", "AbortError");}
-
-		if (outcome.status !== "completed") {
-			const detail = outcome.status === "orphaned" ? outcome.reason : outcome.error.message;
-			throw Object.assign(new Error(`Structured workflow reporter ${outcome.status}: ${detail}`), { code: "managed_agent_runtime_failure" });
-		}
-
-		const state = await this.harness.snapshot(WorkflowSubmissionDoc, request.conversationId, BACKGROUND_CONTEXT);
-
-		if (state?.registration !== task.input.submissionRegistration || state.result === null) {
-			throw missingSubmissionRegistration(task.input.submissionRegistration);
-		}
-
-		return state.result;
+		return privateRequest ? { kind: "no_report" } : undefined;
 	}
 
 	/** List all managed agents with activity and cumulative usage summaries. */
