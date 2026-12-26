@@ -12,7 +12,7 @@ import { createReadTool, createWriteTool } from "@earendil-works/pi-durable/tool
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { defineWorkflow, runWorkflowDefinition } from "@ghita-m/agent-workflows";
-import type { WorkflowBackend } from "@ghita-m/agent-workflows";
+import type { WorkflowBackend, WorkflowRunEvent } from "@ghita-m/agent-workflows";
 import { ManagedAgentsDoc, openManagedAgentRuntime } from "@ghita-m/pi-durable-subagents";
 import type { ManagedAgentRuntime, PrivateSpawnAgentRequest } from "@ghita-m/pi-durable-subagents";
 import { Value } from "typebox/value";
@@ -520,6 +520,91 @@ describe("structured workflow submissions", () => {
 		controller.abort();
 		await expect(running).rejects.toMatchObject({ name: "AbortError" });
 		expect((await runtime.harness.inspect(context)).submissions).toEqual([]);
+	});
+
+	it("rejects a backend AbortError in parallel without a classifier and cancels outstanding siblings", async () => {
+		const controller = new AbortController();
+		const error = new DOMException("Backend cancelled the request.", "AbortError");
+		const events: Array<WorkflowRunEvent> = [];
+		const finish = deferred();
+		const cancelText = vi.fn(async () => {finish.resolve();});
+
+		const backend: WorkflowBackend = {
+			async start() {return { waitForReport: async () => {
+				await finish.promise;
+
+				return null;
+			}, cancel: cancelText };},
+			async startStructured() {return { waitForSubmission: async () => {throw error;}, cancel: async () => {} };},
+		};
+
+		const definition = defineWorkflow({
+			name: "backend-abort", description: "Propagate structured cancellation without aborting the invocation signal.",
+			run: (_input, ctx) => ctx.parallel([
+				() => ctx.agent("Wait for sibling.", { label: "text" }).then(() => undefined),
+				() => ctx.agentStructured({ prompt: "Cancel this child.", outputSchema: ResultSchema, label: "structured" }).then(() => undefined),
+			]),
+		});
+
+		await expect(runWorkflowDefinition({ backend, definition, signal: controller.signal, observer: (event) => events.push(event) })).rejects.toBe(error);
+		expect(controller.signal.aborted).toBe(false);
+		expect(cancelText).toHaveBeenCalledOnce();
+		expect(events).toEqual([
+			expect.objectContaining({ type: "run.started" }),
+			expect.objectContaining({ type: "agent.status", label: "text", status: "starting" }),
+			expect.objectContaining({ type: "agent.status", label: "structured", status: "starting" }),
+			expect.objectContaining({ type: "agent.status", label: "text", status: "running" }),
+			expect.objectContaining({ type: "agent.status", label: "structured", status: "running" }),
+			expect.objectContaining({ type: "agent.status", label: "structured", status: "cancelled" }),
+			expect.objectContaining({ type: "agent.status", label: "text", status: "cancelled" }),
+			expect.objectContaining({ type: "run.settled", status: "cancelled" }),
+		]);
+	});
+
+	it("reports independent Durable request cancellation as cancelled rather than failed", async () => {
+		const setup = modelSetup([toolResponse("submit_result", { answer: "not accepted" })]);
+		const gate = recoveryGate("before");
+		const runtime = await open(setup, new MemoryStorage(), [gate.extension]);
+		const spawn = vi.spyOn(runtime.service, "spawnPrivate");
+		const events: Array<WorkflowRunEvent> = [];
+		const running = runWorkflowDefinition({ backend: backendFor(runtime, gate.extension), definition: structuredDefinition(), observer: (event) => events.push(event) });
+		void running.catch(() => undefined);
+
+		await gate.reached;
+		const request = await spawn.mock.results[0]?.value;
+
+		if (request === undefined) {throw new Error("Missing accepted request.");}
+
+		await runtime.service.cancelPrivate(request);
+		await expect(running).rejects.toMatchObject({ name: "AbortError" });
+		expect(events).toEqual([
+			expect.objectContaining({ type: "run.started" }),
+			expect.objectContaining({ type: "agent.status", status: "starting" }),
+			expect.objectContaining({ type: "agent.status", status: "running" }),
+			expect.objectContaining({ type: "agent.status", status: "cancelled" }),
+			expect.objectContaining({ type: "run.settled", status: "cancelled" }),
+		]);
+	});
+
+	it("keeps the previous handling of unclassified, independent text backend AbortErrors", async () => {
+		const error = new DOMException("Text report wait failed.", "AbortError");
+
+		const backend: WorkflowBackend = {
+			async start() {return { waitForReport: async () => {throw error;}, cancel: async () => {} };},
+		};
+
+		const definition = defineWorkflow({
+			name: "text-abort", description: "Keep the ordinary failure behavior for text requests.",
+			run: (_input, ctx) => ctx.parallel([() => ctx.agent("Read a text report.")]),
+		});
+
+		const events: Array<WorkflowRunEvent> = [];
+
+		await expect(runWorkflowDefinition({ backend, definition, observer: (event) => events.push(event) })).resolves.toMatchObject({ result: [null] });
+		expect(events.slice(-2)).toEqual([
+			expect.objectContaining({ type: "agent.status", status: "failed" }),
+			expect.objectContaining({ type: "run.settled", status: "completed" }),
+		]);
 	});
 
 	it("rejects runtime errors rather than translating them into no_submission", async () => {

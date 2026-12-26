@@ -87,9 +87,8 @@ function truncateProgressText(value: string): string {
 	return Array.from(value).slice(0, WORKFLOW_PROGRESS_TEXT_MAX_LENGTH).join("");
 }
 
-// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Classify unknown thrown values from workflow or backend execution.
-function hasAbortName(value: unknown): boolean {
-	// oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: Narrow an unknown thrown value before reading its error name.
+/** Classify unknown thrown values from workflow or backend execution. */
+function hasAbortName(value: unknown): value is { name: "AbortError" } {
 	return value !== null && typeof value === "object" && "name" in value && value.name === "AbortError";
 }
 
@@ -283,6 +282,10 @@ export async function runWorkflowDefinition(options: {
 	const pendingStarts = new Set<Promise<CancellableRun>>();
 	const cancellations = new WeakMap<CancellableRun, Promise<void>>();
 	const activeAttemptCancellations = new Set<() => void>();
+	// Only cancellations from structured waits affect status without an invocation abort.
+	const structuredCancellations = new WeakSet<object>();
+	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Rejections may escape a workflow or parallel thunk unchanged.
+	const isStructuredCancellation = (error: unknown): boolean => hasAbortName(error) && structuredCancellations.has(error);
 
 	/** Cancel a backend handle at most once and suppress unobserved cancellation rejections. */
 	const cancelRun = (handle: CancellableRun): Promise<void> => {
@@ -326,6 +329,7 @@ export async function runWorkflowDefinition(options: {
 
 	/** Track one real backend attempt, emitting exactly one lifecycle terminal status. */
 	const executeAgent = async <TRun extends CancellableRun, TResult>(
+		kind: "text" | "structured",
 		agentOptions: WorkflowAgentOptions,
 		startAgent: (onActivity: (activity: WorkflowBackendActivity) => void) => Promise<TRun>,
 		wait: (handle: TRun) => Promise<{ result: TResult; status: "no_report" | "completed" }>,
@@ -418,7 +422,10 @@ export async function runWorkflowDefinition(options: {
 				throw abortError(signal);
 			}
 
-			status("failed");
+			if (kind === "structured" && hasAbortName(error)) {
+				structuredCancellations.add(error);
+				status("cancelled");
+			} else {status("failed");}
 
 			if (handle !== undefined) {
 				await cancelRun(handle);
@@ -439,7 +446,7 @@ export async function runWorkflowDefinition(options: {
 
 		if (existing !== undefined) {return existing;}
 
-		const outcome = executeAgent(agentOptions, (onActivity) => backend.start(validated.prompt, agentOptions, signal, onActivity), async (handle) => {
+		const outcome = executeAgent("text", agentOptions, (onActivity) => backend.start(validated.prompt, agentOptions, signal, onActivity), async (handle) => {
 			const report = await handle.waitForReport();
 
 			if (!isReport(report)) {throw new TypeError("Workflow backend reports must be text or null.");}
@@ -498,7 +505,7 @@ export async function runWorkflowDefinition(options: {
 
 		const validated = validateAgent(prompt, { presetId, label });
 
-		return executeAgent(validated.options,
+		return executeAgent("structured", validated.options,
 			(onActivity) => startStructured(validated.prompt, validated.options, parameters, signal, onActivity),
 			async (handle): Promise<{ result: WorkflowStructuredOutcome<Static<TOutput>>; status: "no_report" | "completed" }> => {
 				const result = await handle.waitForSubmission();
@@ -519,6 +526,9 @@ export async function runWorkflowDefinition(options: {
 		const values = await withAbort(Promise.all(calls.map(async (call): Promise<{ value: T | null; error?: unknown }> => {
 			try {return { value: await call() };}
 			catch (error) {
+				// An independently cancelled structured request must also release any still-running siblings.
+				if (isStructuredCancellation(error)) {throw error;}
+
 				if (signal.aborted || isFatalFailure(error, backend, signal)) {return { value: null, error };}
 
 				return { value: null };
@@ -559,7 +569,7 @@ export async function runWorkflowDefinition(options: {
 	} catch (error) {
 		failed = true;
 		failure = error;
-		finalStatus = signal.aborted && hasAbortName(error) ? "cancelled" : "failed";
+		finalStatus = isStructuredCancellation(error) || (signal.aborted && hasAbortName(error)) ? "cancelled" : "failed";
 	}
 
 	try {await cancelOutstanding();}

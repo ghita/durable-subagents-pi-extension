@@ -488,7 +488,7 @@ export interface WorkflowBackendRun {
 }
 
 export interface WorkflowStructuredBackendRun {
-	/** Resolve only after the request settles; never use assistant text as a submission. */
+	/** Resolve only after the request settles; never use assistant text as a submission. Reject cancellation with AbortError. */
 	waitForSubmission(): Promise<WorkflowStructuredOutcome<WorkflowJsonObject>>;
 	cancel(): Promise<void>;
 }
