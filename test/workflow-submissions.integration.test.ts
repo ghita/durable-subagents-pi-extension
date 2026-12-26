@@ -91,7 +91,7 @@ function structuredDefinition(prompt = "Find the answer.") {
 	return defineWorkflow({
 		name: "structured-test",
 		description: "Await one structured workflow subagent call.",
-		run: (_input, ctx) => ctx.agentStructured({ prompt, outputSchema: ResultSchema }),
+		run: (_input, ctx) => ctx.agent({ prompt, outputSchema: ResultSchema }),
 	});
 }
 
@@ -136,8 +136,9 @@ describe("structured workflow submissions", () => {
 		const definition = defineWorkflow({
 			name: "typed-input",
 			description: "Validate input before spawning.",
-			async run(input, ctx) {
-				const result = await ctx.agentStructured({
+			// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Workflow arguments intentionally arrive untrusted for schema validation.
+			async run(input: unknown, ctx) {
+				const result = await ctx.agent({
 					inputSchema: InputSchema,
 					input,
 					prompt: (validated) => {
@@ -184,7 +185,7 @@ describe("structured workflow submissions", () => {
 
 		const definition = defineWorkflow({
 			name: "snapshot", description: "Mutate the caller's schema during prompt building.",
-			run: (_input, ctx) => ctx.agentStructured({
+			run: (_input, ctx) => ctx.agent({
 				inputSchema: InputSchema, input: { term: "trees" }, outputSchema: output,
 				prompt: () => {
 					Object.assign(output.properties.answer, { pattern: "^new$" });
@@ -222,7 +223,7 @@ describe("structured workflow submissions", () => {
 
 			const definition = defineWorkflow({
 				name: "unsupported-format", description: "Reject a format with no shared semantics.",
-				run: (_input, ctx) => ctx.agentStructured({ prompt: "Submit an answer.", outputSchema: output }),
+				run: (_input, ctx) => ctx.agent({ prompt: "Submit an answer.", outputSchema: output }),
 			});
 
 			await expect(runWorkflowDefinition({ backend: backendFor(runtime), definition })).rejects.toMatchObject({
@@ -249,7 +250,7 @@ describe("structured workflow submissions", () => {
 
 		const definition = defineWorkflow({
 			name: "inherited-required", description: "Reject a required name with no shared membership semantics.",
-			run: (_input, ctx) => ctx.agentStructured({ prompt: "Submit an answer.", outputSchema }),
+			run: (_input, ctx) => ctx.agent({ prompt: "Submit an answer.", outputSchema }),
 		});
 
 		await expect(runWorkflowDefinition({ backend: { start: vi.fn<WorkflowBackend["start"]>(), startStructured }, definition })).rejects.toMatchObject({
@@ -271,7 +272,7 @@ describe("structured workflow submissions", () => {
 
 		const definition = defineWorkflow({
 			name: "coerced-value", description: "Check the persisted value after Durable validates and coerces it.",
-			run: (_input, ctx) => ctx.agentStructured({ prompt: "Submit an answer.", outputSchema }),
+			run: (_input, ctx) => ctx.agent({ prompt: "Submit an answer.", outputSchema }),
 		});
 
 		await expect(runWorkflowDefinition({ backend: backendFor(runtime), definition })).resolves.toMatchObject({
@@ -290,7 +291,7 @@ describe("structured workflow submissions", () => {
 		]) {
 			const definition = defineWorkflow({
 				name: "non-portable", description: "Reject non-portable output constraints.",
-				run: (_input, ctx) => ctx.agentStructured({ prompt: "Submit an answer.", outputSchema }),
+				run: (_input, ctx) => ctx.agent({ prompt: "Submit an answer.", outputSchema }),
 			});
 
 			await expect(runWorkflowDefinition({ backend, definition })).rejects.toMatchObject({ code: "workflow_invalid_arguments" });
@@ -372,7 +373,7 @@ describe("structured workflow submissions", () => {
 
 		const definition = defineWorkflow({
 			name: "preset-test", description: "Use an actual Pi preset with the submission tool.",
-			run: (_input, ctx) => ctx.agentStructured({ prompt: "Check the project.", presetId: preset.id, outputSchema: ResultSchema }),
+			run: (_input, ctx) => ctx.agent({ prompt: "Check the project.", presetId: preset.id, outputSchema: ResultSchema }),
 		});
 
 		await expect(runWorkflowDefinition({ backend: createDurableWorkflowBackend(service), definition })).resolves.toMatchObject({
@@ -411,7 +412,7 @@ describe("structured workflow submissions", () => {
 
 		const definition = defineWorkflow({
 			name: "unsupported", description: "Reject unsupported backends.",
-			run: (_input, ctx) => ctx.parallel([() => ctx.agentStructured({ prompt: "No fallback.", outputSchema: ResultSchema })]),
+			run: (_input, ctx) => ctx.parallel([() => ctx.agent({ prompt: "No fallback.", outputSchema: ResultSchema })]),
 		});
 
 		await expect(runWorkflowDefinition({ backend: { start }, definition })).rejects.toMatchObject({ code: "workflow_structured_unsupported" });
@@ -492,8 +493,8 @@ describe("structured workflow submissions", () => {
 		const definition = defineWorkflow({
 			name: "isolate", description: "Keep two private structured calls and one text call independent.",
 			async run(_input, ctx) {
-				const left = ctx.agentStructured({ prompt: "Same prompt.", label: "same", outputSchema: ResultSchema });
-				const right = ctx.agentStructured({ prompt: "Same prompt.", label: "same", outputSchema: NumberSchema });
+				const left = ctx.agent({ prompt: "Same prompt.", label: "same", outputSchema: ResultSchema });
+				const right = ctx.agent({ prompt: "Same prompt.", label: "same", outputSchema: NumberSchema });
 				const text = ctx.agent("Same prompt.", { label: "same" });
 
 				return { left: await left, right: await right, text: await text };
@@ -547,144 +548,51 @@ describe("structured workflow submissions", () => {
 		expect((await runtime.harness.inspect(context)).submissions).toEqual([]);
 	});
 
-	it("rejects a backend AbortError in parallel without a classifier and cancels outstanding siblings", async () => {
+	it("isolates independent structured cancellation from caller and sibling calls", async () => {
 		const controller = new AbortController();
 		const error = new DOMException("Backend cancelled the request.", "AbortError");
 		const events: Array<WorkflowRunEvent> = [];
 		const finish = deferred();
-		const cancelText = vi.fn(async () => {finish.resolve();});
+		const cancelText = vi.fn(async () => {});
+		let lateActivity: ((activity: { message: string }) => void) | undefined;
 
 		const backend: WorkflowBackend = {
-			async start() {return { waitForReport: async () => {
-				await finish.promise;
+			async start(_prompt, _options, _signal, onActivity) {
+				lateActivity = onActivity;
 
-				return null;
-			}, cancel: cancelText };},
+				return {
+					waitForReport: async () => {
+						await finish.promise;
+
+						return "sibling completed";
+					},
+					cancel: cancelText,
+				};
+			},
 			async startStructured() {return { waitForSubmission: async () => {throw error;}, cancel: async () => {} };},
 		};
 
 		const definition = defineWorkflow({
-			name: "backend-abort", description: "Propagate structured cancellation without aborting the invocation signal.",
-			run: (_input, ctx) => ctx.parallel([
-				() => ctx.agent("Wait for sibling.", { label: "text" }).then(() => undefined),
-				() => ctx.agentStructured({ prompt: "Cancel this child.", outputSchema: ResultSchema, label: "structured" }).then(() => undefined),
-			]),
+			name: "independent-cancel", description: "Cancel only one structured child.",
+			async run(_input, ctx) {
+				return ctx.parallel([
+					() => ctx.agent("Wait for sibling.", { label: "text" }).then(() => "text"),
+					() => ctx.agent({ prompt: "Cancel this child.", outputSchema: ResultSchema, label: "structured" }).then(() => "structured"),
+				]);
+			},
 		});
 
-		await expect(runWorkflowDefinition({ backend, definition, signal: controller.signal, observer: (event) => events.push(event) })).rejects.toBe(error);
+		const running = runWorkflowDefinition({ backend, definition, signal: controller.signal, observer: (event) => events.push(event) });
+		await vi.waitFor(() => expect(lateActivity).toBeTypeOf("function"));
+		finish.resolve();
+		await expect(running).resolves.toMatchObject({ result: ["text", null] });
+		const count = events.length;
+		lateActivity?.({ message: "late progress" });
+		expect(events).toHaveLength(count);
 		expect(controller.signal.aborted).toBe(false);
-		expect(cancelText).toHaveBeenCalledOnce();
-		expect(events).toEqual([
-			expect.objectContaining({ type: "run.started" }),
-			expect.objectContaining({ type: "agent.status", label: "text", status: "starting" }),
-			expect.objectContaining({ type: "agent.status", label: "structured", status: "starting" }),
-			expect.objectContaining({ type: "agent.status", label: "text", status: "running" }),
-			expect.objectContaining({ type: "agent.status", label: "structured", status: "running" }),
-			expect.objectContaining({ type: "agent.status", label: "structured", status: "cancelled" }),
-			expect.objectContaining({ type: "agent.status", label: "text", status: "cancelled" }),
-			expect.objectContaining({ type: "run.settled", status: "cancelled" }),
-		]);
-	});
-
-	it.each([
-		{ failChild: true, failSibling: false },
-		{ failChild: false, failSibling: true },
-		{ failChild: true, failSibling: true },
-	])("preserves structured cancellation when cleanup fails (child: $failChild, sibling: $failSibling)", async ({ failChild, failSibling }) => {
-		const primary = new DOMException("Backend cancelled the request.", "AbortError");
-		const events: Array<WorkflowRunEvent> = [];
-		const observedFailure = vi.fn();
-		const releaseSibling = deferred();
-
-		const cancelStructured = vi.fn(async () => {
-			if (failChild) {throw new Error("private child cleanup details\u001b[0m");}
-		});
-
-		const cancelText = vi.fn(async () => {
-			await releaseSibling.promise;
-
-			if (failSibling) {throw new Error("private sibling cleanup details\u001b[0m");}
-		});
-
-		const backend: WorkflowBackend = {
-			async start() {return { waitForReport: async () => {
-				await releaseSibling.promise;
-
-				return null;
-			}, cancel: cancelText };},
-			async startStructured() {return { waitForSubmission: async () => {throw primary;}, cancel: cancelStructured };},
-		};
-
-		const definition = defineWorkflow({
-			name: "cancel-cleanup", description: "Preserve the cancellation when cleanup fails.",
-			run: (_input, ctx) => ctx.parallel([
-				() => ctx.agent("Wait for sibling.", { label: "text" }).then(() => undefined),
-				async () => {
-					try {await ctx.agentStructured({ prompt: "Cancel this child.", outputSchema: ResultSchema, label: "structured" });}
-					catch (error) {observedFailure(error); throw error;}
-				},
-			]),
-		});
-
-		const running = runWorkflowDefinition({ backend, definition, observer: (event) => events.push(event) });
-		void running.catch(() => undefined);
-
-		try {
-			await vi.waitFor(() => expect(cancelText).toHaveBeenCalledOnce());
-			expect(events.some((event) => event.type === "run.settled")).toBe(false);
-		} finally {releaseSibling.resolve();}
-
-		await expect(running).rejects.toBe(primary);
-		expect(observedFailure.mock.calls[0]?.[0]).toBe(primary);
-		expect(cancelStructured).toHaveBeenCalledOnce();
-		expect(cancelText).toHaveBeenCalledOnce();
-		expect(events.flatMap((event) => event.type === "agent.status" && event.status === "cancelled" ? [event.label] : [])).toEqual(["structured", "text"]);
-		expect(events.flatMap((event) => event.type === "log" ? [event.message] : [])).toEqual([
-			...(failChild ? ["Cleanup failed for a cancelled structured workflow subagent."] : []),
-			...(failSibling ? ["Cleanup failed while cancelling outstanding workflow subagents."] : []),
-		]);
-		expect(events.at(-1)).toMatchObject({ type: "run.settled", status: "cancelled" });
-	});
-
-	it("blocks both kinds of agent start in delayed parallel siblings after independent cancellation", async () => {
-		const release = deferred();
-		const finished = deferred();
-		const controller = new AbortController();
-		const error = new DOMException("Backend cancelled the request.", "AbortError");
-		const events: Array<WorkflowRunEvent> = [];
-		const start = vi.fn<WorkflowBackend["start"]>(async () => ({ waitForReport: async () => null, cancel: async () => {} }));
-
-		const startStructured = vi.fn<NonNullable<WorkflowBackend["startStructured"]>>(async () => ({
-			waitForSubmission: async () => {throw error;}, cancel: async () => {},
-		}));
-
-		const definition = defineWorkflow({
-			name: "delayed-sibling", description: "Prevent delayed work after a parallel call cancels the invocation.",
-			run: (_input, ctx) => ctx.parallel([
-				async () => {
-					await release.promise;
-					await Promise.allSettled([
-						ctx.agent("Delayed text."),
-						ctx.agentStructured({ prompt: "Delayed structured.", outputSchema: ResultSchema }),
-					]);
-					finished.resolve();
-				},
-				() => ctx.agentStructured({ prompt: "Cancel this child.", outputSchema: ResultSchema }).then(() => undefined),
-			]),
-		});
-
-		await expect(runWorkflowDefinition({
-			backend: { start, startStructured }, definition, signal: controller.signal, observer: (event) => events.push(event),
-		})).rejects.toBe(error);
-		expect(controller.signal.aborted).toBe(false);
-		expect(events.at(-1)).toMatchObject({ type: "run.settled", status: "cancelled" });
-		const settledEventCount = events.length;
-		release.resolve();
-		await finished.promise;
-
-		expect(start).not.toHaveBeenCalled();
-		expect(startStructured).toHaveBeenCalledOnce();
-		expect(events).toHaveLength(settledEventCount);
+		expect(cancelText).not.toHaveBeenCalled();
+		expect(events).toContainEqual(expect.objectContaining({ type: "agent.status", label: "text", status: "completed" }));
+		expect(events).toContainEqual(expect.objectContaining({ type: "agent.status", label: "structured", status: "cancelled" }));
 	});
 
 	it("reports independent Durable request cancellation as cancelled rather than failed", async () => {
@@ -747,7 +655,7 @@ describe("structured workflow submissions", () => {
 			name: "ordinary-cleanup-failure", description: "Keep the ordinary failure behavior when cleanup also fails.",
 			async run(_input, ctx) {
 				if (kind === "text") {await ctx.agent("Read a text report.");}
-				else {await ctx.agentStructured({ prompt: "Submit an answer.", outputSchema: ResultSchema });}
+				else {await ctx.agent({ prompt: "Submit an answer.", outputSchema: ResultSchema });}
 			},
 		});
 

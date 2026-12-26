@@ -38,10 +38,9 @@ export interface WorkflowContext {
 	phase(title: string): void;
 	/** Emit informational progress without changing the current phase. */
 	log(message: string): void;
-	/** Start one backend run and return its text report, or null when no usable report exists. */
+	/** Start a text-report call, or a schema-validated submission call when given a structured call object. */
 	agent(prompt: string, options?: WorkflowAgentOptions): Promise<string | null>;
-	/** Start a private request with a schema-validated submission instead of a text report. */
-	agentStructured<TOutput extends TObject, TInput extends TSchema = TSchema>(
+	agent<TOutput extends TObject, TInput extends TSchema = TSchema>(
 		call: WorkflowStructuredAgentCall<TOutput, TInput>,
 	): Promise<WorkflowStructuredOutcome<Static<TOutput>>>;
 	/** Run calls concurrently; ordinary per-call failures are returned as null. */

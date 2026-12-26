@@ -81,7 +81,7 @@ interface WorkflowContext {
   agent(prompt: string, options?: WorkflowAgentOptions): Promise<string | null>;
 
   /** Start/await a schema-validated submission from an independent subagent. */
-  agentStructured<TOutput extends TObject, TInput extends TSchema = TSchema>(
+  agent<TOutput extends TObject, TInput extends TSchema = TSchema>(
     call: WorkflowStructuredAgentCall<TOutput, TInput>,
   ): Promise<WorkflowStructuredOutcome<Static<TOutput>>>;
 
@@ -102,7 +102,7 @@ interface WorkflowContext {
 - Identical calls within one workflow invocation share their in-flight work and resolved outcome. Identity is the exact prompt, `presetId`, and `label` (omitted preset and label are treated as `null`). Use a different label to request an independent call with the same prompt and configuration. Calls are not shared across separate workflow invocations.
 - Await agent calls. Runs still outstanding when the workflow ends or is cancelled are cancelled by the workflow runner.
 
-#### `ctx.agentStructured(call)`
+#### `ctx.agent(call)`
 
 Use a structured call when later workflow steps require validated data. Give the call an `outputSchema` describing a JSON object and either a string `prompt`, or `inputSchema`, `input`, and a `prompt` builder. The builder receives the input type inferred from `inputSchema`. Input is checked without coercion before the builder runs or any child starts. `presetId` and `label` use the same options as `ctx.agent()`; neither schema belongs to the preset.
 
@@ -118,7 +118,7 @@ export default defineWorkflow({
   name: "assess",
   description: "Assess a question and identify gaps.",
   async run(input, ctx) {
-    const result = await ctx.agentStructured({
+    const result = await ctx.agent({
       inputSchema: Question,
       input,
       prompt: ({ question }) => `Assess the question: ${question}`,

@@ -177,13 +177,19 @@ function validateJson(value: unknown, label: string): WorkflowJsonValue {
 function isAgentOptions(value: unknown): value is WorkflowAgentOptions {
 	if (value === undefined) {return true;}
 
-	if (value === null || typeof value !== "object" || Array.isArray(value)) {return false;}
+	if (value === null || typeof value !== "object" || Array.isArray(value) || (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)) {return false;}
 
-	if ("presetId" in value && value.presetId !== undefined && (!isString(value.presetId) || !/^\S(?:[\s\S]*\S)?$/.test(value.presetId))) {return false;}
+	// oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: Property keys are dynamically supplied option names.
+	if (Reflect.ownKeys(value).some((key) => typeof key !== "string" || (key !== "presetId" && key !== "label"))) {return false;}
 
-	if ("label" in value && value.label !== undefined && (!isString(value.label) || !/\S/.test(value.label))) {return false;}
+	const presetId: unknown = Object.getOwnPropertyDescriptor(value, "presetId")?.value;
+	const label: unknown = Object.getOwnPropertyDescriptor(value, "label")?.value;
 
-	return Object.keys(value).every((key) => key === "presetId" || key === "label");
+	if (presetId !== undefined && (!isString(presetId) || !/^\S(?:[\s\S]*\S)?$/.test(presetId))) {return false;}
+
+	if (label !== undefined && (!isString(label) || !/\S/.test(label))) {return false;}
+
+	return true;
 }
 
 /** Validate an untrusted `ctx.agent` call and normalize omitted options and fields. */
@@ -450,7 +456,7 @@ export async function runWorkflowDefinition(options: {
 
 	/** Validate and deduplicate one agent call, sharing identical in-flight or successful outcomes in this invocation. */
 	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Dynamically loaded workflow JS can violate the declared context types.
-	const agent = (prompt: unknown, rawOptions?: unknown): Promise<string | null> => {
+	const agentText = (prompt: unknown, rawOptions?: unknown): Promise<string | null> => {
 		const validated = validateAgent(prompt, rawOptions);
 		const agentOptions = validated.options;
 		const key = JSON.stringify([validated.prompt, agentOptions.presetId ?? null, agentOptions.label ?? null]);
@@ -476,6 +482,18 @@ export async function runWorkflowDefinition(options: {
 	const agentStructured = async <TOutput extends TObject, TInput extends TSchema>(
 		call: WorkflowStructuredAgentCall<TOutput, TInput>,
 	): Promise<WorkflowStructuredOutcome<Static<TOutput>>> => {
+		// oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: Structured calls may originate in dynamically loaded JavaScript.
+		if (call === null || typeof call !== "object" || Array.isArray(call) || (Object.getPrototypeOf(call) !== Object.prototype && Object.getPrototypeOf(call) !== null)) {
+			throw codedError("Structured ctx.agent calls require a plain options object.", "workflow_invalid_arguments");
+		}
+
+		const allowed = new Set(["prompt", "inputSchema", "input", "outputSchema", "presetId", "label"]);
+
+		// oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: Property keys are dynamically supplied call arguments.
+		if (Reflect.ownKeys(call).some((key) => typeof key !== "string" || !allowed.has(key))) {
+			throw codedError("Structured ctx.agent calls contain an unsupported option.", "workflow_invalid_arguments");
+		}
+
 		const startStructured = backend.startStructured?.bind(backend);
 
 		if (startStructured === undefined) {
@@ -538,8 +556,8 @@ export async function runWorkflowDefinition(options: {
 		const values = await withAbort(Promise.all(calls.map(async (call): Promise<{ value: T | null; error?: unknown }> => {
 			try {return { value: await call() };}
 			catch (error) {
-				// An independently cancelled structured request must also release any still-running siblings.
-				if (isStructuredCancellation(error)) {throw error;}
+				// A request-scoped structured cancellation settles only this call; it does not cancel siblings.
+				if (isStructuredCancellation(error)) {return { value: null };}
 
 				if (signal.aborted || isFatalFailure(error, backend, signal)) {return { value: null, error };}
 
@@ -556,12 +574,23 @@ export async function runWorkflowDefinition(options: {
 		return values.map(({ value }) => value);
 	};
 
+	// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- SAFETY: Runtime dispatch below verifies the string or structured-call branch before use.
+	const agent: WorkflowContext["agent"] = ((promptOrCall: string | WorkflowStructuredAgentCall<TObject, TSchema>, rawOptions?: WorkflowAgentOptions) => {
+		// oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: Distinguish the two declared public invocation forms.
+		if (typeof promptOrCall === "string") {return agentText(promptOrCall, rawOptions);}
+
+		if (rawOptions !== undefined) {
+			throw codedError("Structured ctx.agent calls accept options in their call object.", "workflow_invalid_arguments");
+		}
+
+		return agentStructured(promptOrCall);
+	}) as WorkflowContext["agent"];
+
 	const context: WorkflowContext = {
 		signal,
 		phase(title) { emit({ type: "phase", title: progressText(title, "Workflow phase") }); },
 		log(message) { emit({ type: "log", message: progressText(message, "Workflow log") }); },
 		agent,
-		agentStructured,
 		parallel,
 	};
 

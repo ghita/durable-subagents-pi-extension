@@ -727,7 +727,7 @@ export default defineWorkflow<WebResearchInput, WebResearchResponse>({
 			options: { presetId: string; label: string },
 			outputSchema: T,
 			round?: number,
-		) => tracedCall(stage, prompt, options, () => ctx.agentStructured({ prompt, ...options, outputSchema }), round);
+		) => tracedCall(stage, prompt, options, () => ctx.agent({ prompt, ...options, outputSchema }), round);
 
 		ctx.phase("Checking research question clarity");
 		const clarity = await runStructured("question-clarity", researchQuestionClarityPrompt(normalizedQuestion), { presetId: "review", label: "research question clarity" }, ClaritySchema);

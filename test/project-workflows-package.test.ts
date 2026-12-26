@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { createWorkflowManager, defineWorkflow } from "@ghita-m/agent-workflows";
-import type { WorkflowBackend, WorkflowBackendRun, WorkflowContext, WorkflowRunEvent } from "@ghita-m/agent-workflows";
+import type { WorkflowBackend, WorkflowBackendRun, WorkflowContext, WorkflowRunEvent, WorkflowStructuredAgentCall } from "@ghita-m/agent-workflows";
 
 const directories: Array<string> = [];
 
@@ -36,16 +36,33 @@ afterEach(async () => {
 });
 
 describe("standalone @ghita-m/agent-workflows package", () => {
+	it("infers typed inputs and outputs for unified structured ctx.agent calls", () => {
+		const Type = defineWorkflow.schema;
+
+		const call = (ctx: WorkflowContext) => ctx.agent({
+			inputSchema: Type.Object({ topic: Type.String() }),
+			input: { topic: "typed" },
+			prompt: ({ topic }) => {
+				expectTypeOf(topic).toEqualTypeOf<string>();
+
+				return topic;
+			},
+			outputSchema: Type.Object({ answer: Type.String() }),
+		});
+
+		expectTypeOf(call).toBeFunction();
+	});
+
 	it.each(["Type.String()", "Type.Array(Type.String())"])("rejects a dynamically loaded output root of %s before starting a child", async (expression) => {
 		const Type = defineWorkflow.schema;
-		expectTypeOf(Type.String()).not.toMatchTypeOf<Parameters<WorkflowContext["agentStructured"]>[0]["outputSchema"]>();
-		expectTypeOf(Type.Array(Type.String())).not.toMatchTypeOf<Parameters<WorkflowContext["agentStructured"]>[0]["outputSchema"]>();
+		expectTypeOf(Type.String()).not.toMatchTypeOf<WorkflowStructuredAgentCall<ReturnType<typeof Type.Object>>["outputSchema"]>();
+		expectTypeOf(Type.Array(Type.String())).not.toMatchTypeOf<WorkflowStructuredAgentCall<ReturnType<typeof Type.Object>>["outputSchema"]>();
 
 		const project = await createProject([
 			"const Type = defineWorkflow.schema;",
 			"export default defineWorkflow({",
 			"  name: 'unsupported-root', description: 'Reject non-object output roots.',",
-			`  run: (_input, ctx) => ctx.agentStructured({ prompt: 'Submit.', outputSchema: ${expression} }),`,
+			`  run: (_input, ctx) => ctx.agent({ prompt: 'Submit.', outputSchema: ${expression} }),`,
 			"});",
 		].join("\n"));
 

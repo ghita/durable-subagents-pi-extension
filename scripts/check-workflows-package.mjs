@@ -84,7 +84,7 @@ try {
 		"  async run(input, ctx) {",
 		"    const Type = defineWorkflow.schema;",
 		"    const report = await ctx.agent(input.prompt, { presetId: 'smoke' });",
-		"    const submitted = await ctx.agentStructured({",
+		"    const submitted = await ctx.agent({",
 		"      inputSchema: Type.Object({ prompt: Type.String() }), input,",
 		"      prompt: ({ prompt }) => prompt, outputSchema: Type.Object({ value: Type.String() }),",
 		"    });",
