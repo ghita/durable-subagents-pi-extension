@@ -164,7 +164,7 @@ export class AgentService {
 	}
 
 	/** Spawn one private child that has no ordinary managed-agent name or lookup entry. */
-	async spawnPrivate(presetId: string | undefined, message: string, outputSchema?: JsonObject): Promise<PrivateAgentRequest> {
+	async spawnPrivate(presetId: string | undefined, message: string, outputSchema?: JsonObject & { readonly type: "object" }): Promise<PrivateAgentRequest> {
 		let preset: AgentPreset | undefined;
 
 		if (presetId !== undefined) {

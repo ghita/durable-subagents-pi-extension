@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import type { Static, TSchema } from "typebox";
+import type { Static, TObject, TSchema } from "typebox";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
@@ -22,7 +22,7 @@ export type WorkflowStructuredOutcome<T> =
 	| { kind: "submitted"; value: T }
 	| { kind: "no_submission"; diagnostic?: { code: string; message: string } };
 
-export type WorkflowStructuredAgentCall<TOutput extends TSchema, TInput extends TSchema = TSchema> = WorkflowAgentOptions & {
+export type WorkflowStructuredAgentCall<TOutput extends TObject, TInput extends TSchema = TSchema> = WorkflowAgentOptions & {
 	outputSchema: TOutput;
 } & (
 	| { prompt: string; inputSchema?: never; input?: never }
@@ -41,7 +41,7 @@ export interface WorkflowContext {
 	/** Start one backend run and return its text report, or null when no usable report exists. */
 	agent(prompt: string, options?: WorkflowAgentOptions): Promise<string | null>;
 	/** Start a private request with a schema-validated submission instead of a text report. */
-	agentStructured<TOutput extends TSchema, TInput extends TSchema = TSchema>(
+	agentStructured<TOutput extends TObject, TInput extends TSchema = TSchema>(
 		call: WorkflowStructuredAgentCall<TOutput, TInput>,
 	): Promise<WorkflowStructuredOutcome<Static<TOutput>>>;
 	/** Run calls concurrently; ordinary per-call failures are returned as null. */
@@ -501,11 +501,11 @@ export interface WorkflowBackend {
 		signal: AbortSignal,
 		onActivity: (activity: WorkflowBackendActivity) => void,
 	): Promise<WorkflowBackendRun>;
-	/** Optional structured-submission capability. Hosts must validate model arguments before accepting them. */
+	/** Optional structured capability. Validate before acceptance using the immutable, request-specific schema. */
 	startStructured?(
 		prompt: string,
 		options: WorkflowAgentOptions,
-		outputSchema: WorkflowJsonObject,
+		outputSchema: WorkflowJsonObject & { readonly type: "object" },
 		signal: AbortSignal,
 		onActivity: (activity: WorkflowBackendActivity) => void,
 	): Promise<WorkflowStructuredBackendRun>;

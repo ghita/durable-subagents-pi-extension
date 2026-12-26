@@ -81,7 +81,7 @@ interface WorkflowContext {
   agent(prompt: string, options?: WorkflowAgentOptions): Promise<string | null>;
 
   /** Start/await a schema-validated submission from an independent subagent. */
-  agentStructured<TOutput extends TSchema, TInput extends TSchema = TSchema>(
+  agentStructured<TOutput extends TObject, TInput extends TSchema = TSchema>(
     call: WorkflowStructuredAgentCall<TOutput, TInput>,
   ): Promise<WorkflowStructuredOutcome<Static<TOutput>>>;
 
@@ -133,7 +133,9 @@ export default defineWorkflow({
 });
 ```
 
-On Durable, the child sees its preset tools plus a model-only `submit_result` tool. Its parameters come from `outputSchema`; describe fields in the schema rather than repeating a JSON shape in the prompt. Durable validates tool arguments and sends its diagnostics to the model so it can correct a call in the same conversation. It does not retry by spawning a new child, and final assistant text is never a submission.
+Use `Type.Object(...)` for the output root; arrays and scalars may be fields but cannot be the entire result. Output schemas support nested objects (`properties`, `required`, boolean `additionalProperties`, property-count bounds), homogeneous arrays (`items` and item-count bounds), strings (length bounds and Unicode `pattern`), numbers and integers (inclusive and exclusive bounds), booleans, `null`, scalar `const` and `enum`, and `anyOf` unions. `title` and `description` are annotations. Use normal JSON field names, not `Object.prototype` members such as `toString`. Other constraints—including `format`, references, tuples, defaults, and TypeBox refinements/codecs—are rejected before the prompt builder or backend runs. This keeps validation independent of backend-specific keywords, callbacks, and format registries. The restriction applies to output schemas, not input schemas.
+
+Each request uses an immutable snapshot of the output schema taken before calling the prompt builder. On Durable, the child sees its preset tools plus a model-only `submit_result` tool. Its parameters come from `outputSchema`; describe fields in the schema rather than repeating a JSON shape in the prompt. Durable validates tool arguments and sends its diagnostics to the model so it can correct a call in the same conversation. It does not retry by spawning a new child, and final assistant text is never a submission.
 
 A successful call returns `{ kind: "submitted", value }` with the inferred output type. The first valid submission wins, and the promise resolves only after the child settles, even if a mixed tool round continues after submission. A child that finishes without a valid result returns `{ kind: "no_submission", diagnostic? }`; any diagnostic has Durable's original `code` and `message`. It is not a field-error API. The lifecycle observer uses `no_report` for this no-result case; the structured return value distinguishes it from a text call. Cancellation and runtime failures reject. A backend without `startStructured` rejects with `workflow_structured_unsupported`, including inside `ctx.parallel()`.
 
@@ -255,7 +257,7 @@ interface WorkflowBackend {
   startStructured?(
     prompt: string,
     options: WorkflowAgentOptions,
-    outputSchema: WorkflowJsonObject,
+    outputSchema: WorkflowJsonObject & { readonly type: "object" },
     signal: AbortSignal,
     onActivity: (activity: WorkflowBackendActivity) => void,
   ): Promise<WorkflowStructuredBackendRun>;
@@ -275,7 +277,7 @@ interface WorkflowBackendRun {
 
 Each successful `start` returns a handle for that specific run. `waitForReport()` resolves to report text or `null`, and may reject on failure. `cancel()` should be idempotent and cancel only that handle's run. The runner passes the invocation signal and an activity callback to `start`, stops waiting when it aborts, and calls `cancel()` for outstanding handles. `isFatalError` lets the host identify failures that should reject `ctx.parallel()`; other per-call failures are converted to `null` there. Backend start failures and invalid workflow-agent arguments are fatal.
 
-Structured backends receive the JSON Schema object for that specific call. They must validate before accepting a submission, isolate each request, wait for the child to settle, and reject on cancellation or runtime failure rather than fabricating `no_submission`. The workflow runner also checks a backend's submitted value before returning it to the caller. A host should classify backend runtime failures as fatal if they must propagate through `ctx.parallel()`.
+Structured backends receive the immutable JSON Schema snapshot for that specific call. They must validate against it before accepting a submission, isolate each request, wait for the child to settle, and reject on cancellation or runtime failure rather than fabricating `no_submission`. Durable may coerce raw model arguments during tool validation; the workflow checks the submitted JSON object against the same schema without additional coercion. A host should classify backend runtime failures as fatal if they must propagate through `ctx.parallel()`.
 
 The callback may be called while `start()` is pending or while the runner waits for the report. Forward only a short, display-safe summary, never a prompt, hidden reasoning, secret, or raw tool input/output. The workflow engine bounds activity messages to 500 characters, adds run/agent IDs and sequence numbers, and ignores activity after that attempt settles. Activity delivery must not affect report waiting, cancellation, or error classification. Backends without an activity source can omit events. Stop/detach the source on report completion, failure, and cancellation; the engine's late-callback guard is not a substitute for source cleanup. If the source attaches after child creation, close the snapshot-to-live gap with an atomic snapshot-and-subscribe/cursor handoff and prevent or deduplicate handoff duplicates.
 

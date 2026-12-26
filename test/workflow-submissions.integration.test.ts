@@ -14,8 +14,10 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { defineWorkflow, runWorkflowDefinition } from "@ghita-m/agent-workflows";
 import type { WorkflowBackend } from "@ghita-m/agent-workflows";
 import { ManagedAgentsDoc, openManagedAgentRuntime } from "@ghita-m/pi-durable-subagents";
-import type { ManagedAgentRuntime } from "@ghita-m/pi-durable-subagents";
+import type { ManagedAgentRuntime, PrivateSpawnAgentRequest } from "@ghita-m/pi-durable-subagents";
 import { Value } from "typebox/value";
+import { Format } from "typebox/format";
+import { validateToolArguments } from "@earendil-works/pi-ai/utils/validation";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { WorkflowSubmissionDoc } from "../packages/pi-durable-subagents/src/submissions.ts";
 import { AgentService } from "../src/agent-service.ts";
@@ -166,6 +168,128 @@ describe("structured workflow submissions", () => {
 		});
 		expect(builder).toHaveBeenCalledWith({ term: "trees" });
 		expect(await runtime.service.pendingReports()).toEqual([]);
+	});
+
+	it("uses the pre-builder schema snapshot for validation, registration, and persistence", async () => {
+		const output = Type.Object({ answer: Type.String({ pattern: "^old$" }) });
+
+		const setup = modelSetup([({ messages }) => {
+			const system = messages.find((message) => message.role === "system");
+			expect(system?.toolsAdded?.find(({ name }) => name === "submit_result")?.parameters).toMatchObject({ properties: { answer: { pattern: "^old$" } } });
+
+			return toolResponse("submit_result", { answer: "old" });
+		}]);
+
+		const runtime = await open(setup);
+
+		const definition = defineWorkflow({
+			name: "snapshot", description: "Mutate the caller's schema during prompt building.",
+			run: (_input, ctx) => ctx.agentStructured({
+				inputSchema: InputSchema, input: { term: "trees" }, outputSchema: output,
+				prompt: () => {
+					Object.assign(output.properties.answer, { pattern: "^new$" });
+
+					return "Build a prompt.";
+				},
+			}),
+		});
+
+		await expect(runWorkflowDefinition({ backend: backendFor(runtime), definition })).resolves.toMatchObject({
+			result: { kind: "submitted", value: { answer: "old" } },
+		});
+		const root = await runtime.harness.snapshot(ManagedAgentsDoc, runtime.root.id, context);
+		const id = root?.workflowPrivateConversations[0];
+
+		if (id === undefined) {throw new Error("Missing child conversation.");}
+
+		expect((await runtime.harness.snapshot(WorkflowSubmissionDoc, id, context))?.parameters).toMatchObject({ properties: { answer: { pattern: "^old$" } } });
+	});
+
+	it("rejects custom formats before spawning, rather than letting Durable accept a value TypeBox would reject", async () => {
+		const format = "uppercase-only";
+		Format.Set(format, (text) => /^[A-Z]+$/.test(text));
+
+		try {
+			const output = Type.Object({ answer: Type.String({ format }) });
+			const args = { answer: "lowercase" };
+			expect(Value.Check(output, args)).toBe(false);
+			expect(validateToolArguments({ name: "submit_result", description: "Submit.", parameters: structuredClone(output) }, {
+				type: "toolCall", id: "submission", name: "submit_result", arguments: args,
+			})).toEqual(args);
+
+			const setup = modelSetup([]);
+			const runtime = await open(setup);
+
+			const definition = defineWorkflow({
+				name: "unsupported-format", description: "Reject a format with no shared semantics.",
+				run: (_input, ctx) => ctx.agentStructured({ prompt: "Submit an answer.", outputSchema: output }),
+			});
+
+			await expect(runWorkflowDefinition({ backend: backendFor(runtime), definition })).rejects.toMatchObject({
+				code: "workflow_invalid_arguments", message: expect.stringContaining('$.properties["answer"].format'),
+			});
+			expect((await runtime.harness.snapshot(ManagedAgentsDoc, runtime.root.id, context))?.workflowPrivateConversations).toEqual([]);
+			expect(setup.faux.state.callCount).toBe(0);
+		} finally {Format.Reset();}
+	});
+
+	it("checks Durable's coerced JSON value against the same nested constraints", async () => {
+		const outputSchema = Type.Object({
+			items: Type.Array(Type.Object({
+				count: Type.Integer({ minimum: 1 }),
+				status: Type.Union([Type.Literal("ready"), Type.Null()]),
+				format: Type.Optional(Type.String({ minLength: 1, maxLength: 1, pattern: "^.$" })),
+			}, { additionalProperties: false }), { minItems: 1 }),
+		}, { additionalProperties: false });
+
+		const runtime = await open(modelSetup([toolResponse("submit_result", { items: [{ count: "2", status: "ready", format: "😀" }] })]));
+
+		const definition = defineWorkflow({
+			name: "coerced-value", description: "Check the persisted value after Durable validates and coerces it.",
+			run: (_input, ctx) => ctx.agentStructured({ prompt: "Submit an answer.", outputSchema }),
+		});
+
+		await expect(runWorkflowDefinition({ backend: backendFor(runtime), definition })).resolves.toMatchObject({
+			result: { kind: "submitted", value: { items: [{ count: 2, status: "ready", format: "😀" }] } },
+		});
+	});
+
+	it("rejects TypeBox-only refinements and non-portable schema keywords before starting a backend", async () => {
+		const startStructured = vi.fn<NonNullable<WorkflowBackend["startStructured"]>>();
+		const backend = { start: vi.fn<WorkflowBackend["start"]>(), startStructured };
+
+		for (const outputSchema of [
+			Type.Refine(ResultSchema, () => false),
+			Type.Object({ answer: Type.Ref("answer") }),
+			Type.Object({ answer: Type.String({ pattern: "[" }) }),
+		]) {
+			const definition = defineWorkflow({
+				name: "non-portable", description: "Reject non-portable output constraints.",
+				run: (_input, ctx) => ctx.agentStructured({ prompt: "Submit an answer.", outputSchema }),
+			});
+
+			await expect(runWorkflowDefinition({ backend, definition })).rejects.toMatchObject({ code: "workflow_invalid_arguments" });
+		}
+
+		expect(startStructured).not.toHaveBeenCalled();
+	});
+
+	it("rejects output primitives and arrays at the direct Durable spawn boundary", async () => {
+		const setup = modelSetup([]);
+		const runtime = await open(setup);
+
+		for (const schema of [Type.String(), Type.Array(Type.String())]) {
+			expectTypeOf<typeof schema>().not.toMatchTypeOf<NonNullable<PrivateSpawnAgentRequest["outputSchema"]>>();
+
+			await expect(runtime.service.spawnPrivate({
+				message: "No unsupported root should start a child.",
+				// @ts-expect-error This also exercises callers that bypass the typed API in JavaScript.
+				outputSchema: schema,
+			})).rejects.toThrow('type "object" at the root');
+		}
+
+		expect(setup.faux.state.callCount).toBe(0);
+		expect((await runtime.harness.snapshot(ManagedAgentsDoc, runtime.root.id, context))?.workflowPrivateConversations).toEqual([]);
 	});
 
 	it.each(["tools", "modelTools"] as const)("adds submit_result to an inherited %s allowlist without widening it", async (filter) => {

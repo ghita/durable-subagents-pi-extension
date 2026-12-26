@@ -10,7 +10,9 @@ export function copySubmissionSchema<T extends object>(schema: T): JsonObject {
 	// TypeBox attaches non-enumerable metadata that is not part of its JSON Schema.
 	const value = structuredClone(schema);
 
-	if (!isJsonValue(value) || !isJsonObject(value)) {throw new TypeError("Structured workflow output schemas must be JSON Schema objects.");}
+	if (!isJsonValue(value) || !isJsonObject(value) || value.type !== "object") {
+		throw new TypeError('Structured workflow output schemas must have type "object" at the root.');
+	}
 
 	return value;
 }

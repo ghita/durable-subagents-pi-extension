@@ -142,13 +142,13 @@ export interface PrivateAgentRequest {
 }
 
 /** Input for creating a private one-shot child conversation. */
-export interface PrivateSpawnAgentRequest {
+export interface PrivateSpawnAgentRequest<TOutputSchema extends { readonly type: "object" } = { readonly type: "object" }> {
 	/** Non-empty task instruction sent to the private agent. */
 	message: string;
 	/** Native Durable conversation configuration. Extra extensions must be registered at open and selected here. */
 	config?: AgentChange;
-	/** Model submission parameters for this request, not part of its preset. */
-	outputSchema?: object;
+	/** Object-root JSON Schema for the model's submission parameters, not part of the preset. */
+	outputSchema?: TOutputSchema;
 }
 
 /** An accepted request returned by spawn(), spawnPrivate(), or send(), usable with waitForReport(). */
@@ -334,7 +334,7 @@ export class ManagedAgentService {
 	 * Create a private one-shot child conversation that is absent from ordinary managed-agent APIs.
 	 * Use waitForPrivateSubmission() when outputSchema is set, or waitForReport() for text. Neither reaches pendingReports().
 	 */
-	async spawnPrivate(request: PrivateSpawnAgentRequest): Promise<PrivateAgentRequest> {
+	async spawnPrivate<TOutputSchema extends { readonly type: "object" }>(request: PrivateSpawnAgentRequest<TOutputSchema>): Promise<PrivateAgentRequest> {
 		const spawned = await this.#spawn({ ...request, name: `workflow-${randomUUID()}` }, true, request.outputSchema === undefined ? undefined : copySubmissionSchema(request.outputSchema));
 
 		return { conversationId: spawned.conversationId, reporterTaskId: spawned.reporterTaskId, requestOwner: "workflow" };

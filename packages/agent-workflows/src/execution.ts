@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Value } from "typebox/value";
-import type { Static, TSchema } from "typebox";
+import type { Static, TObject, TSchema } from "typebox";
+import { unsupportedSubmissionKeyword } from "./submission-schema.ts";
 import type { WorkflowAgentOptions, WorkflowBackend, WorkflowBackendActivity, WorkflowBackendRun, WorkflowContext, WorkflowDefinition, WorkflowRunEvent, WorkflowRunObserver, WorkflowStructuredAgentCall, WorkflowStructuredOutcome } from "./workflows.ts";
 import { WORKFLOW_PROGRESS_TEXT_MAX_LENGTH } from "./workflows.ts";
 
@@ -149,6 +150,20 @@ function copyJson(value: WorkflowJsonValue): WorkflowJsonValue {
 	}
 
 	return value;
+}
+
+/** Check the public schema contract at the dynamically loaded workflow boundary. */
+function isObjectOutputSchema<T>(value: T): value is T & WorkflowJsonObject & { readonly type: "object" } {
+	return isJsonValue(value) && isJsonObject(value) && value.type === "object";
+}
+
+/** Backend registration and the workflow's result check must see the same schema throughout the request. */
+function freezeSchema(value: WorkflowJsonValue): void {
+	if (Array.isArray(value) || isJsonObject(value)) {
+		for (const child of Object.values(value)) {freezeSchema(child);}
+
+		Object.freeze(value);
+	}
 }
 
 /** Validate and copy an untrusted workflow argument or result, throwing with its label if invalid. */
@@ -439,7 +454,7 @@ export async function runWorkflowDefinition(options: {
 	};
 
 	/** Structured calls are independent requests, even when their prompts and labels match. */
-	const agentStructured = async <TOutput extends TSchema, TInput extends TSchema>(
+	const agentStructured = async <TOutput extends TObject, TInput extends TSchema>(
 		call: WorkflowStructuredAgentCall<TOutput, TInput>,
 	): Promise<WorkflowStructuredOutcome<Static<TOutput>>> => {
 		const startStructured = backend.startStructured?.bind(backend);
@@ -450,11 +465,19 @@ export async function runWorkflowDefinition(options: {
 
 		const { inputSchema, input, outputSchema, prompt: source, presetId, label } = call;
 
-		if (!isJsonValue(outputSchema) || !isJsonObject(outputSchema)) {
-			throw codedError("Structured workflow output schemas must be JSON Schema objects.", "workflow_invalid_arguments");
+		if (!isObjectOutputSchema(outputSchema)) {
+			throw codedError('Structured workflow output schemas must have type "object" at the root.', "workflow_invalid_arguments");
 		}
 
-		const parameters = Object.fromEntries(Object.entries(outputSchema).map(([name, value]) => [name, copyJson(value)]));
+		const unsupported = unsupportedSubmissionKeyword(outputSchema);
+
+		if (unsupported !== undefined) {
+			throw codedError(`Unsupported structured workflow output schema at ${unsupported}. Use JSON Schema constraints supported by structured calls.`, "workflow_invalid_arguments");
+		}
+
+		// Cloning retains JSON Schema but discards TypeBox's non-enumerable builder metadata.
+		const parameters = structuredClone(outputSchema);
+		freezeSchema(parameters);
 		let prompt: string;
 
 		// oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: Validate the prompt/builder choice for dynamically loaded JS workflows.
@@ -484,7 +507,7 @@ export async function runWorkflowDefinition(options: {
 
 				const value = result.value;
 
-				if (!Value.Check(outputSchema, value)) {throw codedError("Workflow backend submission does not match the output schema.", "workflow_invalid_submission");}
+				if (!isJsonValue(value) || !Value.Check(parameters, value)) {throw codedError("Workflow backend submission does not match the output schema.", "workflow_invalid_submission");}
 
 				return { result: { kind: "submitted", value }, status: "completed" };
 			},
