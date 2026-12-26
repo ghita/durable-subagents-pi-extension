@@ -85,6 +85,8 @@ export interface ManagedAgentStats {
 
 /** Acknowledgment returned after a new managed agent is created. */
 export interface SpawnResult {
+	/** Request-handle variant. */
+	kind: "spawn";
 	/** Assigned managed-agent name. */
 	name: string;
 	/** Durable child conversation ID. */
@@ -95,6 +97,8 @@ export interface SpawnResult {
 
 /** Acknowledgment returned after work is submitted to an existing agent. */
 export interface MessageResult {
+	/** Request-handle variant. */
+	kind: "message";
 	/** Background task ID responsible for submitting and reporting this request. */
 	reporterTaskId: TaskId<null>;
 	/** Stable request identifier used to track this submission. */
@@ -133,6 +137,8 @@ export interface SpawnAgentRequest {
 
 /** A private one-shot request handle returned by spawnPrivate(). */
 export interface PrivateAgentRequest {
+	/** Request-handle variant. */
+	kind: "private";
 	/** Durable child conversation owned by this request, not by the managed-agent registry. */
 	conversationId: ConversationId;
 	/** Background task responsible for this private request. */
@@ -343,7 +349,7 @@ export class ManagedAgentService {
 	async spawnPrivate<TOutputSchema extends { readonly type: "object" }>(request: PrivateSpawnAgentRequest<TOutputSchema>): Promise<PrivateAgentRequest> {
 		const spawned = await this.#spawn({ ...request, name: `workflow-${randomUUID()}` }, true, request.outputSchema === undefined ? undefined : copySubmissionSchema(request.outputSchema));
 
-		return { conversationId: spawned.conversationId, reporterTaskId: spawned.reporterTaskId, requestOwner: "workflow" };
+		return { kind: "private", conversationId: spawned.conversationId, reporterTaskId: spawned.reporterTaskId, requestOwner: "workflow" };
 	}
 
 	async #spawn(request: SpawnAgentRequest, privateRequest: boolean, outputSchema?: JsonObject): Promise<SpawnResult> {
@@ -429,7 +435,7 @@ export class ManagedAgentService {
 						};
 					}
 
-					return { name, conversationId: child.id, reporterTaskId };
+					return { kind: "spawn", name, conversationId: child.id, reporterTaskId };
 				}, context);
 			} catch (error) {
 				if (installed !== undefined) {registry?.uninstall(installed);}
@@ -486,7 +492,7 @@ export class ManagedAgentService {
 
 				agent.reporterTaskIds.push(reporterTaskId); agent.workReporterTaskIds.push(reporterTaskId);
 
-				return { reporterTaskId, requestId: `managed-agent:${operationId}`, conversationId: agent.conversationId };
+				return { kind: "message", reporterTaskId, requestId: `managed-agent:${operationId}`, conversationId: agent.conversationId };
 			}, context);
 		});
 	}
@@ -494,13 +500,19 @@ export class ManagedAgentService {
 	/** Wait for the result produced by one accepted request. Aborted requests may finish without a result. */
 	waitForReport(request: PrivateAgentRequest): Promise<PrivateAgentWaitOutcome>;
 	waitForReport(request: SpawnResult | MessageResult): Promise<ManagedReportRecord | undefined>;
+	waitForReport(request: ManagedAgentRequest): Promise<ManagedReportRecord | undefined | PrivateAgentWaitOutcome>;
 	async waitForReport(request: ManagedAgentRequest): Promise<ManagedReportRecord | undefined | PrivateAgentWaitOutcome> {
 		const task = await this.harness.getTask(request.reporterTaskId, BACKGROUND_CONTEXT);
-		const privateRequest = "requestOwner" in request;
 
-		if (task === undefined || !isReporterInput(task.input)
-			|| (privateRequest && (!isPrivateReporterInput(task.input) || task.input.conversationId !== request.conversationId))
-			|| (!privateRequest && isPrivateReporterInput(task.input))) {
+		if (task === undefined || !isReporterInput(task.input)) {
+			throw new Error(`Task ${request.reporterTaskId} is not an accepted managed-agent request.`);
+		}
+
+		const privateReporter = isPrivateReporterInput(task.input);
+		const privateRequest = request.kind === "private";
+
+		if (privateRequest !== privateReporter
+			|| (privateRequest && (!isPrivateReporterInput(task.input) || task.input.conversationId !== request.conversationId))) {
 			throw new Error(`Task ${request.reporterTaskId} is not an accepted managed-agent request.`);
 		}
 

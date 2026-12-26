@@ -188,16 +188,21 @@ export class AgentService {
 
 	waitForReport(request: PrivateAgentRequest): Promise<PrivateAgentWaitOutcome>;
 	waitForReport(request: SpawnResult | MessageResult): Promise<ManagedReportRecord | undefined>;
+	waitForReport(request: ManagedAgentRequest): Promise<ManagedReportRecord | undefined | PrivateAgentWaitOutcome>;
 	async waitForReport(request: ManagedAgentRequest): Promise<ManagedReportRecord | undefined | PrivateAgentWaitOutcome> {
-		if ("requestOwner" in request) {
-			const result = await this.#runtime.waitForReport(request);
+		switch (request.kind) {
+			case "private": {
+				const result = await this.#runtime.waitForReport(request);
 
-			if (result.kind === "report") {await this.#runtime.markReportDelivered(result.report.id);}
+				if (result.kind === "report") {await this.#runtime.markReportDelivered(result.report.id);}
 
-			return result;
+				return result;
+			}
+
+			case "spawn":
+			case "message":
+				return this.#runtime.waitForReport(request);
 		}
-
-		return this.#runtime.waitForReport(request);
 	}
 
 	async #agentConfiguration(preset: AgentPreset | undefined): Promise<AgentChange> {
