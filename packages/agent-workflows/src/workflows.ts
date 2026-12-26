@@ -77,7 +77,7 @@ export interface WorkflowDefinition<TInput = unknown, TResult = unknown, TArgsSc
 	description: string;
 	/** Optional TypeBox schema used to validate invocation arguments before the workflow runs. */
 	argsSchema?: TArgsSchema;
-	run: (input: TInput | undefined, context: WorkflowContext) => TResult | Promise<TResult>;
+	run: (input: TInput, context: WorkflowContext) => TResult | Promise<TResult>;
 }
 
 function isObject<T>(value: T): value is T & object {
@@ -103,13 +103,19 @@ function isWorkflowDefinition(value: unknown): value is WorkflowDefinition {
 		"run" in value && isFunction(value.run);
 }
 
+/** Schema-backed definitions receive only values validated against their declared schema. */
+type SchemaWorkflowDefinition<TArgsSchema extends TSchema, TResult> = Omit<WorkflowDefinition<Static<TArgsSchema>, TResult, TArgsSchema>, "run"> & {
+	argsSchema: TArgsSchema;
+	run: (input: Static<TArgsSchema>, context: WorkflowContext) => TResult | Promise<TResult>;
+};
+
 /** Validate and freeze a workflow definition for a project-local workflow module. */
 function makeWorkflow<TArgsSchema extends TSchema, TResult = unknown>(
-	definition: WorkflowDefinition<Static<TArgsSchema>, TResult, TArgsSchema> & { argsSchema: TArgsSchema },
-): WorkflowDefinition<Static<TArgsSchema>, TResult, TArgsSchema>;
+	definition: SchemaWorkflowDefinition<TArgsSchema, TResult>,
+): SchemaWorkflowDefinition<TArgsSchema, TResult>;
 function makeWorkflow<TInput = unknown, TResult = unknown>(
-	definition: WorkflowDefinition<TInput, TResult> & { argsSchema?: never },
-): WorkflowDefinition<TInput, TResult>;
+	definition: WorkflowDefinition<TInput | undefined, TResult> & { argsSchema?: never },
+): WorkflowDefinition<TInput | undefined, TResult>;
 function makeWorkflow<TInput = unknown, TResult = unknown>(
 	definition: WorkflowDefinition<TInput, TResult>,
 ): WorkflowDefinition<TInput, TResult> {
@@ -354,7 +360,7 @@ function bindDefinitionToSnapshot<TInput = unknown, TResult = unknown>(
 
 	const run = function (
 		this: WorkflowDefinition<TInput, TResult>,
-		input: TInput | undefined,
+		input: TInput,
 		context: WorkflowContext,
 	): TResult | Promise<TResult> {
 		return runInWorkflowSnapshot(snapshotId, () => originalRun.call(this, input, context));

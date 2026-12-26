@@ -138,7 +138,7 @@ describe("structured workflow submissions", () => {
 			description: "Validate declared workflow arguments.",
 			argsSchema: InputSchema,
 			run(input) {
-				expectTypeOf(input).toEqualTypeOf<{ term: string } | undefined>();
+				expectTypeOf(input).toEqualTypeOf<{ term: string }>();
 
 				return run(input);
 			},

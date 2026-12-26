@@ -607,8 +607,8 @@ export async function runWorkflowDefinition<TInput, TResult>(options: {
 	emit({ type: "run.started", workflowName: displayText(workflowName) });
 
 	try {
-		// SAFETY: An argsSchema, when declared, was checked above; untyped workflows retain their documented JSON-only contract.
-		// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- SAFETY: Dynamic workflow input is a host-validated trust-boundary value.
+		// SAFETY: Schema-backed definitions receive only args checked against argsSchema above; the cast bridges that runtime validation to the generic input type. Untyped definitions retain their legacy optional-input contract and JSON-only trust boundary.
+		// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- SAFETY: Dynamic workflow input is checked against argsSchema when declared; otherwise the untyped workflow accepts optional JSON-compatible input.
 		const returned: unknown = await withAbort(Promise.resolve(definition.run(args as TInput, context)), signal);
 		outcome = returned === undefined
 			? { workflowName, result: undefined }
