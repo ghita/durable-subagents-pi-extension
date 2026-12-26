@@ -425,13 +425,22 @@ export async function runWorkflowDefinition(options: {
 				throw abortError(signal);
 			}
 
-			if (kind === "structured" && hasAbortName(error)) {
+			const structuredCancellation = kind === "structured" && hasAbortName(error);
+
+			if (structuredCancellation) {
 				structuredCancellations.add(error);
 				status("cancelled");
 			} else {status("failed");}
 
 			if (handle !== undefined) {
-				await cancelRun(handle);
+				try {await cancelRun(handle);}
+				catch (cleanupError) {
+					if (!structuredCancellation) {throw cleanupError;}
+
+					// Once the invocation closes, outstanding-run cleanup reports this failure instead.
+					if (acceptingStarts) {emit({ type: "log", message: "Cleanup failed for a cancelled structured workflow subagent." });}
+				}
+
 				outstanding.delete(handle);
 			}
 
@@ -580,9 +589,13 @@ export async function runWorkflowDefinition(options: {
 
 	try {await cancelOutstanding();}
 	catch (error) {
-		failed = true;
-		failure = error;
-		finalStatus = "failed";
+		if (isStructuredCancellation(failure)) {
+			emit({ type: "log", message: "Cleanup failed while cancelling outstanding workflow subagents." });
+		} else {
+			failed = true;
+			failure = error;
+			finalStatus = "failed";
+		}
 	}
 
 	emit({ type: "run.settled", status: finalStatus });

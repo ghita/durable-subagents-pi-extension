@@ -586,6 +586,66 @@ describe("structured workflow submissions", () => {
 		]);
 	});
 
+	it.each([
+		{ failChild: true, failSibling: false },
+		{ failChild: false, failSibling: true },
+		{ failChild: true, failSibling: true },
+	])("preserves structured cancellation when cleanup fails (child: $failChild, sibling: $failSibling)", async ({ failChild, failSibling }) => {
+		const primary = new DOMException("Backend cancelled the request.", "AbortError");
+		const events: Array<WorkflowRunEvent> = [];
+		const observedFailure = vi.fn();
+		const releaseSibling = deferred();
+
+		const cancelStructured = vi.fn(async () => {
+			if (failChild) {throw new Error("private child cleanup details\u001b[0m");}
+		});
+
+		const cancelText = vi.fn(async () => {
+			await releaseSibling.promise;
+
+			if (failSibling) {throw new Error("private sibling cleanup details\u001b[0m");}
+		});
+
+		const backend: WorkflowBackend = {
+			async start() {return { waitForReport: async () => {
+				await releaseSibling.promise;
+
+				return null;
+			}, cancel: cancelText };},
+			async startStructured() {return { waitForSubmission: async () => {throw primary;}, cancel: cancelStructured };},
+		};
+
+		const definition = defineWorkflow({
+			name: "cancel-cleanup", description: "Preserve the cancellation when cleanup fails.",
+			run: (_input, ctx) => ctx.parallel([
+				() => ctx.agent("Wait for sibling.", { label: "text" }).then(() => undefined),
+				async () => {
+					try {await ctx.agentStructured({ prompt: "Cancel this child.", outputSchema: ResultSchema, label: "structured" });}
+					catch (error) {observedFailure(error); throw error;}
+				},
+			]),
+		});
+
+		const running = runWorkflowDefinition({ backend, definition, observer: (event) => events.push(event) });
+		void running.catch(() => undefined);
+
+		try {
+			await vi.waitFor(() => expect(cancelText).toHaveBeenCalledOnce());
+			expect(events.some((event) => event.type === "run.settled")).toBe(false);
+		} finally {releaseSibling.resolve();}
+
+		await expect(running).rejects.toBe(primary);
+		expect(observedFailure.mock.calls[0]?.[0]).toBe(primary);
+		expect(cancelStructured).toHaveBeenCalledOnce();
+		expect(cancelText).toHaveBeenCalledOnce();
+		expect(events.flatMap((event) => event.type === "agent.status" && event.status === "cancelled" ? [event.label] : [])).toEqual(["structured", "text"]);
+		expect(events.flatMap((event) => event.type === "log" ? [event.message] : [])).toEqual([
+			...(failChild ? ["Cleanup failed for a cancelled structured workflow subagent."] : []),
+			...(failSibling ? ["Cleanup failed while cancelling outstanding workflow subagents."] : []),
+		]);
+		expect(events.at(-1)).toMatchObject({ type: "run.settled", status: "cancelled" });
+	});
+
 	it("blocks both kinds of agent start in delayed parallel siblings after independent cancellation", async () => {
 		const release = deferred();
 		const finished = deferred();
@@ -670,6 +730,34 @@ describe("structured workflow submissions", () => {
 		expect(events.slice(-2)).toEqual([
 			expect.objectContaining({ type: "agent.status", status: "failed" }),
 			expect.objectContaining({ type: "run.settled", status: "completed" }),
+		]);
+	});
+
+	it.each(["text", "structured"] as const)("keeps cleanup failures fatal after a non-cancellation %s failure", async (kind) => {
+		const initial = kind === "text" ? new DOMException("Text report wait failed.", "AbortError") : new Error("Structured wait failed.");
+		const cleanup = new Error("Cancel failed.");
+		const cancel = vi.fn(async () => {throw cleanup;});
+
+		const backend: WorkflowBackend = {
+			async start() {return { waitForReport: async () => {throw initial;}, cancel };},
+			async startStructured() {return { waitForSubmission: async () => {throw initial;}, cancel };},
+		};
+
+		const definition = defineWorkflow({
+			name: "ordinary-cleanup-failure", description: "Keep the ordinary failure behavior when cleanup also fails.",
+			async run(_input, ctx) {
+				if (kind === "text") {await ctx.agent("Read a text report.");}
+				else {await ctx.agentStructured({ prompt: "Submit an answer.", outputSchema: ResultSchema });}
+			},
+		});
+
+		const events: Array<WorkflowRunEvent> = [];
+
+		await expect(runWorkflowDefinition({ backend, definition, observer: (event) => events.push(event) })).rejects.toBe(cleanup);
+		expect(cancel).toHaveBeenCalledOnce();
+		expect(events.slice(-2)).toEqual([
+			expect.objectContaining({ type: "agent.status", status: "failed" }),
+			expect.objectContaining({ type: "run.settled", status: "failed" }),
 		]);
 	});
 
