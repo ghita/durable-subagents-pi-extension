@@ -640,6 +640,40 @@ describe("copyable blocking web-research workflow", () => {
 		]);
 	});
 
+	it("does not fetch or admit URLs with embedded line breaks or tabs, but preserves them in the audit trace", async () => {
+		const { projectDirectory, approvalDirectory } = await approvedExample();
+		const valid = source("Valid source", "https://research.example/valid");
+
+		const invalid = [
+			source("Line feed", "https://research.example/a\nb"),
+			source("Carriage return", "https://research.example/a\rb"),
+			source("Tab", "https://research.example/a\tb"),
+		];
+
+		const investigation = { findings: "Research report.", sources: [valid, ...invalid] };
+
+		const fake = fakeBackend({
+			investigations: [investigation],
+			synthesis: "Verified: https://research.example/valid. Unverified: https://research.example/ab",
+		});
+
+		const fetcher = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
+		vi.stubGlobal("fetch", fetcher);
+
+		const outcome = await runExample({ question: "Check exact URLs", investigators: 1, followUpRounds: 0 }, fake.backend, projectDirectory, approvalDirectory);
+		const result = Value.Parse(WebResearchResponseSchema, outcome.result);
+		const saved = await readSavedResult(result.metadata.savedTo);
+		const synthesis = fake.calls.find(({ options }) => options.label === "research synthesis");
+
+		expect(fetcher.mock.calls.map(([url]) => url)).toEqual([valid.url]);
+		expect(result.sources).toEqual([valid]);
+		expect(saved.unavailableSources).toEqual(invalid.map(({ title }) => ({ title, reason: "invalid or unsupported URL" })));
+		expect(saved.agentCalls.find(({ stage }) => stage === "research")?.response).toEqual({ kind: "submitted", value: investigation });
+		expect(synthesis?.prompt.split("Allowed citation URLs (the only URLs you may cite):\n")[1]?.split("\n\nCite claims")[0]).toBe(valid.url);
+		expect(result.report).toContain("Unverified: [unsupported source omitted]");
+		expect(result.report).not.toContain("https://research.example/ab");
+	});
+
 	it("skips synthesis when no source is reachable and includes a clear unavailable section", async () => {
 		const { projectDirectory, approvalDirectory } = await approvedExample();
 

@@ -492,7 +492,9 @@ function validateSource(source: ReportedSource): SourceValidation {
  * @returns A parsed HTTP(S) URL, or `undefined` for malformed or unsupported schemes.
  */
 function parseHttpUrl(value: string | undefined): URL | undefined {
-	if (value === undefined || value.trim() === "") {return undefined;}
+	// WHATWG URL parsing silently removes these characters, so the fetch would verify a different URL.
+	// The original submission remains in the agent-call trace, not in the citation list.
+	if (value === undefined || value.trim() === "" || /[\r\n\t]/.test(value)) {return undefined;}
 
 	try {
 		const url = new URL(value);
