@@ -561,6 +561,47 @@ describe("structured workflow submissions", () => {
 		]);
 	});
 
+	it("blocks both kinds of agent start in delayed parallel siblings after independent cancellation", async () => {
+		const release = deferred();
+		const finished = deferred();
+		const controller = new AbortController();
+		const error = new DOMException("Backend cancelled the request.", "AbortError");
+		const events: Array<WorkflowRunEvent> = [];
+		const start = vi.fn<WorkflowBackend["start"]>(async () => ({ waitForReport: async () => null, cancel: async () => {} }));
+
+		const startStructured = vi.fn<NonNullable<WorkflowBackend["startStructured"]>>(async () => ({
+			waitForSubmission: async () => {throw error;}, cancel: async () => {},
+		}));
+
+		const definition = defineWorkflow({
+			name: "delayed-sibling", description: "Prevent delayed work after a parallel call cancels the invocation.",
+			run: (_input, ctx) => ctx.parallel([
+				async () => {
+					await release.promise;
+					await Promise.allSettled([
+						ctx.agent("Delayed text."),
+						ctx.agentStructured({ prompt: "Delayed structured.", outputSchema: ResultSchema }),
+					]);
+					finished.resolve();
+				},
+				() => ctx.agentStructured({ prompt: "Cancel this child.", outputSchema: ResultSchema }).then(() => undefined),
+			]),
+		});
+
+		await expect(runWorkflowDefinition({
+			backend: { start, startStructured }, definition, signal: controller.signal, observer: (event) => events.push(event),
+		})).rejects.toBe(error);
+		expect(controller.signal.aborted).toBe(false);
+		expect(events.at(-1)).toMatchObject({ type: "run.settled", status: "cancelled" });
+		const settledEventCount = events.length;
+		release.resolve();
+		await finished.promise;
+
+		expect(start).not.toHaveBeenCalled();
+		expect(startStructured).toHaveBeenCalledOnce();
+		expect(events).toHaveLength(settledEventCount);
+	});
+
 	it("reports independent Durable request cancellation as cancelled rather than failed", async () => {
 		const setup = modelSetup([toolResponse("submit_result", { answer: "not accepted" })]);
 		const gate = recoveryGate("before");

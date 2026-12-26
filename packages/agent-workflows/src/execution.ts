@@ -282,6 +282,7 @@ export async function runWorkflowDefinition(options: {
 	const pendingStarts = new Set<Promise<CancellableRun>>();
 	const cancellations = new WeakMap<CancellableRun, Promise<void>>();
 	const activeAttemptCancellations = new Set<() => void>();
+	let acceptingStarts = true;
 	// Only cancellations from structured waits affect status without an invocation abort.
 	const structuredCancellations = new WeakSet<object>();
 	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Rejections may escape a workflow or parallel thunk unchanged.
@@ -335,6 +336,8 @@ export async function runWorkflowDefinition(options: {
 		wait: (handle: TRun) => Promise<{ result: TResult; status: "no_report" | "completed" }>,
 	): Promise<TResult> => {
 		if (signal.aborted) {throw abortError(signal);}
+
+		if (!acceptingStarts) {throw new DOMException("The workflow invocation is no longer accepting agent starts.", "AbortError");}
 
 		const agentId = randomUUID();
 		const eventOptions: AgentEventOptions = {};
@@ -571,6 +574,9 @@ export async function runWorkflowDefinition(options: {
 		failure = error;
 		finalStatus = isStructuredCancellation(error) || (signal.aborted && hasAbortName(error)) ? "cancelled" : "failed";
 	}
+
+	// Parallel siblings may resume after cleanup takes its snapshot, even with no signal abort.
+	acceptingStarts = false;
 
 	try {await cancelOutstanding();}
 	catch (error) {
