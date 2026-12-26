@@ -233,6 +233,31 @@ describe("structured workflow submissions", () => {
 		} finally {Format.Reset();}
 	});
 
+	it("rejects inherited required names even when they are not declared in properties", async () => {
+		const outputSchema = Type.Object({}, { required: ["toString"], additionalProperties: false });
+		const parameters = structuredClone(outputSchema);
+		expect(Value.Check(parameters, {})).toBe(true);
+		expect(() => {
+			validateToolArguments({ name: "submit_result", description: "Submit.", parameters }, {
+				type: "toolCall", id: "submission", name: "submit_result", arguments: {},
+			});
+		}).toThrow("toString: missing");
+
+		const startStructured = vi.fn<NonNullable<WorkflowBackend["startStructured"]>>(async () => ({
+			waitForSubmission: async () => ({ kind: "no_submission" }), cancel: async () => {},
+		}));
+
+		const definition = defineWorkflow({
+			name: "inherited-required", description: "Reject a required name with no shared membership semantics.",
+			run: (_input, ctx) => ctx.agentStructured({ prompt: "Submit an answer.", outputSchema }),
+		});
+
+		await expect(runWorkflowDefinition({ backend: { start: vi.fn<WorkflowBackend["start"]>(), startStructured }, definition })).rejects.toMatchObject({
+			code: "workflow_invalid_arguments", message: expect.stringContaining("$.required"),
+		});
+		expect(startStructured).not.toHaveBeenCalled();
+	});
+
 	it("checks Durable's coerced JSON value against the same nested constraints", async () => {
 		const outputSchema = Type.Object({
 			items: Type.Array(Type.Object({

@@ -24,6 +24,11 @@ function isString(value: string | symbol | WorkflowJsonValue): value is string {
 	return typeof value === "string";
 }
 
+// TypeBox can check inherited members; Durable checks only own properties.
+function isSupportedPropertyName(value: WorkflowJsonValue): boolean {
+	return isString(value) && !Object.hasOwn(Object.prototype, value);
+}
+
 function isNumber(value: WorkflowJsonValue): value is number {
 	return typeof value === "number";
 }
@@ -76,7 +81,7 @@ export function unsupportedSubmissionKeyword(value: WorkflowJsonValue, path = "$
 
 			if (key === "additionalProperties" && (keyword === true || keyword === false)) {continue;}
 
-			if (key === "required" && Array.isArray(keyword) && keyword.every(isString) && new Set(keyword).size === keyword.length) {continue;}
+			if (key === "required" && Array.isArray(keyword) && keyword.every(isSupportedPropertyName) && new Set(keyword).size === keyword.length) {continue;}
 
 			if (key === "pattern" && isString(keyword)) {
 				try {new RegExp(keyword, "u"); continue;}
@@ -95,8 +100,7 @@ export function unsupportedSubmissionKeyword(value: WorkflowJsonValue, path = "$
 				for (const [name, property] of Object.entries(keyword)) {
 					const propertyPath = `${field}[${JSON.stringify(name)}]`;
 
-					// TypeBox checks inherited members for optional properties; Pi only checks own properties.
-					if (Object.hasOwn(Object.prototype, name)) {return propertyPath;}
+					if (!isSupportedPropertyName(name)) {return propertyPath;}
 
 					const unsupported = unsupportedSubmissionKeyword(property, propertyPath);
 
